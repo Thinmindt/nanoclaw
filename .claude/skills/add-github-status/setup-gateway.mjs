@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Configure the OneCLI gateway for the GitHub status tool. Safe to re-run.
 //
-// Reads ONECLI_URL and the GITHUB_STATUS_* keys from the project's .env, then:
+// Reads ONECLI_URL, ONECLI_API_KEY (sent as a Bearer header when present) and the GITHUB_STATUS_* keys
+// from the project's .env, then:
 //   1. ensures a gateway agent with identifier GITHUB_STATUS_GATEWAY_AGENT exists,
 //   2. makes it selective (it never gets the whole vault) with no app connections,
 //   3. publishes its policy rules: allow GET on api.github.com under
@@ -58,7 +59,10 @@ if (repos.length === 0) {
 async function call(method, path, body) {
   const res = await fetch(base + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      ...(env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

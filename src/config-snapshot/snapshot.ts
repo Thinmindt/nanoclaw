@@ -5,8 +5,8 @@
  * Inputs: the central DB opened read-only, the mount allowlist, the gateway's agent list with each
  * agent's secret and connection ids (`/v1/agents/<id>/secrets` and `/connections`), its published
  * rule list, and from the env file only the access flags in `ENV_FLAGS`, through `readEnvFile`,
- * which returns just the keys asked for; the gateway key is never asked for. Never the gateway's
- * secrets or connections lists.
+ * which returns just the keys asked for. The gateway key, `ONECLI_API_KEY`, is read on its own and
+ * only sent to the gateway; it is never in the snapshot. Never the gateway's secrets or connections lists.
  * `src/config.ts` reads every key it knows from the env file, so its paths are not used here.
  *
  * `checkSnapshot` decides whether a snapshot may be written; `writeSnapshot` writes only after it
@@ -18,7 +18,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 
 import { looksLikeCredential } from '../drivers/types.js';
-import { readEnvFile } from '../env.js';
+import { envValue, readEnvFile } from '../env.js';
 
 type Row = Record<string, unknown>;
 
@@ -157,8 +157,8 @@ function readDb(dbPath: string): Row {
   return sections;
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const res = await fetch(url);
+async function getJson<T>(url: string, apiKey: string | undefined): Promise<T> {
+  const res = await fetch(url, apiKey ? { headers: { Authorization: `Bearer ${apiKey}` } } : undefined);
   if (!res.ok) throw new Error(`GET ${url} → HTTP ${res.status}`);
   return res.json() as Promise<T>;
 }
@@ -176,20 +176,19 @@ function allowsReadWrite(root: Row): boolean {
   return false;
 }
 
-async function readGateway(gatewayUrl: string): Promise<Row> {
-  const agents = await getJson<Row[]>(`${gatewayUrl}/v1/agents`);
+async function readGateway(gatewayUrl: string, apiKey: string | undefined): Promise<Row> {
+  const get = <T>(path: string) => getJson<T>(gatewayUrl + path, apiKey);
+  const agents = await get<Row[]>('/v1/agents');
   const gatewayAgents = await Promise.all(
     agents.map(async (a) => ({
       id: field(a, 'id'),
       identifier: field(a, 'identifier'),
       name: field(a, 'name'),
-      secretIds: await getJson(`${gatewayUrl}/v1/agents/${a.id}/secrets`),
-      connectionIds: (await getJson<Row[]>(`${gatewayUrl}/v1/agents/${a.id}/connections`)).map((c) =>
-        field(c, 'appConnectionId'),
-      ),
+      secretIds: await get(`/v1/agents/${a.id}/secrets`),
+      connectionIds: (await get<Row[]>(`/v1/agents/${a.id}/connections`)).map((c) => field(c, 'appConnectionId')),
     })),
   );
-  return { gatewayAgents, gatewayRules: await getJson(`${gatewayUrl}/v1/policy/rules?status=published`) };
+  return { gatewayAgents, gatewayRules: await get('/v1/policy/rules?status=published') };
 }
 
 export interface SnapshotPaths {
@@ -213,7 +212,7 @@ export async function writeSnapshot(paths: SnapshotPaths, now: Date): Promise<st
       allowReadWrite: allowsReadWrite(r),
     })),
     envFlags: readEnvFile(ENV_FLAGS, paths.projectRoot),
-    ...(await readGateway(paths.gatewayUrl)),
+    ...(await readGateway(paths.gatewayUrl, envValue('ONECLI_API_KEY', paths.projectRoot))),
   };
   const pin = JSON.parse(fs.readFileSync(paths.pinPath, 'utf-8'))['onecli-gateway'];
   const text = renderSnapshot(now.toISOString(), pin, body);
