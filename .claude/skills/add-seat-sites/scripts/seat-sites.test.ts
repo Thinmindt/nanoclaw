@@ -512,4 +512,24 @@ describe('seat-sites main', () => {
     await run('--remove');
     expect(names()).toEqual(['Scout: open GET', 'Steward: block everything else', 'PM: block everything else']);
   });
+
+  it('sends ONECLI_API_KEY from .env as a Bearer header on every call, and no header without one', async () => {
+    const authorizations = () =>
+      new Set(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.headers as Record<string, string>).authorization));
+    await run('--apply');
+    expect(authorizations()).toEqual(new Set([undefined]));
+
+    vi.mocked(fetch).mockClear();
+    fs.writeFileSync(path.join(root, '.env'), 'ONECLI_URL=http://gw.test/\nONECLI_API_KEY=planted-admin-key\n');
+    await run('--apply');
+    expect(authorizations()).toEqual(new Set(['Bearer planted-admin-key']));
+  });
+
+  it('with no key and a gateway answering 401, stops on the status', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"error":"Unauthorized"}', { status: 401 })),
+    );
+    await expect(run()).rejects.toThrow('GET /v1/policy/rules?status=published → HTTP 401');
+  });
 });

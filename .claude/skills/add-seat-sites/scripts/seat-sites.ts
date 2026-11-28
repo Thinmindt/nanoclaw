@@ -362,13 +362,17 @@ export async function main(argv: string[], root = '.', log: (line: string) => vo
   const apply = argv.includes('--apply');
   const remove = argv.includes('--remove');
   const force = argv.includes('--force');
-  const base = readEnv(root).ONECLI_URL?.replace(/\/+$/, '');
+  const env = readEnv(root);
+  const base = env.ONECLI_URL?.replace(/\/+$/, '');
   if (!base) throw new Error('ONECLI_URL is missing from .env');
 
   const call = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
     const res = await fetch(base + path, {
       method,
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        ...(env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();

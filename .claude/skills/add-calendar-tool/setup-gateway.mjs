@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Configure the OneCLI gateway for the calendar tool. Safe to re-run.
 //
-// Reads ONECLI_URL and the CALENDAR_TOOL_* keys from the project's .env, then:
+// Reads ONECLI_URL, ONECLI_API_KEY (sent as a Bearer header when present) and the CALENDAR_TOOL_* keys
+// from the project's .env, then:
 //   1. ensures a gateway agent with identifier CALENDAR_TOOL_GATEWAY_AGENT exists,
 //   2. makes it selective with no stored secrets (it never needs the model key),
 //   3. assigns it exactly one app connection: CALENDAR_TOOL_CONNECTION_ID,
@@ -41,7 +42,10 @@ const identifier = env.CALENDAR_TOOL_GATEWAY_AGENT;
 async function call(method, path, body) {
   const res = await fetch(base + path, {
     method,
-    headers: { 'content-type': 'application/json' },
+    headers: {
+      'content-type': 'application/json',
+      ...(env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {}),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
