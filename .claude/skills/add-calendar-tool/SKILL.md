@@ -88,8 +88,12 @@ or delete. Then copy its **Calendar ID** from its settings ("Integrate calendar"
 Find the gateway connection id for the Google account that owns that calendar:
 
 ```bash
-curl -s "$(grep ^ONECLI_URL= .env | cut -d= -f2-)/api/connections" | node -e 'for (const c of JSON.parse(require("fs").readFileSync(0))) if (c.provider === "google-calendar") console.log(c.id, c.label)'
+grep ^ONECLI_API_KEY= .env | sed 's/^ONECLI_API_KEY=/Authorization: Bearer /' | curl -s -H @- "$(grep ^ONECLI_URL= .env | cut -d= -f2-)/api/connections" | node -e 'for (const c of JSON.parse(require("fs").readFileSync(0))) if (c.provider === "google-calendar") console.log(c.id, c.label)'
 ```
+
+It sends `ONECLI_API_KEY` from `.env` when there is one, read from a pipe so the key stays out of the
+process list. A gateway that requires its admin key answers `401` without it, and the `node` step then
+fails on the error body.
 
 Find the agent group id(s) that may use the tool with `ncl groups list`.
 

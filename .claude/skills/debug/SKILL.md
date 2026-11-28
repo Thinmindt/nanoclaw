@@ -292,7 +292,7 @@ echo -e "\n2. Agent image exists?"
 docker run --rm --entrypoint /bin/echo nanoclaw-agent:latest "OK" 2>/dev/null || echo "MISSING - run ./container/build.sh"
 
 echo -e "\n3. OneCLI gateway reachable?"
-curl -fsS http://127.0.0.1:10254/ >/dev/null 2>&1 && echo "OK" || echo "CHECK - gateway not responding on 127.0.0.1:10254"
+curl -fsS http://127.0.0.1:10254/v1/health >/dev/null 2>&1 && echo "OK" || echo "CHECK - gateway not responding on 127.0.0.1:10254"  # health needs no admin key
 
 echo -e "\n4. Central DB present?"
 [ -f data/v2.db ] && echo "OK" || echo "MISSING - run setup"

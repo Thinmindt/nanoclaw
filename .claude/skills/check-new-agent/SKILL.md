@@ -42,10 +42,11 @@ docker run --rm --network "${NANOCLAW_EGRESS_NETWORK:-nanoclaw-egress}" curlimag
   -s -o /dev/null -m 5 -w '%{http_code}\n' http://host.docker.internal:10254/v1/health
 ```
 
-This must fail to connect or time out (`000`), not print `200`. If it prints `200`, the dashboard
-API is open to every agent; fix that at the network (a rule keyed on the egress network's bridge,
-which then covers every present and future agent container) before first contact. A rule keyed on
-one container's address covers only that container.
+This must fail to connect or time out and print `000`. Any HTTP status, `401` included, means the
+dashboard API answers from the agents' network: a gateway that requires its admin key still lets
+every agent knock, and `/v1/health` answers without a key. Fix that at the network (a rule keyed on
+the egress network's bridge, which then covers every present and future agent container) before
+first contact. A rule keyed on one container's address covers only that container.
 
 ## Removing
 
