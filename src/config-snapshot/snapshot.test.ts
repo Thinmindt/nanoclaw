@@ -73,6 +73,7 @@ let dir: string;
 let paths: SnapshotPaths;
 let server: http.Server;
 let requested: string[];
+let authorizations: (string | undefined)[];
 let gateway: { agents: unknown[]; connections: unknown[]; rules: unknown[]; failing?: string };
 
 beforeEach(async () => {
@@ -118,6 +119,7 @@ beforeEach(async () => {
 
   gateway = { agents: [AGENT], connections: [{ appConnectionId: 'conn-1', sessionPolicy: {} }], rules: [RULE] };
   requested = [];
+  authorizations = [];
   const routes: Record<string, () => unknown> = {
     '/v1/agents': () => gateway.agents,
     '/v1/agents/gw-1/secrets': () => ['sec-1'],
@@ -126,6 +128,7 @@ beforeEach(async () => {
   };
   server = http.createServer((req, res) => {
     requested.push(`${req.method} ${req.url}`);
+    authorizations.push(req.headers.authorization);
     res.setHeader('content-type', 'application/json');
     if (req.url === gateway.failing) res.statusCode = 500;
     res.end(JSON.stringify(req.url === gateway.failing ? { error: 'boom' } : routes[req.url!]()));
@@ -204,6 +207,16 @@ describe('writeSnapshot', () => {
       'GET /v1/agents/gw-1/secrets',
       'GET /v1/policy/rules?status=published',
     ]);
+  });
+
+  it('sends the gateway key from the env file as a Bearer header on every call, and no header without one', async () => {
+    await writeSnapshot(paths, NOW);
+    expect(new Set(authorizations)).toEqual(new Set(['Bearer planted-gateway-key']));
+
+    fs.writeFileSync(path.join(dir, '.env'), 'CALENDAR_TOOL_AGENT_GROUPS=ag-pm\n');
+    authorizations = [];
+    await writeSnapshot(paths, NOW);
+    expect(new Set(authorizations)).toEqual(new Set([undefined]));
   });
 
   it('replaces latest by rename, so a reader holding the old copy never sees it rewritten in place', async () => {
