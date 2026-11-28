@@ -515,9 +515,9 @@ describe('seat-sites main', () => {
 
   it('sends ONECLI_API_KEY from .env as a Bearer header on every call, and no header without one', async () => {
     const authorizations = () =>
-      new Set(vi.mocked(fetch).mock.calls.map(([, init]) => (init?.headers as Record<string, string>).authorization));
+      new Set(vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization')));
     await run('--apply');
-    expect(authorizations()).toEqual(new Set([undefined]));
+    expect(authorizations()).toEqual(new Set([null]));
 
     vi.mocked(fetch).mockClear();
     fs.writeFileSync(path.join(root, '.env'), 'ONECLI_URL=http://gw.test/\nONECLI_API_KEY=planted-admin-key\n');
