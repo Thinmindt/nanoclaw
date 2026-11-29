@@ -170,7 +170,9 @@ CREATE TABLE processing_ack (
 );
 ```
 
-Crash recovery: on container startup, stale `processing` entries get cleared. Host-side sync: `syncProcessingAcks()` in `src/host-sweep.ts`.
+A messages_in row is acked only after the turn that carried it produced a result or a terminal failure status. The runner (`processQuery` in `container/agent-runner/src/poll-loop.ts`) marks a row `processing` when it claims it, opening batch and follow-ups alike, and `completed` at its own turn's result. A provider failure (a rate limit, a 5xx, an SDK crash mid-turn, a stream that ends with no result) in a turn that sent nothing, no `chat` or `chat-sdk` row since the turn began, leaves that turn's rows `processing`; when the stream itself ends, so do the rows of turns queued behind it. A failed turn that sent something is acked `completed`, so nothing it said is said twice; so is a turn cancelled by a slash command.
+
+A live container hides its `processing` rows and does not retry them. Host-side sync: `applyProcessingAcks()` in `src/reconcile-session.ts` mirrors only terminal statuses into `messages_in`. The host resets `processing` rows to pending, with tries+1 and a backoff, after it kills the container, and marks them failed at its retry limit. It kills a running container 60 to 120 s after a claim that no SDK event postdates, or 30 minutes after the last SDK event; a rate limit comes after events, so it takes the 30-minute path, and steady traffic defers it. On container startup, stale `processing` entries get cleared.
 
 ### 4.3 `session_state`
 

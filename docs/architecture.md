@@ -513,7 +513,7 @@ reads that and mirrors completion back.
 
 - **pending**: Host writes the `messages_in` row. Ready to be picked up (if `process_after` is null or past).
 - **processing**: Agent-runner upserts a `processing_ack` row (`status = 'processing'`) when it claims the message. Subsequent polls skip any id already in `processing_ack`, so it isn't re-picked.
-- **completed**: Agent-runner sets `processing_ack.status = 'completed'` for **every** consumed batch, error outcomes included — a provider error is surfaced to the user as an error chat message in `messages_out`, then the batch is still acked completed. The host's `syncProcessingAcks` copies it onto `messages_in.status`.
+- **completed**: Agent-runner sets `processing_ack.status = 'completed'` once the turn that carried the message produced a result or a terminal failure status. A provider error in a turn that sent nothing leaves the row `processing`, so the host retries it after it kills the container ([db-session.md §4.2](db-session.md#42-processing_ack)); either way, on a chat route, the error is surfaced to the user as an error chat message in `messages_out`. The host's `applyProcessingAcks` copies it onto `messages_in.status`.
 - **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container.
 
 **Liveness / stale detection**: The container touches a `/workspace/.heartbeat` file rather
