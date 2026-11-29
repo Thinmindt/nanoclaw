@@ -240,6 +240,7 @@ export class CodexProvider implements AgentProvider {
 
     return {
       push: pushOrSteer,
+      steersRunningTurn: true,
       end: () => {
         ended = true;
         wake();
