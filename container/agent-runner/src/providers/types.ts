@@ -144,12 +144,8 @@ export type McpServerConfig =
   | { type: 'http'; url: string; headers?: Record<string, string> };
 
 export interface AgentQuery {
-  /**
-   * Push a follow-up message into the active query. Returns 'steered' when
-   * the message joined the turn already running, so that turn's one result
-   * answers it too; otherwise it gets a turn and a result of its own.
-   */
-  push(message: string): 'steered' | void;
+  /** Push a follow-up message into the active query. */
+  push(message: string): void;
 
   /** Signal that no more input will be sent. */
   end(): void;
