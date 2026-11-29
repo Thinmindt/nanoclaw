@@ -438,7 +438,11 @@ export async function processQuery(
   // moved past them, so both doors check retry blocks against this window and
   // skip exact repeats. Follow-ups queued in between keep their own window.
   let nudgedWindow: SeqWindow | undefined;
+  // A follow-up is claimed when its turn starts, not when it is pushed: a
+  // claim waiting behind a turn in a silent tool call would read to the host
+  // as stuck (no heartbeat after it for 60 s) and get the container killed.
   const adoptTurn = (next: QueuedTurn): void => {
+    markProcessing(next.ids);
     turnIds = next.ids;
     Object.assign(routing, next.routing);
     unwrappedNudged = next.unwrappedNudged;
@@ -482,7 +486,10 @@ export async function processQuery(
 
     void (async () => {
       try {
-        const pending = getPendingMessages();
+        // Queued follow-ups are not claimed until their turn starts (adoptTurn),
+        // so they are still pending here: skip them rather than push them twice.
+        const queuedIds = new Set(queuedTurns.flatMap((turn) => turn.ids));
+        const pending = getPendingMessages().filter((m) => !queuedIds.has(m.id));
 
         // Slash commands need a fresh query: /clear resets the SDK's
         // resume id (fixed at sdkQuery() time); admin/passthrough commands
@@ -521,9 +528,6 @@ export async function processQuery(
         // Accumulated context must not engage a warm query by itself.
         if (!newMessages.some((m) => m.trigger === 1)) return;
 
-        const newIds = newMessages.map((m) => m.id);
-        markProcessing(newIds);
-
         // Run pre-task scripts on follow-ups too — without this, a task that
         // arrives during an active query (e.g. a */10 monitoring cron) bypasses
         // its script gate and always wakes the agent, defeating the gate.
@@ -544,7 +548,7 @@ export async function processQuery(
         if (keep.length === 0) return;
         // Re-check done — the outer query may have finished while the script
         // was awaited. Pushing into a closed stream is wasted work; the
-        // claimed messages get released by the host's processing-claim sweep.
+        // messages are still pending for the outer loop's next batch.
         if (done) return;
 
         const prompt = formatMessages(keep);
@@ -559,11 +563,6 @@ export async function processQuery(
         };
         if (answering) queuedTurns.push(next);
         else adoptTurn(next);
-        // The claim lasts until this turn answers, perhaps behind a turn busy
-        // in a silent tool call. The host kills a container whose claim is
-        // older than 60 s with no heartbeat after it, comparing whole
-        // milliseconds, so stamp one a millisecond after the claim.
-        setTimeout(touchHeartbeat, 1);
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -742,8 +741,8 @@ export async function processQuery(
   // The stream ended with a turn still unanswered: an error, or a stream that
   // closed with no result. A cancel (a slash command, a stopped loop) acks the
   // cancelled turn and those queued behind it, as before. Otherwise the turn
-  // is settled like a failed result, and queued turns, which never started,
-  // stay claimed for the host's retry.
+  // is settled like a failed result, and queued turns, which never started
+  // and so were never claimed, are still pending for the outer loop.
   const cancelled = endedForCommand || signal?.aborted;
   if (cancelled) markCompleted([...(answering ? turnIds : []), ...queuedTurns.flatMap((turn) => turn.ids)]);
   else if (answering) settleFailedTurn();

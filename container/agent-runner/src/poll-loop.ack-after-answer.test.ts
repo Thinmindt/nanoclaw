@@ -112,11 +112,12 @@ it('acks each turn at its own result and leaves turns the provider abandoned bef
     await waitFor(() => pushes.length === 3); // queued behind C
     throw new Error('SDK crashed mid-turn');
   });
+  // D never started: unclaimed, it is pending for the loop's next batch.
   expect(['request-a', 'request-b', 'request-c', 'request-d'].map(ackStatus)).toEqual([
     'completed',
     'completed',
     'processing',
-    'processing',
+    undefined,
   ]);
 });
 
@@ -173,26 +174,39 @@ it('acks a turn that answered before its stream closed with no result', async ()
   expect(ackStatus('request-a')).toBe('completed');
 });
 
-it('stamps the heartbeat after claiming a follow-up that waits behind a silent turn', async () => {
-  // The host kills a container whose claim is older than 60 s with no heartbeat after it.
+it('leaves a turn whose stream closed with no result and no send claimed', async () => {
+  let closed = false;
+  await runLoop(
+    async function* () {
+      closed = true;
+    },
+    () => closed,
+  );
+  expect(ackStatus('request-a')).toBe('processing');
+});
+
+it('claims a follow-up queued behind a silent turn only when its own turn starts', async () => {
+  // The host kills a container whose claim is older than 60 s with no heartbeat
+  // after it, and otherwise 30 minutes after the heartbeat, which only SDK events move.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ack-heartbeat-'));
-  process.env.NANOCLAW_HEARTBEAT_PATH = path.join(dir, '.heartbeat');
-  let heartbeatAfterClaim: boolean | undefined;
+  const heartbeat = path.join(dir, '.heartbeat');
+  process.env.NANOCLAW_HEARTBEAT_PATH = heartbeat;
+  let seen: [string | undefined, boolean, number] | undefined;
   try {
     await runLoop(async function* (pushes) {
       yield { type: 'text', text: 'Calling a slow tool' }; // A's last event before the tool runs
+      const before = fs.statSync(heartbeat).mtimeMs;
       insertMessage('request-b');
       await waitFor(() => pushes.length === 1);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      const claimedAt = Date.parse(ack('request-b')!.status_changed);
-      heartbeatAfterClaim = fs.statSync(process.env.NANOCLAW_HEARTBEAT_PATH!).mtimeMs > claimedAt;
+      await new Promise((resolve) => setTimeout(resolve, 1100)); // two more poller ticks
+      seen = [ackStatus('request-b'), fs.statSync(heartbeat).mtimeMs !== before, pushes.length];
       throw new Error('stop');
     });
   } finally {
     delete process.env.NANOCLAW_HEARTBEAT_PATH;
     fs.rmSync(dir, { recursive: true, force: true });
   }
-  expect(heartbeatAfterClaim).toBe(true);
+  expect(seen).toEqual([undefined, false, 1]);
 });
 
 it('acks a turn cancelled by a slash command, and the turns queued behind it, as before', async () => {
