@@ -86,7 +86,7 @@ on a current fact such as a version's behavior.
 A message from `scout` arrives with the host gate's header line on top,
 `[gate: answer from Scout, plain text, ...]`, which says what the gate removed
 (tags, hidden characters, instruction-like lines, attachments) and whether
-the text was cut at 8000 characters; a cut answer is asked for again in the
+the text was cut at 32000 characters; a cut answer is asked for again in the
 next round, by question number. The line after the header names the run: a
 message whose run is one of your waiting runs is that run's answer: save it
 as `rounds/<n>-answer.md`, read `state.md`, and continue from the step it

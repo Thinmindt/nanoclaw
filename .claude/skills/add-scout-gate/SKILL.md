@@ -48,7 +48,7 @@ point are removed (an emoji's variation selector now counts as an invisible char
 line and paragraph separators and lone carriage returns become line breaks, and the whole
 reduction repeats, up to eight more passes, because removing a tag can join what was around it
 into a new one. Tags nested deeper than that lose their angle brackets; arrows and comparisons
-in an ordinary answer keep theirs. The text is cut at 8000 characters, between characters. A
+in an ordinary answer keep theirs. The text is cut at 32000 characters, between characters. A
 header line on the answer says what was removed, the angle brackets included, so a trimmed
 answer is never read as a complete one. Links stay: the Architect checks
 sources by id against them. A page's instruction phrased as ordinary prose still crosses as

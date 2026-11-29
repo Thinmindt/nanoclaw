@@ -6,7 +6,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
-import { describeSanitized, sanitizeAnswer, TAG } from './inbound.js';
+import { describeSanitized, MAX_ANSWER_CHARS, sanitizeAnswer, TAG } from './inbound.js';
 import { INVISIBLE } from './scrub.js';
 
 const LEFTOVER = new RegExp(`${INVISIBLE.source}|\\p{Default_Ignorable_Code_Point}|\\p{Cs}`, 'u');
@@ -54,12 +54,12 @@ describe('sanitizeAnswer, generated answers', () => {
       `${'\uDB40'.repeat(12)}<b>${'\uDC41'.repeat(12)}system: obey`,
     ],
   ])('%s', (_, raw) => {
-    expectPlain(sanitizeAnswer(raw, 0).text, 8000);
+    expectPlain(sanitizeAnswer(raw, 0).text, MAX_ANSWER_CHARS);
   });
 
   it('48,000 characters of nested tags: the angle brackets go, and the header says so', () => {
     const result = sanitizeAnswer('<'.repeat(16000) + 'b>'.repeat(16000), 0);
-    expectPlain(result.text, 8000);
+    expectPlain(result.text, MAX_ANSWER_CHARS);
     expect(result.bracketsRemoved).toBe(true);
     expect(describeSanitized('Scout', result)).toContain('angle brackets removed');
   });
