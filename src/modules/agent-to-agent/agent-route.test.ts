@@ -3,11 +3,20 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
-import { forwardAttachedFiles, isSafeAttachmentName, routeAgentMessage } from './agent-route.js';
+import {
+  EDGE_SENDS_PER_HOUR,
+  forwardAttachedFiles,
+  isSafeAttachmentName,
+  resetEdgeCounts,
+  routeAgentMessage,
+} from './agent-route.js';
+import { GuardDenyError } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { createDestination } from './db/agent-destinations.js';
+import { setMessagePolicy } from './db/agent-message-policies.js';
+import { requestApproval } from '../approvals/index.js';
 import { initTestDb, closeDb, runMigrations, createAgentGroup } from '../../db/index.js';
-import { createSession, updateSession } from '../../db/sessions.js';
+import { createPendingApproval, createSession, getPendingApproval, updateSession } from '../../db/sessions.js';
 import { inboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { initSessionFolder, sessionDir, writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
@@ -18,6 +27,17 @@ vi.mock('../../container-runner.js', () => ({
   getActiveContainerCount: vi.fn().mockReturnValue(0),
   killContainer: vi.fn(),
 }));
+
+vi.mock('../approvals/index.js', async (importActual) => {
+  const actual = await importActual<typeof import('../approvals/index.js')>();
+  return { ...actual, requestApproval: vi.fn().mockResolvedValue(undefined) };
+});
+
+// Passes through, so a test can make one write fail.
+vi.mock('../../session-manager.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../session-manager.js')>();
+  return { ...actual, writeSessionMessage: vi.fn(actual.writeSessionMessage) };
+});
 
 vi.mock('../../config.js', async () => {
   const actual = await vi.importActual('../../config.js');
@@ -101,6 +121,11 @@ describe('routeAgentMessage return-path', () => {
 
     const db = await initTestDb();
     await runMigrations(db);
+    // Every test reuses the same edges and mocks.
+    resetEdgeCounts();
+    vi.clearAllMocks();
+    // Drops any queued one-off write failure a test left behind.
+    vi.mocked(writeSessionMessage).mockReset();
 
     await createAgentGroup({ id: A, name: 'A', folder: 'a', agent_provider: null, created_at: now() });
     await createAgentGroup({ id: B, name: 'B', folder: 'b', agent_provider: null, created_at: now() });
@@ -166,6 +191,17 @@ describe('routeAgentMessage return-path', () => {
     await closeDb();
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
   });
+
+  const C = 'ag-C';
+
+  /** A third agent group with one session and no destinations. */
+  async function addGroupC(): Promise<Session> {
+    await createAgentGroup({ id: C, name: 'C', folder: 'c', agent_provider: null, created_at: now() });
+    const SC: Session = { ...SB, id: 'sess-C', agent_group_id: C };
+    await createSession(SC);
+    initSessionFolder(C, SC.id);
+    return SC;
+  }
 
   it('forward direction: stamps source_session_id on the target inbound row', async () => {
     // A.S1 emits an outbound a2a to B.
@@ -394,33 +430,149 @@ describe('routeAgentMessage return-path', () => {
     expect(JSON.parse(s2Rows[0].content).text).toBe('self-note');
   });
 
-  it('BUG: no volume cap on a2a routing — unbounded ping-pong is allowed (#2063)', async () => {
-    // Two agents can exchange unlimited messages with no rate limit or loop
-    // detection. This test documents the gap — it should FAIL once #2063 lands.
-    const errors: string[] = [];
-    for (let i = 0; i < 20; i++) {
-      try {
+  it('a ping-pong loop stops at the hourly limit, with one note to the sender (#2063)', async () => {
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR + 10; i++) {
+      await routeAgentMessage(
+        { id: `ping-${i}`, platform_id: B, content: JSON.stringify({ text: `ping ${i}` }), in_reply_to: null },
+        S1,
+      );
+      await routeAgentMessage(
+        { id: `pong-${i}`, platform_id: A, content: JSON.stringify({ text: `pong ${i}` }), in_reply_to: null },
+        SB,
+      );
+    }
+    // The pong edge is the mirror; one edge shows it. A refusal note lands in
+    // the sender's own inbound, from its own group id, apart from the pongs.
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === A)).toHaveLength(EDGE_SENDS_PER_HOUR);
+    expect(readInbound(A, S1.id).filter((r) => r.platform_id === A)).toHaveLength(1);
+  });
+
+  it('the limit is per edge: the same sender and the same target still reach others', async () => {
+    const SC = await addGroupC();
+    await createDestination({
+      agent_group_id: A,
+      local_name: 'c',
+      target_type: 'agent',
+      target_id: C,
+      created_at: now(),
+    });
+    await createDestination({
+      agent_group_id: C,
+      local_name: 'b',
+      target_type: 'agent',
+      target_id: B,
+      created_at: now(),
+    });
+    for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ab-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+    await routeAgentMessage({ id: 'a-to-c', platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1);
+    await routeAgentMessage({ id: 'c-to-b', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, SC);
+
+    expect(readInbound(C, SC.id).filter((r) => r.platform_id === A)).toHaveLength(1);
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === C)).toHaveLength(1);
+  });
+
+  it('a denied send is not counted', async () => {
+    const SC = await addGroupC();
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await expect(
+        routeAgentMessage({ id: `denied-${i}`, platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1),
+      ).rejects.toThrow(GuardDenyError);
+    }
+    await createDestination({
+      agent_group_id: A,
+      local_name: 'c',
+      target_type: 'agent',
+      target_id: C,
+      created_at: now(),
+    });
+    await routeAgentMessage({ id: 'allowed', platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1);
+
+    expect(readInbound(C, SC.id)).toHaveLength(1);
+  });
+
+  it('a send that fails after the guard, and is retried, is not counted', async () => {
+    // Delivery retries a row that throws; the first write into B fails three times.
+    vi.mocked(writeSessionMessage)
+      .mockRejectedValueOnce(new Error('inbound locked'))
+      .mockRejectedValueOnce(new Error('inbound locked'))
+      .mockRejectedValueOnce(new Error('inbound locked'));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(
+        routeAgentMessage({ id: 'flaky', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1),
+      ).rejects.toThrow('inbound locked');
+    }
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ok-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+
+    expect(readInbound(B, SB.id)).toHaveLength(EDGE_SENDS_PER_HOUR);
+  });
+
+  it('a refusal whose note fails to write tells the sender on the retry', async () => {
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ok-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+    // The next write is the refusal note into the sender's inbound.
+    vi.mocked(writeSessionMessage).mockRejectedValueOnce(new Error('inbound locked'));
+    const over = { id: 'over', platform_id: B, content: '{"text":"x"}', in_reply_to: null };
+    await expect(routeAgentMessage(over, S1)).rejects.toThrow('inbound locked');
+    await routeAgentMessage(over, S1);
+
+    expect(readInbound(A, S1.id).filter((r) => r.platform_id === A)).toHaveLength(1);
+  });
+
+  it('a held send counts when held, and its approved replay is not counted again', async () => {
+    await setMessagePolicy(A, B, 'telegram:owner', now());
+    for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage(
+        { id: `held-${i}`, platform_id: B, content: JSON.stringify({ text: `held ${i}` }), in_reply_to: null },
+        S1,
+      );
+    }
+    expect(requestApproval).toHaveBeenCalledTimes(EDGE_SENDS_PER_HOUR);
+
+    // The owner approves one of the held sends; the replay carries the grant.
+    const payload = { id: 'held-0', platform_id: B, content: JSON.stringify({ text: 'held 0' }), in_reply_to: null };
+    await createPendingApproval({
+      approval_id: 'appr-held-0',
+      session_id: S1.id,
+      request_id: 'appr-held-0',
+      action: 'a2a_message_gate',
+      payload: JSON.stringify(payload),
+      created_at: now(),
+      agent_group_id: A,
+      title: 'Message approval',
+      options_json: '[]',
+      approver_user_id: 'telegram:owner',
+    });
+    await routeAgentMessage(payload, S1, { grant: (await getPendingApproval('appr-held-0'))! });
+
+    expect(readInbound(B, SB.id).map((r) => JSON.parse(r.content).text)).toEqual(['held 0']);
+  });
+
+  it('the edge opens again when its hour is up, and the note names that time', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-11-29T10:00:00.000Z'));
+      for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) {
         await routeAgentMessage(
-          { id: `ping-${i}`, platform_id: B, content: JSON.stringify({ text: `ping ${i}` }), in_reply_to: null },
+          { id: `m-${i}`, platform_id: B, content: JSON.stringify({ text: `m ${i}` }), in_reply_to: null },
           S1,
         );
-        await routeAgentMessage(
-          { id: `pong-${i}`, platform_id: A, content: JSON.stringify({ text: `pong ${i}` }), in_reply_to: null },
-          SB,
-        );
-      } catch (e) {
-        errors.push((e as Error).message);
-        break;
       }
+      vi.setSystemTime(new Date('2026-11-29T11:00:00.000Z'));
+      await routeAgentMessage(
+        { id: 'next-hour', platform_id: B, content: JSON.stringify({ text: 'next hour' }), in_reply_to: null },
+        S1,
+      );
+    } finally {
+      vi.useRealTimers();
     }
-    // BUG: all 40 messages go through — no cap, no throttle.
-    // Once loop prevention lands, this should throw or reject after a threshold.
-    const bRows = readInbound(B, SB.id);
-    const s1Rows = readInbound(A, S1.id);
-    const s2Rows = readInbound(A, S2.id);
-    expect(errors).toHaveLength(0);
-    expect(bRows).toHaveLength(20);
-    expect(s1Rows.length + s2Rows.length).toBe(20);
+    expect(readInbound(B, SB.id)).toHaveLength(EDGE_SENDS_PER_HOUR + 1);
+    const note = readInbound(A, S1.id).find((r) => r.platform_id === A)!;
+    expect(JSON.parse(note.content).text).toContain('2026-11-29T11:00:00.000Z');
   });
 
   it('file forwarding: copies bytes from source outbox to target inbox', async () => {

@@ -11,8 +11,13 @@
  * The target agent can then forward the file onward via its own `send_file`
  * call using the absolute `/workspace/inbox/<a2a-msg-id>/<filename>` path.
  *
- * Self-messages are always allowed (used for system notes injected back into
- * an agent's own session, e.g. post-approval follow-up prompts).
+ * Self-messages need no destination row (used for system notes injected back
+ * into an agent's own session, e.g. post-approval follow-up prompts).
+ *
+ * Each edge (sender → target, a self-send included) takes at most
+ * `EDGE_SENDS_PER_HOUR` held or delivered sends an hour, counted in memory, so
+ * a host restart resets it. A send past the limit is refused and the sender
+ * gets one note per edge per window saying when it resets.
  *
  * Core delivery.ts dispatches into this via a dynamic import guarded by a
  * `channel_type === 'agent'` check. When the module is absent the check in
@@ -27,7 +32,7 @@ import { GuardDenyError, guard } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { resolveSession, sessionDir, withExistingMailboxSession, writeSessionMessage } from '../../session-manager.js';
 import type { PendingApproval, Session } from '../../types.js';
-import { requestApproval } from '../approvals/index.js';
+import { notifyAgent, requestApproval } from '../approvals/index.js';
 import { A2A_MESSAGE_GATE_ACTION, a2aSend } from './guard.js';
 
 export { isSafeAttachmentName };
@@ -219,6 +224,34 @@ export async function routeAgentMessage(
     throw new GuardDenyError(decision.reason);
   }
 
+  // The approved replay of a held send carries the grant; the send was counted
+  // when it was held. A delivered send is counted once delivered, so a throw
+  // that the delivery loop retries costs the edge nothing.
+  const window = opts.grant ? null : edgeWindow(sourceAgentGroupId, targetAgentGroupId, Date.now());
+  if (window && window.sends >= EDGE_SENDS_PER_HOUR) {
+    // Refuse by returning, as the hold does, so the delivery loop consumes the row.
+    const resetsAt = new Date(window.startedAt + HOUR_MS).toISOString();
+    log.warn('Agent message refused: edge over its hourly limit', {
+      from: sourceAgentGroupId,
+      to: targetAgentGroupId,
+      msgId: msg.id,
+      resetsAt,
+    });
+    if (!window.told) {
+      const targetName = (await getAgentGroup(targetAgentGroupId))?.name;
+      await notifyAgent(
+        session,
+        `Not delivered: you have sent "${targetName}" ${EDGE_SENDS_PER_HOUR} messages this hour, the limit for one agent to another. Messages to it are refused until ${resetsAt}, and this note is not repeated before then.`,
+      );
+      window.told = true;
+    }
+    return;
+  }
+
+  // A held send counts before its card request, which leaves the hold branch
+  // as it was: a card request that throws is retried and counts each time.
+  if (window && decision.effect === 'hold') window.sends++;
+
   // Gated edge: hold the message and return (not throw) so the delivery loop
   // consumes the outbound row; `applyA2aMessageGate` re-enters here with the
   // grant on approve.
@@ -248,6 +281,39 @@ export async function routeAgentMessage(
   }
 
   await performAgentRoute(msg, session, targetAgentGroupId);
+  if (window) window.sends++;
+}
+
+/**
+ * Sends one agent may make to another in an hour. The live install's busiest
+ * edge sent 16 in its busiest hour over the week of 2026-11-22 to 11-29.
+ */
+export const EDGE_SENDS_PER_HOUR = 30;
+const HOUR_MS = 60 * 60 * 1000;
+
+interface EdgeWindow {
+  startedAt: number;
+  sends: number;
+  /** Whether the sender has had this window's refusal note. */
+  told: boolean;
+}
+
+const edgeWindows = new Map<string, EdgeWindow>();
+
+/** The edge's current hour, opened fresh when there is none or the last has run out. */
+function edgeWindow(from: string, to: string, now: number): EdgeWindow {
+  const key = `${from} ${to}`;
+  let window = edgeWindows.get(key);
+  if (!window || now - window.startedAt >= HOUR_MS) {
+    window = { startedAt: now, sends: 0, told: false };
+    edgeWindows.set(key, window);
+  }
+  return window;
+}
+
+/** Forget every edge's count. For tests; a host restart does the same. */
+export function resetEdgeCounts(): void {
+  edgeWindows.clear();
 }
 
 const GATE_CARD_BODY_MAX = 1500;
