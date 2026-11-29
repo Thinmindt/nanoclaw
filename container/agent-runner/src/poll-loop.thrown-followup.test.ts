@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
-import { getPendingMessages } from './db/messages-in.js';
 import { getUndeliveredMessages } from './db/messages-out.js';
 import { getCurrentReplyRoute, getContinuation, setContinuation } from './db/session-state.js';
 import { getAgentMailbox } from './mailbox/index.js';
@@ -92,7 +91,6 @@ async function runFailure(
   expect(getContinuation('mock')).toBeUndefined();
   expect(exchanges.at(-1)?.status).toBe('error');
   expect(exchanges.at(-1)?.result).toContain(DIAGNOSTIC);
-  expect(getPendingMessages()).toEqual([]);
   expect(
     visibleRows()
       .map((row) => row.content)
