@@ -14,6 +14,10 @@
  * Self-messages are always allowed (used for system notes injected back into
  * an agent's own session, e.g. post-approval follow-up prompts).
  *
+ * Each edge (sender → target) takes at most `EDGE_SENDS_PER_HOUR` sends an
+ * hour, counted in memory, so a host restart resets it. A send past the limit
+ * is refused and the sender gets one note per window saying when it resets.
+ *
  * Core delivery.ts dispatches into this via a dynamic import guarded by a
  * `channel_type === 'agent'` check. When the module is absent the check in
  * core throws with a "module not installed" message so retry → mark failed.
@@ -27,7 +31,7 @@ import { GuardDenyError, guard } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { resolveSession, sessionDir, withExistingMailboxSession, writeSessionMessage } from '../../session-manager.js';
 import type { PendingApproval, Session } from '../../types.js';
-import { requestApproval } from '../approvals/index.js';
+import { notifyAgent, requestApproval } from '../approvals/index.js';
 import { A2A_MESSAGE_GATE_ACTION, a2aSend } from './guard.js';
 
 export { isSafeAttachmentName };
@@ -219,6 +223,28 @@ export async function routeAgentMessage(
     throw new GuardDenyError(decision.reason);
   }
 
+  // A held send is counted when it is held; its approved replay carries the
+  // grant and is not counted again. Refuse by returning, as the hold does, so
+  // the delivery loop consumes the row instead of retrying it.
+  const overLimit = opts.grant ? null : countEdgeSend(sourceAgentGroupId, targetAgentGroupId, Date.now());
+  if (overLimit) {
+    const resetsAt = new Date(overLimit.resetsAt).toISOString();
+    log.warn('Agent message refused: edge over its hourly limit', {
+      from: sourceAgentGroupId,
+      to: targetAgentGroupId,
+      msgId: msg.id,
+      resetsAt,
+    });
+    if (overLimit.tellSender) {
+      const targetName = (await getAgentGroup(targetAgentGroupId))?.name;
+      await notifyAgent(
+        session,
+        `Not delivered: you have sent "${targetName}" ${EDGE_SENDS_PER_HOUR} messages this hour, the limit for one agent to another. Messages to it are refused until ${resetsAt}, and this note is not repeated before then.`,
+      );
+    }
+    return;
+  }
+
   // Gated edge: hold the message and return (not throw) so the delivery loop
   // consumes the outbound row; `applyA2aMessageGate` re-enters here with the
   // grant on approve.
@@ -248,6 +274,35 @@ export async function routeAgentMessage(
   }
 
   await performAgentRoute(msg, session, targetAgentGroupId);
+}
+
+/**
+ * Sends one agent may make to another in an hour. The live install's busiest
+ * edge sent 16 in its busiest hour over the week of 2026-11-22 to 11-29.
+ */
+export const EDGE_SENDS_PER_HOUR = 30;
+const HOUR_MS = 60 * 60 * 1000;
+
+const edgeWindows = new Map<string, { startedAt: number; sends: number; told: boolean }>();
+
+/** Count one send on an edge. Over the limit, returns when the window resets and whether to tell the sender. */
+function countEdgeSend(from: string, to: string, now: number): { resetsAt: number; tellSender: boolean } | null {
+  const key = `${from} ${to}`;
+  let window = edgeWindows.get(key);
+  if (!window || now - window.startedAt >= HOUR_MS) {
+    window = { startedAt: now, sends: 0, told: false };
+    edgeWindows.set(key, window);
+  }
+  window.sends++;
+  if (window.sends <= EDGE_SENDS_PER_HOUR) return null;
+  const tellSender = !window.told;
+  window.told = true;
+  return { resetsAt: window.startedAt + HOUR_MS, tellSender };
+}
+
+/** Forget every edge's count. For tests; a host restart does the same. */
+export function resetEdgeCounts(): void {
+  edgeWindows.clear();
 }
 
 const GATE_CARD_BODY_MAX = 1500;
