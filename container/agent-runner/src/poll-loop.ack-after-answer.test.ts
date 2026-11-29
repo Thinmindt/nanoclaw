@@ -169,9 +169,25 @@ it('acks a turn that answered before its stream closed with no result', async ()
       yield { type: 'text', text: '<message to="main">Answered A</message>' };
       closed = true;
     },
-    () => closed && ackStatus('request-a') === 'completed',
+    () => closed,
   );
   expect(ackStatus('request-a')).toBe('completed');
+});
+
+it('logs nothing left claimed when the stream throws after its turn answered', async () => {
+  const lines: string[] = [];
+  const spy = spyOn(console, 'error').mockImplementation((line: string) => lines.push(line));
+  try {
+    await runLoop(async function* () {
+      yield { type: 'text', text: '<message to="main">Answered A</message>' };
+      yield { type: 'result', text: '' };
+      throw new Error('SDK crashed after answering');
+    });
+  } finally {
+    spy.mockRestore();
+  }
+  expect(ackStatus('request-a')).toBe('completed');
+  expect(lines.filter((line) => line.includes('left claimed'))).toEqual([]);
 });
 
 it('leaves a turn whose stream closed with no result and no send claimed', async () => {
@@ -209,37 +225,28 @@ it('lets a follow-up task finish its script before the next batch reads its row'
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ack-script-'));
   const runs = path.join(dir, 'runs');
   const controller = new AbortController();
-  let calls = 0;
   const provider: AgentProvider = {
     registerMemorySessionHook: () => {},
     isSessionInvalid: () => false,
-    query: () => {
-      calls++;
-      const first = calls === 1;
-      return {
-        events: (async function* (): AsyncGenerator<ProviderEvent> {
-          if (!first) {
-            await new Promise((resolve) => setTimeout(resolve, 3000));
-            return;
-          }
-          yield { type: 'text', text: 'working' };
-          getInboundDb()
-            .prepare(
-              `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
-               VALUES ('task-b', 'task', ?, 'pending', 1, ?)`,
-            )
-            .run(
-              new Date().toISOString(),
-              JSON.stringify({ prompt: 'check', script: `echo run >> ${runs}; sleep 1; echo '{"wakeAgent":false}'` }),
-            );
-          await waitFor(() => fs.existsSync(runs)); // the poller's script has started
-          throw new Error('SDK crashed mid-turn');
-        })(),
-        push: () => {},
-        end: () => {},
-        abort: () => {},
-      };
-    },
+    query: () => ({
+      events: (async function* (): AsyncGenerator<ProviderEvent> {
+        yield { type: 'text', text: 'working' };
+        getInboundDb()
+          .prepare(
+            `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
+             VALUES ('task-b', 'task', ?, 'pending', 1, ?)`,
+          )
+          .run(
+            new Date().toISOString(),
+            JSON.stringify({ prompt: 'check', script: `echo run >> ${runs}; sleep 1; echo '{"wakeAgent":false}'` }),
+          );
+        await waitFor(() => fs.existsSync(runs)); // the poller's script has started
+        throw new Error('SDK crashed mid-turn');
+      })(),
+      push: () => {},
+      end: () => {},
+      abort: () => {},
+    }),
   };
   const loop = runPollLoop({
     provider,
@@ -330,13 +337,13 @@ it('sees a slash command behind a full batch of queued follow-ups', async () => 
     signal: controller.signal,
   });
   try {
+    // The wait is the assertion: it times out if the poller never sees the command.
     await waitFor(() => ackStatus('clear-command') === 'completed');
   } finally {
     controller.abort();
     release();
     await loop;
   }
-  expect(ackStatus('clear-command')).toBe('completed');
 });
 
 it('keeps the provider error and its notice when the outbound read fails', async () => {
