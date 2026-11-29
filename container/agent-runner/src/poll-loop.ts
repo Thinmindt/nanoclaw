@@ -555,17 +555,20 @@ export async function processQuery(
         if (done) return;
 
         const prompt = formatMessages(keep);
-        log(`Pushing ${keep.length} follow-up message(s) into active query`);
-        query.push(prompt);
-        archivePrompts.push(prompt);
         const next: QueuedTurn = {
           ids: keep.map((m) => m.id),
           routing: extractRouting(keep),
           unwrappedNudged: false,
           taskBlockNudged: false,
         };
-        if (answering) queuedTurns.push(next);
-        else adoptTurn(next);
+        // An idle query starts the turn now: claim before the push, so a
+        // failed claim leaves nothing pushed for the next poll to push again.
+        const queued = answering;
+        if (!queued) adoptTurn(next);
+        log(`Pushing ${keep.length} follow-up message(s) into active query`);
+        query.push(prompt);
+        archivePrompts.push(prompt);
+        if (queued) queuedTurns.push(next);
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -763,10 +766,12 @@ export async function processQuery(
   if (!cancelled) {
     // Completed turns are no longer answering or queued. Preserve partial
     // output from unfinished turns and report that the run did not finish.
-    // Retrying the same route or several queued turns in one thread needs
-    // only one notice. The host picks an a2a reply's session by in_reply_to,
-    // so agent routes also compare it.
-    const failedRoutes = [...(answering ? [routing] : []), ...queuedTurns.map((turn) => turn.routing)];
+    // A queued follow-up is still pending and the next batch answers it, so
+    // only queued retries, whose rows were acked, get a notice. Retrying the
+    // same route needs only one notice. The host picks an a2a reply's session
+    // by in_reply_to, so agent routes also compare it.
+    const retries = queuedTurns.filter((turn) => turn.ids.length === 0);
+    const failedRoutes = [...(answering ? [routing] : []), ...retries.map((turn) => turn.routing)];
     const noticed: RoutingContext[] = [];
     for (const target of failedRoutes) {
       if (!sendsFailureNotice(target)) continue;
