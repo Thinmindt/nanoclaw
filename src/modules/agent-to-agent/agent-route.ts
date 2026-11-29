@@ -225,8 +225,8 @@ export async function routeAgentMessage(
   }
 
   // The approved replay of a held send carries the grant; the send was counted
-  // when it was held. A send is counted once it is held or delivered, so a
-  // throw that the delivery loop retries costs the edge nothing.
+  // when it was held. A delivered send is counted once delivered, so a throw
+  // that the delivery loop retries costs the edge nothing.
   const window = opts.grant ? null : edgeWindow(sourceAgentGroupId, targetAgentGroupId, Date.now());
   if (window && window.sends >= EDGE_SENDS_PER_HOUR) {
     // Refuse by returning, as the hold does, so the delivery loop consumes the row.
@@ -248,6 +248,10 @@ export async function routeAgentMessage(
     return;
   }
 
+  // A held send counts before its card request, which leaves the hold branch
+  // as it was: a card request that throws is retried and counts each time.
+  if (window && decision.effect === 'hold') window.sends++;
+
   // Gated edge: hold the message and return (not throw) so the delivery loop
   // consumes the outbound row; `applyA2aMessageGate` re-enters here with the
   // grant on approve.
@@ -268,7 +272,6 @@ export async function routeAgentMessage(
         in_reply_to: msg.in_reply_to,
       },
     });
-    if (window) window.sends++;
     log.info('Agent message held for approval', {
       from: sourceAgentGroupId,
       to: targetAgentGroupId,
