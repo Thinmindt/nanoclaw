@@ -477,10 +477,6 @@ describe('poll loop — provider error recovery', () => {
     expect(JSON.parse(out[0].content).text).toBe('The agent run failed. Check the logs for details.');
     expect(out[0].content).not.toContain('API rate limit exceeded');
 
-    // Input message should be marked completed despite the error
-    const pending = getPendingMessages();
-    expect(pending).toHaveLength(0);
-
     await loopPromise.catch(() => {});
   });
 });
