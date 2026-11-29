@@ -357,50 +357,107 @@ it('acks a turn cancelled by a slash command, and the turns queued behind it, as
   expect(['request-a', 'request-b'].map(ackStatus)).toEqual(['completed', 'completed']);
 });
 
-for (const steersRunningTurn of [false, true]) {
-  it(`sees a slash command behind a full batch of ${steersRunningTurn ? 'held' : 'queued'} follow-ups`, async () => {
-    const controller = new AbortController();
-    const pushes: string[] = [];
-    let release: () => void = () => {};
-    const aborted = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const provider: AgentProvider = {
-      registerMemorySessionHook: () => {},
-      isSessionInvalid: () => false,
-      query: () => ({
-        events: (async function* (): AsyncGenerator<ProviderEvent> {
-          // Ten at once fill the default batch of 10: one queued turn, or held ones on a steering provider.
-          for (let i = 0; i < 10; i++) insertMessage(`queued-${i}`);
-          if (steersRunningTurn)
-            await new Promise((resolve) => setTimeout(resolve, 600)); // a poller tick holds them
-          else await waitFor(() => pushes.length === 1);
-          insertMessage('clear-command', '/clear');
-          await aborted;
-        })(),
-        push: (prompt) => pushes.push(prompt),
-        steersRunningTurn,
-        end: () => {},
-        abort: release,
-      }),
-    };
-    const loop = runPollLoop({
-      provider,
-      providerContract: CONTRACT,
-      providerName: 'mock',
-      cwd: '/workspace/agent',
-      signal: controller.signal,
-    });
-    try {
-      // The wait is the assertion: it times out if the poller never sees the command.
-      await waitFor(() => ackStatus('clear-command') === 'completed');
-    } finally {
-      controller.abort();
-      release();
-      await loop;
-    }
+it('sees a slash command behind a full batch of queued follow-ups', async () => {
+  const controller = new AbortController();
+  const pushes: string[] = [];
+  let release: () => void = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    release = resolve;
   });
-}
+  const provider: AgentProvider = {
+    registerMemorySessionHook: () => {},
+    isSessionInvalid: () => false,
+    query: () => ({
+      events: (async function* (): AsyncGenerator<ProviderEvent> {
+        // Ten at once: one queued turn that fills the default batch of 10.
+        for (let i = 0; i < 10; i++) insertMessage(`queued-${i}`);
+        await waitFor(() => pushes.length === 1);
+        insertMessage('clear-command', '/clear');
+        await aborted;
+      })(),
+      push: (prompt) => pushes.push(prompt),
+      end: () => {},
+      abort: release,
+    }),
+  };
+  const loop = runPollLoop({
+    provider,
+    providerContract: CONTRACT,
+    providerName: 'mock',
+    cwd: '/workspace/agent',
+    signal: controller.signal,
+  });
+  try {
+    // The wait is the assertion: it times out if the poller never sees the command.
+    await waitFor(() => ackStatus('clear-command') === 'completed');
+  } finally {
+    controller.abort();
+    release();
+    await loop;
+  }
+});
+
+it('sees a slash command behind a full batch of held follow-ups, and gives them a turn of their own', async () => {
+  const controller = new AbortController();
+  const prompts: string[] = [];
+  let heldWhenNextTurnStarts: string | undefined;
+  let release: () => void = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const provider: AgentProvider = {
+    registerMemorySessionHook: () => {},
+    isSessionInvalid: () => false,
+    query: (input) => {
+      prompts.push(input.prompt);
+      if (prompts.length === 1) {
+        return {
+          events: (async function* (): AsyncGenerator<ProviderEvent> {
+            // Ten at once fill the default batch of 10; a steering provider holds them.
+            for (let i = 0; i < 10; i++) insertMessage(`queued-${i}`);
+            await new Promise((resolve) => setTimeout(resolve, 600)); // a poller tick holds them
+            insertMessage('clear-command', '/clear');
+            await aborted;
+          })(),
+          push: () => {},
+          steersRunningTurn: true,
+          end: () => {},
+          abort: release,
+        };
+      }
+      heldWhenNextTurnStarts = ackStatus('queued-0');
+      return {
+        events: (async function* (): AsyncGenerator<ProviderEvent> {
+          yield { type: 'result', text: '' };
+        })(),
+        push: () => {},
+        steersRunningTurn: true,
+        end: () => {},
+        abort: () => {},
+      };
+    },
+  };
+  const loop = runPollLoop({
+    provider,
+    providerContract: CONTRACT,
+    providerName: 'mock',
+    cwd: '/workspace/agent',
+    signal: controller.signal,
+  });
+  try {
+    await waitFor(() => ackStatus('clear-command') === 'completed');
+  } finally {
+    controller.abort();
+    release();
+    await loop;
+  }
+  // The cancel left them pending, never seen by the model: the next batch is their own turn.
+  expect([prompts[1]?.includes('queued-0'), heldWhenNextTurnStarts, ackStatus('queued-0')]).toEqual([
+    true,
+    'processing',
+    'completed',
+  ]);
+});
 
 it('keeps the provider error and its notice when the outbound read fails', async () => {
   const failure = new Error('SDK crashed mid-turn');
