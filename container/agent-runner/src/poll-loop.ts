@@ -559,6 +559,11 @@ export async function processQuery(
         };
         if (answering) queuedTurns.push(next);
         else adoptTurn(next);
+        // The claim lasts until this turn answers, perhaps behind a turn busy
+        // in a silent tool call. The host kills a container whose claim is
+        // older than 60 s with no heartbeat after it, comparing whole
+        // milliseconds, so stamp one a millisecond after the claim.
+        setTimeout(touchHeartbeat, 1);
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -735,14 +740,13 @@ export async function processQuery(
   }
 
   // The stream ended with a turn still unanswered: an error, or a stream that
-  // closed with no result. A cancelled turn (a slash command, a stopped loop)
-  // is acked as before; otherwise it is settled like a failed result. Queued
-  // turns never started, so their rows stay claimed for the host's retry.
+  // closed with no result. A cancel (a slash command, a stopped loop) acks the
+  // cancelled turn and those queued behind it, as before. Otherwise the turn
+  // is settled like a failed result, and queued turns, which never started,
+  // stay claimed for the host's retry.
   const cancelled = endedForCommand || signal?.aborted;
-  if (answering) {
-    if (cancelled) markCompleted(turnIds);
-    else settleFailedTurn();
-  }
+  if (cancelled) markCompleted([...(answering ? turnIds : []), ...queuedTurns.flatMap((turn) => turn.ids)]);
+  else if (answering) settleFailedTurn();
   if (!streamError) return { continuation: queryContinuation };
 
   const err = streamError.error;
@@ -1086,11 +1090,20 @@ function chatRowsInWindow(afterSeq: number, uptoSeq = Infinity): MessageOutRow[]
   }
 }
 
-/** Did anything reach the user after `afterSeq`: a chat row, or a card or question (`chat-sdk`)? */
+/**
+ * Did anything reach the user after `afterSeq`: a chat row, or a card or
+ * question (`chat-sdk`)? A lookup error reads as nothing sent, so the provider
+ * error and its notice still go out and the rows stay claimed for the retry.
+ */
 function sentSince(afterSeq: number): boolean {
-  return getUndeliveredMessages().some(
-    (message) => (message.seq ?? 0) > afterSeq && (message.kind === 'chat' || message.kind === 'chat-sdk'),
-  );
+  try {
+    return getUndeliveredMessages().some(
+      (message) => (message.seq ?? 0) > afterSeq && (message.kind === 'chat' || message.kind === 'chat-sdk'),
+    );
+  } catch (err) {
+    log(`Outbound lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
 }
 
 const INFORMED_NUDGE_QUOTE_MAX = 200;
