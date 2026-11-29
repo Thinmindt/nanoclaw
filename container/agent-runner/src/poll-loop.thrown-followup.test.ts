@@ -35,10 +35,11 @@ function visibleRows() {
   return getUndeliveredMessages().filter((row) => row.kind === 'chat');
 }
 
+// A monotonic clock, so a step in the wall clock cannot end a wait early.
 async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2500;
+  const deadline = performance.now() + 2500;
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for provider progress');
+    if (performance.now() >= deadline) throw new Error('Timed out waiting for provider progress');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
