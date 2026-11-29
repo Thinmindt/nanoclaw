@@ -490,9 +490,10 @@ export async function processQuery(
     pollRun = (async () => {
       try {
         // Queued follow-ups are not claimed until their turn starts (adoptTurn),
-        // so they are still pending: leave them out, before the batch cap, so
-        // they are not pushed twice and cannot crowd newer rows out.
-        const pending = getPendingMessages(false, new Set(queuedTurns.flatMap((turn) => turn.ids)));
+        // nor are follow-ups steered into the running turn, so they are still
+        // pending: leave them out, before the batch cap, so they are not pushed
+        // twice and cannot crowd newer rows out.
+        const pending = getPendingMessages(false, new Set([...turnIds, ...queuedTurns.flatMap((turn) => turn.ids)]));
 
         // Slash commands need a fresh query: /clear resets the SDK's
         // resume id (fixed at sdkQuery() time); admin/passthrough commands
@@ -566,9 +567,15 @@ export async function processQuery(
         const queued = answering;
         if (!queued) adoptTurn(next);
         log(`Pushing ${keep.length} follow-up message(s) into active query`);
-        query.push(prompt);
-        archivePrompts.push(prompt);
-        if (queued) queuedTurns.push(next);
+        if (query.push(prompt) === 'steered' && queued) {
+          // It joined the running turn (Codex steers): that turn's one result
+          // answers it, so it is acked with that turn and gets no turn of its own.
+          turnIds = [...turnIds, ...next.ids];
+          archivePrompts[0] = `${archivePrompts[0]}\n\n${prompt}`;
+        } else {
+          archivePrompts.push(prompt);
+          if (queued) queuedTurns.push(next);
+        }
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -733,7 +740,11 @@ export async function processQuery(
         nudgedWindow = undefined;
         const next = queuedTurns.shift();
         if (next) adoptTurn(next);
-        else answering = false;
+        else {
+          answering = false;
+          // A steered row a failed turn left unacked is pending again for the poller.
+          turnIds = [];
+        }
       }
     }
   } catch (err) {

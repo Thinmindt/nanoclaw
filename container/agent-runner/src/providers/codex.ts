@@ -157,13 +157,13 @@ export class CodexProvider implements AgentProvider {
       waiting = null;
     };
 
-    const pushOrSteer = (message: string): void => {
+    const pushOrSteer = (message: string): 'steered' | void => {
       if (activeServer && activeThreadId && activeTurnId) {
         void this.runtime.steerCodexTurn(activeServer, activeThreadId, activeTurnId, message).catch(() => {
           pending.push(message);
           wake();
         });
-        return;
+        return 'steered';
       }
       pending.push(message);
       wake();
