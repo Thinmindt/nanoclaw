@@ -124,6 +124,9 @@ describe('routeAgentMessage return-path', () => {
     // Every test reuses the same edges and mocks.
     resetEdgeCounts();
     vi.clearAllMocks();
+    // Drops any queued one-off failure a test left behind.
+    vi.mocked(writeSessionMessage).mockReset();
+    vi.mocked(requestApproval).mockReset();
 
     await createAgentGroup({ id: A, name: 'A', folder: 'a', agent_provider: null, created_at: now() });
     await createAgentGroup({ id: B, name: 'B', folder: 'b', agent_provider: null, created_at: now() });
@@ -548,6 +551,24 @@ describe('routeAgentMessage return-path', () => {
     await routeAgentMessage(payload, S1, { grant: (await getPendingApproval('appr-held-0'))! });
 
     expect(readInbound(B, SB.id).map((r) => JSON.parse(r.content).text)).toEqual(['held 0']);
+  });
+
+  it('a held send whose card request fails, and is retried, is not counted', async () => {
+    await setMessagePolicy(A, B, 'telegram:owner', now());
+    vi.mocked(requestApproval)
+      .mockRejectedValueOnce(new Error('card failed'))
+      .mockRejectedValueOnce(new Error('card failed'))
+      .mockRejectedValueOnce(new Error('card failed'));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(
+        routeAgentMessage({ id: 'flaky-held', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1),
+      ).rejects.toThrow('card failed');
+    }
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `held-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+
+    expect(requestApproval).toHaveBeenCalledTimes(3 + EDGE_SENDS_PER_HOUR);
   });
 
   it('the edge opens again when its hour is up, and the note names that time', async () => {
