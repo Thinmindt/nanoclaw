@@ -588,6 +588,7 @@ export async function processQuery(
     })();
   }, ACTIVE_POLL_INTERVAL_MS);
 
+  let streamError: { error: unknown } | undefined;
   try {
     for await (const event of query.events) {
       handleEvent(event, routing);
@@ -722,56 +723,58 @@ export async function processQuery(
       }
     }
   } catch (err) {
+    streamError = { error: err };
+  } finally {
     // Freeze the queue before awaiting notices. Follow-ups have already been
     // acknowledged, so an abandoned queued turn cannot rely on redelivery.
-    done = true;
-    const cancelled = endedForCommand || signal?.aborted;
-    const errMsg = err instanceof Error ? err.message : String(err);
-    notifyExchangeComplete(onExchangeComplete, {
-      prompt: archivePrompts[0] ?? initialPrompt,
-      result: `Error: ${errMsg}`,
-      continuation: queryContinuation ?? initialContinuation,
-      status: 'error',
-    });
-    if (!cancelled) {
-      // Completed turns are no longer answering or queued. Preserve partial
-      // output from unfinished turns and report that the run did not finish.
-      // Retrying the same route or several queued turns in one thread needs
-      // only one notice. The host picks an a2a reply's session by in_reply_to,
-      // so agent routes also compare it.
-      const failedRoutes = [...(answering ? [routing] : []), ...queuedTurns.map((turn) => turn.routing)];
-      const noticed: RoutingContext[] = [];
-      for (const target of failedRoutes) {
-        if (!sendsFailureNotice(target)) continue;
-        if (
-          noticed.some(
-            (prior) =>
-              prior.platformId === target.platformId &&
-              prior.channelType === target.channelType &&
-              prior.threadId === target.threadId &&
-              (target.channelType !== 'agent' || prior.inReplyTo === target.inReplyTo),
-          )
-        )
-          continue;
-        noticed.push(target);
-        try {
-          await deliverErrorResult(target, 'The agent run failed. Check the logs for details.');
-        } catch (noticeError) {
-          log(
-            `Failed to deliver query error notice: ${noticeError instanceof Error ? noticeError.message : String(noticeError)}`,
-          );
-        }
-      }
-    }
-    // Continuation recovery receives the original error; diagnostics remain
-    // in the exchange archive and runner log, never in the channel notice.
-    throw err;
-  } finally {
     done = true;
     clearInterval(pollHandle);
   }
 
-  return { continuation: queryContinuation };
+  const cancelled = endedForCommand || signal?.aborted;
+  if (!streamError) return { continuation: queryContinuation };
+
+  const err = streamError.error;
+  const errMsg = err instanceof Error ? err.message : String(err);
+  notifyExchangeComplete(onExchangeComplete, {
+    prompt: archivePrompts[0] ?? initialPrompt,
+    result: `Error: ${errMsg}`,
+    continuation: queryContinuation ?? initialContinuation,
+    status: 'error',
+  });
+  if (!cancelled) {
+    // Completed turns are no longer answering or queued. Preserve partial
+    // output from unfinished turns and report that the run did not finish.
+    // Retrying the same route or several queued turns in one thread needs
+    // only one notice. The host picks an a2a reply's session by in_reply_to,
+    // so agent routes also compare it.
+    const failedRoutes = [...(answering ? [routing] : []), ...queuedTurns.map((turn) => turn.routing)];
+    const noticed: RoutingContext[] = [];
+    for (const target of failedRoutes) {
+      if (!sendsFailureNotice(target)) continue;
+      if (
+        noticed.some(
+          (prior) =>
+            prior.platformId === target.platformId &&
+            prior.channelType === target.channelType &&
+            prior.threadId === target.threadId &&
+            (target.channelType !== 'agent' || prior.inReplyTo === target.inReplyTo),
+        )
+      )
+        continue;
+      noticed.push(target);
+      try {
+        await deliverErrorResult(target, 'The agent run failed. Check the logs for details.');
+      } catch (noticeError) {
+        log(
+          `Failed to deliver query error notice: ${noticeError instanceof Error ? noticeError.message : String(noticeError)}`,
+        );
+      }
+    }
+  }
+  // Continuation recovery receives the original error; diagnostics remain
+  // in the exchange archive and runner log, never in the channel notice.
+  throw err;
 }
 
 function notifyExchangeComplete(
