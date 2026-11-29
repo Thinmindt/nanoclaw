@@ -77,7 +77,8 @@ function getMaxMessagesPerPrompt(): number {
  * ack filter would then empty it, and genuinely new rows beyond the window
  * would be invisible for the rest of the turn. `exclude` is dropped at the
  * same step, for the same reason: the follow-ups a live query holds queued,
- * unclaimed until their turn starts.
+ * unclaimed until their turn starts, or held unpushed while a steering
+ * provider's turn runs.
  */
 export function getPendingMessages(isFirstPoll = false, exclude?: ReadonlySet<string>): MessageInRow[] {
   return getAgentMailbox()

@@ -478,6 +478,8 @@ export async function processQuery(
   // claim age (see src/host-sweep.ts); if something is truly stuck, the host
   // will kill the container and messages get reset to pending.
   let pollInFlight = false;
+  // Follow-ups held while a steering provider's turn runs; pushed once it answers.
+  const held = new Set<string>();
   // The poll in flight. Its rows stay unclaimed while a pre-task script runs,
   // so the stream's end waits for it before the outer loop can read them.
   let pollRun: Promise<void> | undefined;
@@ -490,9 +492,10 @@ export async function processQuery(
     pollRun = (async () => {
       try {
         // Queued follow-ups are not claimed until their turn starts (adoptTurn),
-        // so they are still pending: leave them out, before the batch cap, so
-        // they are not pushed twice and cannot crowd newer rows out.
-        const pending = getPendingMessages(false, new Set(queuedTurns.flatMap((turn) => turn.ids)));
+        // and held ones are not pushed yet, so they are still pending: leave
+        // them out, before the batch cap, so they are not pushed twice and
+        // cannot crowd newer rows out.
+        const pending = getPendingMessages(false, new Set([...held, ...queuedTurns.flatMap((turn) => turn.ids)]));
 
         // Slash commands need a fresh query: /clear resets the SDK's
         // resume id (fixed at sdkQuery() time); admin/passthrough commands
@@ -530,6 +533,13 @@ export async function processQuery(
 
         // Accumulated context must not engage a warm query by itself.
         if (!newMessages.some((m) => m.trigger === 1)) return;
+
+        // Pushed now, a steering provider (Codex) would fold these into the
+        // running turn, one result for both. Hold them for a turn of their own.
+        if (answering && query.steersRunningTurn) {
+          for (const m of newMessages) held.add(m.id);
+          return;
+        }
 
         // Run pre-task scripts on follow-ups too — without this, a task that
         // arrives during an active query (e.g. a */10 monitoring cron) bypasses
@@ -733,7 +743,10 @@ export async function processQuery(
         nudgedWindow = undefined;
         const next = queuedTurns.shift();
         if (next) adoptTurn(next);
-        else answering = false;
+        else {
+          answering = false;
+          held.clear(); // pending again, for the poller's next push
+        }
       }
     }
   } catch (err) {
