@@ -77,7 +77,7 @@ export interface PollLoopConfig {
  * 2. Format into prompt, call provider.query()
  * 3. While query active: continue polling, push new messages via provider.push()
  * 4. On result: write outbound messages
- * 5. Mark messages completed
+ * 5. Ack each turn's messages once that turn has answered (see processQuery)
  * 6. Loop
  */
 export async function runPollLoop(config: PollLoopConfig): Promise<void> {
@@ -299,22 +299,12 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
         clearContinuation(config.providerName);
       }
 
-      // processQuery owns failure notices: it knows which active and queued
-      // turns the failure abandoned. The opening batch may already be done.
-
-      // The batch is still acked completed below (no redelivery). Without
-      // this line the only log trace of the errored turn is "Query error"
-      // followed by a "Completed" line that reads like success.
-      log(`Errored batch will be acked completed — ${processingIds.length} message(s), no redelivery`);
+      // processQuery owns failure notices and acks: it knows which active and
+      // queued turns the failure abandoned. The opening batch may already be done.
     } finally {
       clearCurrentReplyRoute();
       config.signal?.removeEventListener('abort', abortActiveQuery);
     }
-
-    // Ensure completed even if processQuery ended without a result event
-    // (e.g. stream closed unexpectedly).
-    markCompleted(processingIds);
-    log(`Completed ${ids.length} message(s)`);
   }
 }
 
@@ -433,7 +423,11 @@ export async function processQuery(
   // push order (including retries) and advance at every result, mirroring
   // archivePrompts. An empty initial prompt (a pre-warmed query) starts idle.
   let answering = initialPrompt !== '';
+  // The messages_in rows the turn being answered carries. Acked when that
+  // turn answers, not when they are pushed (docs/db-session.md, processing_ack).
+  let turnIds = initialBatchIds;
   type QueuedTurn = {
+    ids: string[];
     routing: RoutingContext;
     unwrappedNudged: boolean;
     taskBlockNudged: boolean;
@@ -445,6 +439,7 @@ export async function processQuery(
   // skip exact repeats. Follow-ups queued in between keep their own window.
   let nudgedWindow: SeqWindow | undefined;
   const adoptTurn = (next: QueuedTurn): void => {
+    turnIds = next.ids;
     Object.assign(routing, next.routing);
     unwrappedNudged = next.unwrappedNudged;
     taskBlockNudged = next.taskBlockNudged;
@@ -456,8 +451,17 @@ export async function processQuery(
   // Preserve its original route, prompt and retry guards until it is answered.
   const pushRetry = (prompt: string, retryOf?: SeqWindow): void => {
     query.push(prompt);
-    queuedTurns.push({ routing: { ...routing }, unwrappedNudged, taskBlockNudged, nudgedWindow: retryOf });
+    queuedTurns.push({ ids: [], routing: { ...routing }, unwrappedNudged, taskBlockNudged, nudgedWindow: retryOf });
     archivePrompts.push(archivePrompts[0] ?? initialPrompt);
+  };
+  // A provider failure in a turn that sent nothing is not terminal: its rows
+  // stay claimed, the host resets them once it kills the container, and its
+  // stuck-row retry runs them again. A turn that sent something (a chat row,
+  // a card or a question) is acked, so nothing it said is said twice. Read
+  // before a failure notice writes its own row.
+  const settleFailedTurn = (): void => {
+    if (sentSince(turnStartSeq)) markCompleted(turnIds);
+    else log(`Turn failed before sending anything — ${turnIds.length} message(s) left claimed`);
   };
 
   // Concurrent polling: push follow-ups into the active query as they arrive.
@@ -543,19 +547,18 @@ export async function processQuery(
         // claimed messages get released by the host's processing-claim sweep.
         if (done) return;
 
-        const keptIds = keep.map((m) => m.id);
         const prompt = formatMessages(keep);
         log(`Pushing ${keep.length} follow-up message(s) into active query`);
         query.push(prompt);
         archivePrompts.push(prompt);
         const next: QueuedTurn = {
+          ids: keep.map((m) => m.id),
           routing: extractRouting(keep),
           unwrappedNudged: false,
           taskBlockNudged: false,
         };
         if (answering) queuedTurns.push(next);
         else adoptTurn(next);
-        markCompleted(keptIds);
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -618,15 +621,15 @@ export async function processQuery(
           midTurnTail = scan.tail;
         }
       } else if (event.type === 'result') {
-        // A result — with or without text — means the turn is done. Mark
-        // the initial batch completed now so the host sweep doesn't see
-        // stale 'processing' claims while the query stays open for
-        // follow-up pushes. The agent may have responded via MCP
-        // (send_message) mid-turn, or the message may not need a response
-        // at all — either way the turn is finished.
-        markCompleted(initialBatchIds);
+        // A result — with or without text — means the turn is done. Ack its
+        // rows now so the host sweep doesn't see stale 'processing' claims
+        // while the query stays open for follow-up pushes. The agent may have
+        // responded via MCP (send_message) mid-turn, or the message may not
+        // need a response at all — either way the turn is finished. A failed
+        // result (a rate limit, a 5xx) is settled below, before its notice.
         const resultText = event.text ?? '';
         const failed = event.isError === true;
+        if (!failed) markCompleted(turnIds);
         if (resultText || failed) {
           const { hasUnwrapped, taskBlocks, undelivered } = await dispatchResultText(resultText, routing, {
             midTurnSent,
@@ -649,6 +652,7 @@ export async function processQuery(
           const archivedResult = [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
           if (routing.taskRun && !taskBlockNudged) await autoAppendTaskLog(archivedResult);
           if (failed) {
+            settleFailedTurn();
             // A failed turn needs a visible notice even after a partial reply.
             // Only the provider's dedicated error field is channel content;
             // unwrapped model output and raw diagnostics remain private.
@@ -725,13 +729,20 @@ export async function processQuery(
   } catch (err) {
     streamError = { error: err };
   } finally {
-    // Freeze the queue before awaiting notices. Follow-ups have already been
-    // acknowledged, so an abandoned queued turn cannot rely on redelivery.
+    // Freeze the queue before settling acks and awaiting notices.
     done = true;
     clearInterval(pollHandle);
   }
 
+  // The stream ended with a turn still unanswered: an error, or a stream that
+  // closed with no result. A cancelled turn (a slash command, a stopped loop)
+  // is acked as before; otherwise it is settled like a failed result. Queued
+  // turns never started, so their rows stay claimed for the host's retry.
   const cancelled = endedForCommand || signal?.aborted;
+  if (answering) {
+    if (cancelled) markCompleted(turnIds);
+    else settleFailedTurn();
+  }
   if (!streamError) return { continuation: queryContinuation };
 
   const err = streamError.error;
@@ -1073,6 +1084,13 @@ function chatRowsInWindow(afterSeq: number, uptoSeq = Infinity): MessageOutRow[]
     log(`Outbound lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     return [];
   }
+}
+
+/** Did anything reach the user after `afterSeq`: a chat row, or a card or question (`chat-sdk`)? */
+function sentSince(afterSeq: number): boolean {
+  return getUndeliveredMessages().some(
+    (message) => (message.seq ?? 0) > afterSeq && (message.kind === 'chat' || message.kind === 'chat-sdk'),
+  );
 }
 
 const INFORMED_NUDGE_QUOTE_MAX = 200;
