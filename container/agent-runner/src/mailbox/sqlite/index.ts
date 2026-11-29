@@ -112,8 +112,8 @@ export class SqliteAgentMailbox implements AgentMailbox {
     closeSessionDb();
   }
 
-  getPendingMessages(limit: number, isFirstPoll: boolean): InboundMessage[] {
-    return sqliteGetPendingMessages(isFirstPoll, limit).flatMap((row) => {
+  getPendingMessages(limit: number, isFirstPoll: boolean, exclude?: ReadonlySet<string>): InboundMessage[] {
+    return sqliteGetPendingMessages(isFirstPoll, limit, exclude).flatMap((row) => {
       const message = parseInboundMessage(row);
       return message ? [message] : [];
     });

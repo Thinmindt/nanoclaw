@@ -478,18 +478,21 @@ export async function processQuery(
   // claim age (see src/host-sweep.ts); if something is truly stuck, the host
   // will kill the container and messages get reset to pending.
   let pollInFlight = false;
+  // The poll in flight. Its rows stay unclaimed while a pre-task script runs,
+  // so the stream's end waits for it before the outer loop can read them.
+  let pollRun: Promise<void> | undefined;
   let endedForCommand = false;
   let mailboxFailureStreak = 0;
   const pollHandle = setInterval(() => {
     if (done || pollInFlight || endedForCommand) return;
     pollInFlight = true;
 
-    void (async () => {
+    pollRun = (async () => {
       try {
         // Queued follow-ups are not claimed until their turn starts (adoptTurn),
-        // so they are still pending here: skip them rather than push them twice.
-        const queuedIds = new Set(queuedTurns.flatMap((turn) => turn.ids));
-        const pending = getPendingMessages().filter((m) => !queuedIds.has(m.id));
+        // so they are still pending: leave them out, before the batch cap, so
+        // they are not pushed twice and cannot crowd newer rows out.
+        const pending = getPendingMessages(false, new Set(queuedTurns.flatMap((turn) => turn.ids)));
 
         // Slash commands need a fresh query: /clear resets the SDK's
         // resume id (fixed at sdkQuery() time); admin/passthrough commands
@@ -737,6 +740,7 @@ export async function processQuery(
     done = true;
     clearInterval(pollHandle);
   }
+  await pollRun;
 
   // The stream ended with a turn still unanswered: an error, or a stream that
   // closed with no result. A cancel (a slash command, a stopped loop) acks the

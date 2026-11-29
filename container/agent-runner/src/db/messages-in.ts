@@ -75,10 +75,14 @@ function getMaxMessagesPerPrompt(): number {
  * windowing first
  * would let a cap-sized batch of those claimed rows fill the window, the
  * ack filter would then empty it, and genuinely new rows beyond the window
- * would be invisible for the rest of the turn.
+ * would be invisible for the rest of the turn. `exclude` is dropped at the
+ * same step, for the same reason: the follow-ups a live query holds queued,
+ * unclaimed until their turn starts.
  */
-export function getPendingMessages(isFirstPoll = false): MessageInRow[] {
-  return getAgentMailbox().operations.getPendingMessages(getMaxMessagesPerPrompt(), isFirstPoll).map(messageRow);
+export function getPendingMessages(isFirstPoll = false, exclude?: ReadonlySet<string>): MessageInRow[] {
+  return getAgentMailbox()
+    .operations.getPendingMessages(getMaxMessagesPerPrompt(), isFirstPoll, exclude)
+    .map(messageRow);
 }
 
 export function markProcessing(ids: string[]): void {

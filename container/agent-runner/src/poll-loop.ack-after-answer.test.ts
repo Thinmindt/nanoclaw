@@ -186,27 +186,78 @@ it('leaves a turn whose stream closed with no result and no send claimed', async
 });
 
 it('claims a follow-up queued behind a silent turn only when its own turn starts', async () => {
-  // The host kills a container whose claim is older than 60 s with no heartbeat
-  // after it, and otherwise 30 minutes after the heartbeat, which only SDK events move.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ack-heartbeat-'));
-  const heartbeat = path.join(dir, '.heartbeat');
-  process.env.NANOCLAW_HEARTBEAT_PATH = heartbeat;
-  let seen: [string | undefined, boolean, number] | undefined;
+  // The host kills a container whose claim is older than 60 s with no SDK event after it.
+  const seen: Array<[string | undefined, number]> = [];
+  await runLoop(async function* (pushes) {
+    yield { type: 'text', text: 'Calling a slow tool' }; // A's last event before the tool runs
+    insertMessage('request-b');
+    await waitFor(() => pushes.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 1100)); // two more poller ticks
+    seen.push([ackStatus('request-b'), pushes.length]);
+    yield { type: 'result', text: '' }; // A answers; B's turn starts
+    await new Promise((resolve) => setTimeout(resolve, 600)); // another poller tick
+    seen.push([ackStatus('request-b'), pushes.length]);
+    throw new Error('stop');
+  });
+  expect(seen).toEqual([
+    [undefined, 1],
+    ['processing', 1],
+  ]);
+});
+
+it('lets a follow-up task finish its script before the next batch reads its row', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ack-script-'));
+  const runs = path.join(dir, 'runs');
+  const controller = new AbortController();
+  let calls = 0;
+  const provider: AgentProvider = {
+    registerMemorySessionHook: () => {},
+    isSessionInvalid: () => false,
+    query: () => {
+      calls++;
+      const first = calls === 1;
+      return {
+        events: (async function* (): AsyncGenerator<ProviderEvent> {
+          if (!first) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            return;
+          }
+          yield { type: 'text', text: 'working' };
+          getInboundDb()
+            .prepare(
+              `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
+               VALUES ('task-b', 'task', ?, 'pending', 1, ?)`,
+            )
+            .run(
+              new Date().toISOString(),
+              JSON.stringify({ prompt: 'check', script: `echo run >> ${runs}; sleep 1; echo '{"wakeAgent":false}'` }),
+            );
+          await waitFor(() => fs.existsSync(runs)); // the poller's script has started
+          throw new Error('SDK crashed mid-turn');
+        })(),
+        push: () => {},
+        end: () => {},
+        abort: () => {},
+      };
+    },
+  };
+  const loop = runPollLoop({
+    provider,
+    providerContract: CONTRACT,
+    providerName: 'mock',
+    cwd: '/workspace/agent',
+    signal: controller.signal,
+  });
   try {
-    await runLoop(async function* (pushes) {
-      yield { type: 'text', text: 'Calling a slow tool' }; // A's last event before the tool runs
-      const before = fs.statSync(heartbeat).mtimeMs;
-      insertMessage('request-b');
-      await waitFor(() => pushes.length === 1);
-      await new Promise((resolve) => setTimeout(resolve, 1100)); // two more poller ticks
-      seen = [ackStatus('request-b'), fs.statSync(heartbeat).mtimeMs !== before, pushes.length];
-      throw new Error('stop');
-    });
+    await waitFor(() => ackStatus('task-b') === 'completed');
+    await new Promise((resolve) => setTimeout(resolve, 1500)); // room for a second run to show
   } finally {
-    delete process.env.NANOCLAW_HEARTBEAT_PATH;
-    fs.rmSync(dir, { recursive: true, force: true });
+    controller.abort();
+    await loop;
   }
-  expect(seen).toEqual([undefined, false, 1]);
+  const lines = fs.readFileSync(runs, 'utf8').trim().split('\n');
+  fs.rmSync(dir, { recursive: true, force: true });
+  expect(lines).toEqual(['run']);
 });
 
 it('acks a turn cancelled by a slash command, and the turns queued behind it, as before', async () => {
@@ -246,6 +297,46 @@ it('acks a turn cancelled by a slash command, and the turns queued behind it, as
     await loop;
   }
   expect(['request-a', 'request-b'].map(ackStatus)).toEqual(['completed', 'completed']);
+});
+
+it('sees a slash command behind a full batch of queued follow-ups', async () => {
+  const controller = new AbortController();
+  const pushes: string[] = [];
+  let release: () => void = () => {};
+  const aborted = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const provider: AgentProvider = {
+    registerMemorySessionHook: () => {},
+    isSessionInvalid: () => false,
+    query: () => ({
+      events: (async function* (): AsyncGenerator<ProviderEvent> {
+        // Ten at once: one queued turn that fills the default batch of 10.
+        for (let i = 0; i < 10; i++) insertMessage(`queued-${i}`);
+        await waitFor(() => pushes.length === 1);
+        insertMessage('clear-command', '/clear');
+        await aborted;
+      })(),
+      push: (prompt) => pushes.push(prompt),
+      end: () => {},
+      abort: release,
+    }),
+  };
+  const loop = runPollLoop({
+    provider,
+    providerContract: CONTRACT,
+    providerName: 'mock',
+    cwd: '/workspace/agent',
+    signal: controller.signal,
+  });
+  try {
+    await waitFor(() => ackStatus('clear-command') === 'completed');
+  } finally {
+    controller.abort();
+    release();
+    await loop;
+  }
+  expect(ackStatus('clear-command')).toBe('completed');
 });
 
 it('keeps the provider error and its notice when the outbound read fails', async () => {
