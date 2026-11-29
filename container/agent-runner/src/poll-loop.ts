@@ -77,7 +77,7 @@ export interface PollLoopConfig {
  * 2. Format into prompt, call provider.query()
  * 3. While query active: continue polling, push new messages via provider.push()
  * 4. On result: write outbound messages
- * 5. Mark messages completed
+ * 5. Ack each turn's messages once that turn has answered (see processQuery)
  * 6. Loop
  */
 export async function runPollLoop(config: PollLoopConfig): Promise<void> {
@@ -299,22 +299,12 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
         clearContinuation(config.providerName);
       }
 
-      // processQuery owns failure notices: it knows which active and queued
-      // turns the failure abandoned. The opening batch may already be done.
-
-      // The batch is still acked completed below (no redelivery). Without
-      // this line the only log trace of the errored turn is "Query error"
-      // followed by a "Completed" line that reads like success.
-      log(`Errored batch will be acked completed — ${processingIds.length} message(s), no redelivery`);
+      // processQuery owns failure notices and acks: it knows which active and
+      // queued turns the failure abandoned. The opening batch may already be done.
     } finally {
       clearCurrentReplyRoute();
       config.signal?.removeEventListener('abort', abortActiveQuery);
     }
-
-    // Ensure completed even if processQuery ended without a result event
-    // (e.g. stream closed unexpectedly).
-    markCompleted(processingIds);
-    log(`Completed ${ids.length} message(s)`);
   }
 }
 
@@ -433,7 +423,11 @@ export async function processQuery(
   // push order (including retries) and advance at every result, mirroring
   // archivePrompts. An empty initial prompt (a pre-warmed query) starts idle.
   let answering = initialPrompt !== '';
+  // The messages_in rows the turn being answered carries. Acked when that
+  // turn answers, not when they are pushed (docs/db-session.md, processing_ack).
+  let turnIds = initialBatchIds;
   type QueuedTurn = {
+    ids: string[];
     routing: RoutingContext;
     unwrappedNudged: boolean;
     taskBlockNudged: boolean;
@@ -444,7 +438,12 @@ export async function processQuery(
   // moved past them, so both doors check retry blocks against this window and
   // skip exact repeats. Follow-ups queued in between keep their own window.
   let nudgedWindow: SeqWindow | undefined;
+  // A follow-up is claimed when its turn starts, not when it is pushed: a
+  // claim waiting behind a turn in a silent tool call would read to the host
+  // as stuck (no heartbeat after it for 60 s) and get the container killed.
   const adoptTurn = (next: QueuedTurn): void => {
+    markProcessing(next.ids);
+    turnIds = next.ids;
     Object.assign(routing, next.routing);
     unwrappedNudged = next.unwrappedNudged;
     taskBlockNudged = next.taskBlockNudged;
@@ -456,8 +455,17 @@ export async function processQuery(
   // Preserve its original route, prompt and retry guards until it is answered.
   const pushRetry = (prompt: string, retryOf?: SeqWindow): void => {
     query.push(prompt);
-    queuedTurns.push({ routing: { ...routing }, unwrappedNudged, taskBlockNudged, nudgedWindow: retryOf });
+    queuedTurns.push({ ids: [], routing: { ...routing }, unwrappedNudged, taskBlockNudged, nudgedWindow: retryOf });
     archivePrompts.push(archivePrompts[0] ?? initialPrompt);
+  };
+  // A provider failure in a turn that sent nothing is not terminal: its rows
+  // stay claimed, the host resets them once it kills the container, and its
+  // stuck-row retry runs them again. A turn that sent something (a chat row,
+  // a card or a question) is acked, so nothing it said is said twice. Read
+  // before a failure notice writes its own row.
+  const settleFailedTurn = (): void => {
+    if (sentSince(turnStartSeq)) markCompleted(turnIds);
+    else log(`Turn failed before sending anything — ${turnIds.length} message(s) left claimed`);
   };
 
   // Concurrent polling: push follow-ups into the active query as they arrive.
@@ -470,15 +478,24 @@ export async function processQuery(
   // claim age (see src/host-sweep.ts); if something is truly stuck, the host
   // will kill the container and messages get reset to pending.
   let pollInFlight = false;
+  // Follow-ups held while a steering provider's turn runs; pushed once it answers.
+  const held = new Set<string>();
+  // The poll in flight. Its rows stay unclaimed while a pre-task script runs,
+  // so the stream's end waits for it before the outer loop can read them.
+  let pollRun: Promise<void> | undefined;
   let endedForCommand = false;
   let mailboxFailureStreak = 0;
   const pollHandle = setInterval(() => {
     if (done || pollInFlight || endedForCommand) return;
     pollInFlight = true;
 
-    void (async () => {
+    pollRun = (async () => {
       try {
-        const pending = getPendingMessages();
+        // Queued follow-ups are not claimed until their turn starts (adoptTurn),
+        // and held ones are not pushed yet, so they are still pending: leave
+        // them out, before the batch cap, so they are not pushed twice and
+        // cannot crowd newer rows out.
+        const pending = getPendingMessages(false, new Set([...held, ...queuedTurns.flatMap((turn) => turn.ids)]));
 
         // Slash commands need a fresh query: /clear resets the SDK's
         // resume id (fixed at sdkQuery() time); admin/passthrough commands
@@ -517,8 +534,12 @@ export async function processQuery(
         // Accumulated context must not engage a warm query by itself.
         if (!newMessages.some((m) => m.trigger === 1)) return;
 
-        const newIds = newMessages.map((m) => m.id);
-        markProcessing(newIds);
+        // Pushed now, a steering provider (Codex) would fold these into the
+        // running turn, one result for both. Hold them for a turn of their own.
+        if (answering && query.steersRunningTurn) {
+          for (const m of newMessages) held.add(m.id);
+          return;
+        }
 
         // Run pre-task scripts on follow-ups too — without this, a task that
         // arrives during an active query (e.g. a */10 monitoring cron) bypasses
@@ -540,22 +561,24 @@ export async function processQuery(
         if (keep.length === 0) return;
         // Re-check done — the outer query may have finished while the script
         // was awaited. Pushing into a closed stream is wasted work; the
-        // claimed messages get released by the host's processing-claim sweep.
+        // messages are still pending for the outer loop's next batch.
         if (done) return;
 
-        const keptIds = keep.map((m) => m.id);
         const prompt = formatMessages(keep);
-        log(`Pushing ${keep.length} follow-up message(s) into active query`);
-        query.push(prompt);
-        archivePrompts.push(prompt);
         const next: QueuedTurn = {
+          ids: keep.map((m) => m.id),
           routing: extractRouting(keep),
           unwrappedNudged: false,
           taskBlockNudged: false,
         };
-        if (answering) queuedTurns.push(next);
-        else adoptTurn(next);
-        markCompleted(keptIds);
+        // An idle query starts the turn now: claim before the push, so a
+        // failed claim leaves nothing pushed for the next poll to push again.
+        const queued = answering;
+        if (!queued) adoptTurn(next);
+        log(`Pushing ${keep.length} follow-up message(s) into active query`);
+        query.push(prompt);
+        archivePrompts.push(prompt);
+        if (queued) queuedTurns.push(next);
       } catch (err) {
         // Without this catch the rejection escapes the void IIFE and Node
         // terminates the container on unhandled-rejection. The initial-batch
@@ -588,6 +611,7 @@ export async function processQuery(
     })();
   }, ACTIVE_POLL_INTERVAL_MS);
 
+  let streamError: { error: unknown } | undefined;
   try {
     for await (const event of query.events) {
       handleEvent(event, routing);
@@ -617,15 +641,15 @@ export async function processQuery(
           midTurnTail = scan.tail;
         }
       } else if (event.type === 'result') {
-        // A result — with or without text — means the turn is done. Mark
-        // the initial batch completed now so the host sweep doesn't see
-        // stale 'processing' claims while the query stays open for
-        // follow-up pushes. The agent may have responded via MCP
-        // (send_message) mid-turn, or the message may not need a response
-        // at all — either way the turn is finished.
-        markCompleted(initialBatchIds);
+        // A result — with or without text — means the turn is done. Ack its
+        // rows now so the host sweep doesn't see stale 'processing' claims
+        // while the query stays open for follow-up pushes. The agent may have
+        // responded via MCP (send_message) mid-turn, or the message may not
+        // need a response at all — either way the turn is finished. A failed
+        // result (a rate limit, a 5xx) is settled below, before its notice.
         const resultText = event.text ?? '';
         const failed = event.isError === true;
+        if (!failed) markCompleted(turnIds);
         if (resultText || failed) {
           const { hasUnwrapped, taskBlocks, undelivered } = await dispatchResultText(resultText, routing, {
             midTurnSent,
@@ -648,6 +672,7 @@ export async function processQuery(
           const archivedResult = [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
           if (routing.taskRun && !taskBlockNudged) await autoAppendTaskLog(archivedResult);
           if (failed) {
+            settleFailedTurn();
             // A failed turn needs a visible notice even after a partial reply.
             // Only the provider's dedicated error field is channel content;
             // unwrapped model output and raw diagnostics remain private.
@@ -718,60 +743,74 @@ export async function processQuery(
         nudgedWindow = undefined;
         const next = queuedTurns.shift();
         if (next) adoptTurn(next);
-        else answering = false;
-      }
-    }
-  } catch (err) {
-    // Freeze the queue before awaiting notices. Follow-ups have already been
-    // acknowledged, so an abandoned queued turn cannot rely on redelivery.
-    done = true;
-    const cancelled = endedForCommand || signal?.aborted;
-    const errMsg = err instanceof Error ? err.message : String(err);
-    notifyExchangeComplete(onExchangeComplete, {
-      prompt: archivePrompts[0] ?? initialPrompt,
-      result: `Error: ${errMsg}`,
-      continuation: queryContinuation ?? initialContinuation,
-      status: 'error',
-    });
-    if (!cancelled) {
-      // Completed turns are no longer answering or queued. Preserve partial
-      // output from unfinished turns and report that the run did not finish.
-      // Retrying the same route or several queued turns in one thread needs
-      // only one notice. The host picks an a2a reply's session by in_reply_to,
-      // so agent routes also compare it.
-      const failedRoutes = [...(answering ? [routing] : []), ...queuedTurns.map((turn) => turn.routing)];
-      const noticed: RoutingContext[] = [];
-      for (const target of failedRoutes) {
-        if (!sendsFailureNotice(target)) continue;
-        if (
-          noticed.some(
-            (prior) =>
-              prior.platformId === target.platformId &&
-              prior.channelType === target.channelType &&
-              prior.threadId === target.threadId &&
-              (target.channelType !== 'agent' || prior.inReplyTo === target.inReplyTo),
-          )
-        )
-          continue;
-        noticed.push(target);
-        try {
-          await deliverErrorResult(target, 'The agent run failed. Check the logs for details.');
-        } catch (noticeError) {
-          log(
-            `Failed to deliver query error notice: ${noticeError instanceof Error ? noticeError.message : String(noticeError)}`,
-          );
+        else {
+          answering = false;
+          held.clear(); // pending again, for the poller's next push
         }
       }
     }
-    // Continuation recovery receives the original error; diagnostics remain
-    // in the exchange archive and runner log, never in the channel notice.
-    throw err;
+  } catch (err) {
+    streamError = { error: err };
   } finally {
+    // Freeze the queue before settling acks and awaiting notices.
     done = true;
     clearInterval(pollHandle);
   }
+  await pollRun;
 
-  return { continuation: queryContinuation };
+  // The stream ended with a turn still unanswered: an error, or a stream that
+  // closed with no result. A cancel (a slash command, a stopped loop) acks the
+  // cancelled turn and those queued behind it, as before. Otherwise the turn
+  // is settled like a failed result, and queued turns, which never started
+  // and so were never claimed, are still pending for the outer loop.
+  const cancelled = endedForCommand || signal?.aborted;
+  if (cancelled) markCompleted([...(answering ? turnIds : []), ...queuedTurns.flatMap((turn) => turn.ids)]);
+  else if (answering) settleFailedTurn();
+  if (!streamError) return { continuation: queryContinuation };
+
+  const err = streamError.error;
+  const errMsg = err instanceof Error ? err.message : String(err);
+  notifyExchangeComplete(onExchangeComplete, {
+    prompt: archivePrompts[0] ?? initialPrompt,
+    result: `Error: ${errMsg}`,
+    continuation: queryContinuation ?? initialContinuation,
+    status: 'error',
+  });
+  if (!cancelled) {
+    // Completed turns are no longer answering or queued. Preserve partial
+    // output from unfinished turns and report that the run did not finish.
+    // A queued follow-up is still pending and the next batch answers it, so
+    // only queued retries, whose rows were acked, get a notice. Retrying the
+    // same route needs only one notice. The host picks an a2a reply's session
+    // by in_reply_to, so agent routes also compare it.
+    const retries = queuedTurns.filter((turn) => turn.ids.length === 0);
+    const failedRoutes = [...(answering ? [routing] : []), ...retries.map((turn) => turn.routing)];
+    const noticed: RoutingContext[] = [];
+    for (const target of failedRoutes) {
+      if (!sendsFailureNotice(target)) continue;
+      if (
+        noticed.some(
+          (prior) =>
+            prior.platformId === target.platformId &&
+            prior.channelType === target.channelType &&
+            prior.threadId === target.threadId &&
+            (target.channelType !== 'agent' || prior.inReplyTo === target.inReplyTo),
+        )
+      )
+        continue;
+      noticed.push(target);
+      try {
+        await deliverErrorResult(target, 'The agent run failed. Check the logs for details.');
+      } catch (noticeError) {
+        log(
+          `Failed to deliver query error notice: ${noticeError instanceof Error ? noticeError.message : String(noticeError)}`,
+        );
+      }
+    }
+  }
+  // Continuation recovery receives the original error; diagnostics remain
+  // in the exchange archive and runner log, never in the channel notice.
+  throw err;
 }
 
 function notifyExchangeComplete(
@@ -1069,6 +1108,22 @@ function chatRowsInWindow(afterSeq: number, uptoSeq = Infinity): MessageOutRow[]
   } catch (err) {
     log(`Outbound lookup failed: ${err instanceof Error ? err.message : String(err)}`);
     return [];
+  }
+}
+
+/**
+ * Did anything reach the user after `afterSeq`: a chat row, or a card or
+ * question (`chat-sdk`)? A lookup error reads as nothing sent, so the provider
+ * error and its notice still go out and the rows stay claimed for the retry.
+ */
+function sentSince(afterSeq: number): boolean {
+  try {
+    return getUndeliveredMessages().some(
+      (message) => (message.seq ?? 0) > afterSeq && (message.kind === 'chat' || message.kind === 'chat-sdk'),
+    );
+  } catch (err) {
+    log(`Outbound lookup failed: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
   }
 }
 

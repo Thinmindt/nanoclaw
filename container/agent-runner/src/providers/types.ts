@@ -147,6 +147,13 @@ export interface AgentQuery {
   /** Push a follow-up message into the active query. */
   push(message: string): void;
 
+  /**
+   * True when a push during a running turn joins that turn (one result
+   * answers both) instead of starting a turn of its own. The poll loop then
+   * holds follow-ups until the running turn's result.
+   */
+  readonly steersRunningTurn?: boolean;
+
   /** Signal that no more input will be sent. */
   end(): void;
 

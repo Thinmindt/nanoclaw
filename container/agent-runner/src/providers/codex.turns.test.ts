@@ -39,6 +39,8 @@ describe('CodexProvider active turns', () => {
     expect(fake.startCalls).toHaveLength(1);
     expect(fake.startCalls[0].inputText).toBe('first prompt');
     expect(fake.steerCalls).toEqual([{ threadId: 'thread-1', turnId: 'turn-1', inputText: 'follow-up prompt' }]);
+    // So the poll loop holds follow-ups for a turn of their own (poll-loop.ts).
+    expect(query.steersRunningTurn).toBe(true);
     expect(events.filter((event) => event.type === 'activity').length).toBeGreaterThanOrEqual(2);
     expect(events.filter((event) => event.type === 'result')).toEqual([{ type: 'result', text: 'final answer' }]);
     expect(fake.killed).toBe(true);

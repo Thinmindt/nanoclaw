@@ -554,8 +554,8 @@ processing_ack: (no row) → processing → completed
 ```
 
 - **Pick up:** `INSERT OR REPLACE INTO processing_ack (message_id, status, status_changed) VALUES (?, 'processing', now())` for each claimed row (`markProcessing`). Pending queries skip any row already present in `processing_ack`.
-- **Complete:** same upsert with `status = 'completed'` (`markCompleted`). Every consumed batch ends here — error outcomes included. On a provider error the poll-loop writes an error **chat message** to `messages_out` (so the user sees it), then still acks the batch completed; errors surface as messages, not as an ack status. (A `markFailed` helper exists in `messages-in.ts` but currently has no callers.)
-- The host's `syncProcessingAcks` mirrors acked ids onto `messages_in.status = 'completed'`. Its stale/retry policy is driven off the `.heartbeat` file mtime and the `processing_ack` claim timestamps. On startup the agent-runner clears leftover `processing` acks (crash recovery) so orphaned claims re-process.
+- **Complete:** same upsert with `status = 'completed'` (`markCompleted`), at the result of the turn that carried the row. A provider failure in a turn that sent nothing leaves its rows `processing` for the host's retry; a failed turn that sent something is acked completed. Either way, on a chat route, the poll-loop writes an error **chat message** to `messages_out` (so the user sees it). See [db-session.md §4.2](db-session.md#42-processing_ack). (A `markFailed` helper exists in `messages-in.ts` but currently has no callers.)
+- The host's `applyProcessingAcks` (`src/reconcile-session.ts`) mirrors acked ids onto `messages_in.status = 'completed'`. Its stale/retry policy is driven off the `.heartbeat` file mtime and the `processing_ack` claim timestamps. On startup the agent-runner clears leftover `processing` acks (crash recovery) so orphaned claims re-process.
 
 ### MCP Tools
 

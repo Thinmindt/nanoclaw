@@ -28,7 +28,11 @@ function hasOnWakeColumn(db: Database): boolean {
   return hasOnWake;
 }
 
-export function sqliteGetPendingMessages(isFirstPoll: boolean, limit: number): MessageInRow[] {
+export function sqliteGetPendingMessages(
+  isFirstPoll: boolean,
+  limit: number,
+  exclude: ReadonlySet<string> = new Set(),
+): MessageInRow[] {
   const pending = readInbound((inbound) => {
     const onWakeFilter = hasOnWakeColumn(inbound) ? 'AND (on_wake = 0 OR ?1 = 1)' : '';
     return inbound
@@ -47,7 +51,7 @@ export function sqliteGetPendingMessages(isFirstPoll: boolean, limit: number): M
       ({ message_id }) => message_id,
     ),
   );
-  const unclaimed = pending.filter(({ id }) => !acked.has(id));
+  const unclaimed = pending.filter(({ id }) => !acked.has(id) && !exclude.has(id));
   const wake = unclaimed.filter(({ trigger }) => trigger === 1).slice(0, limit);
   const remaining = limit - wake.length;
   const context = remaining > 0 ? unclaimed.filter(({ trigger }) => trigger === 0).slice(-remaining) : [];

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
-import { getPendingMessages } from './db/messages-in.js';
 import { getUndeliveredMessages } from './db/messages-out.js';
 import { getCurrentReplyRoute, getContinuation, setContinuation } from './db/session-state.js';
 import { getAgentMailbox } from './mailbox/index.js';
@@ -36,10 +35,11 @@ function visibleRows() {
   return getUndeliveredMessages().filter((row) => row.kind === 'chat');
 }
 
+// A monotonic clock, so a step in the wall clock cannot end a wait early.
 async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2500;
+  const deadline = performance.now() + 2500;
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for provider progress');
+    if (performance.now() >= deadline) throw new Error('Timed out waiting for provider progress');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -92,7 +92,6 @@ async function runFailure(
   expect(getContinuation('mock')).toBeUndefined();
   expect(exchanges.at(-1)?.status).toBe('error');
   expect(exchanges.at(-1)?.result).toContain(DIAGNOSTIC);
-  expect(getPendingMessages()).toEqual([]);
   expect(
     visibleRows()
       .map((row) => row.content)
@@ -117,7 +116,7 @@ describe('provider throws with active or queued turns', () => {
     ]);
   });
 
-  it('preserves a partial answer and notifies every abandoned route once, including still-queued turns', async () => {
+  it('preserves a partial answer and notifies the failed turn once, not the queued turns the next batch answers', async () => {
     await runFailure(async function* (pushes) {
       yield { type: 'text', text: '<message to="main">Partial A</message>' };
       for (const [index, [id, thread]] of [
@@ -134,17 +133,18 @@ describe('provider throws with active or queued turns', () => {
     expect(visibleRows().map((row) => [JSON.parse(row.content).text, row.thread_id])).toEqual([
       ['Partial A', 'thread-a'],
       [NOTICE, 'thread-a'],
-      [NOTICE, 'thread-b'],
-      [NOTICE, 'thread-d'],
     ]);
   });
 
-  it('notifies each abandoned a2a request, since the host routes by in_reply_to', async () => {
+  it('notifies each unanswered a2a request, a queued retry included, since the host routes by in_reply_to', async () => {
     await runFailure(async function* (pushes) {
+      yield { type: 'result', text: '' }; // A answers; the query is idle
       insertAgentMessage('a2a-1', { text: 'from session one' });
       await waitFor(() => pushes.length === 1);
       insertAgentMessage('a2a-2', { text: 'from session two' });
       await waitFor(() => pushes.length === 2);
+      // An unwrapped answer to a2a-1 queues its retry behind a2a-2, whose turn starts.
+      yield { type: 'result', text: 'Unwrapped answer' };
       throw new Error(DIAGNOSTIC);
     });
     expect(
@@ -152,18 +152,19 @@ describe('provider throws with active or queued turns', () => {
         .filter((row) => row.channel_type === 'agent')
         .map((row) => [JSON.parse(row.content).failureNotice, row.in_reply_to]),
     ).toEqual([
-      [true, 'a2a-1'],
       [true, 'a2a-2'],
+      [true, 'a2a-1'],
     ]);
   });
 
-  it('sends no notice for a queued turn woken only by a failure notice', async () => {
+  it('sends no notice for a turn woken only by a failure notice', async () => {
     await runFailure(async function* (pushes) {
+      yield { type: 'result', text: '' }; // A answers; the query is idle
       insertAgentMessage('a2a-notice', { text: 'Incorrect API key', failureNotice: true });
       await waitFor(() => pushes.length === 1);
       throw new Error(DIAGNOSTIC);
     });
-    expect(visibleRows().map((row) => [row.channel_type, row.in_reply_to])).toEqual([['slack', 'request-a']]);
+    expect(visibleRows()).toEqual([]);
   });
 
   it('adds no failure notice after both turns completed', async () => {
@@ -254,11 +255,13 @@ it('preserves the provider error for recovery when one notice write rejects, and
     const recovered = await runFailure(async function* (pushes) {
       insertMessage('request-b', 'thread-b');
       await waitFor(() => pushes.length === 1);
+      // An unwrapped answer to A queues its retry behind B, whose turn starts.
+      yield { type: 'result', text: 'Unwrapped answer' };
       throw failure;
     });
     expect(recovered).toBe(failure);
     expect(write).toHaveBeenCalledTimes(2);
-    expect(visibleRows().map((row) => [JSON.parse(row.content).text, row.thread_id])).toEqual([[NOTICE, 'thread-b']]);
+    expect(visibleRows().map((row) => [JSON.parse(row.content).text, row.thread_id])).toEqual([[NOTICE, 'thread-a']]);
   } finally {
     write.mockRestore();
   }
