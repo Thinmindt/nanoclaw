@@ -10,6 +10,7 @@ import {
   resetEdgeCounts,
   routeAgentMessage,
 } from './agent-route.js';
+import { GuardDenyError } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { createDestination } from './db/agent-destinations.js';
 import { setMessagePolicy } from './db/agent-message-policies.js';
@@ -30,6 +31,12 @@ vi.mock('../../container-runner.js', () => ({
 vi.mock('../approvals/index.js', async (importActual) => {
   const actual = await importActual<typeof import('../approvals/index.js')>();
   return { ...actual, requestApproval: vi.fn().mockResolvedValue(undefined) };
+});
+
+// Passes through, so a test can make one write fail.
+vi.mock('../../session-manager.js', async (importActual) => {
+  const actual = await importActual<typeof import('../../session-manager.js')>();
+  return { ...actual, writeSessionMessage: vi.fn(actual.writeSessionMessage) };
 });
 
 vi.mock('../../config.js', async () => {
@@ -114,8 +121,9 @@ describe('routeAgentMessage return-path', () => {
 
     const db = await initTestDb();
     await runMigrations(db);
-    // Every test reuses the same edges.
+    // Every test reuses the same edges and mocks.
     resetEdgeCounts();
+    vi.clearAllMocks();
 
     await createAgentGroup({ id: A, name: 'A', folder: 'a', agent_provider: null, created_at: now() });
     await createAgentGroup({ id: B, name: 'B', folder: 'b', agent_provider: null, created_at: now() });
@@ -181,6 +189,17 @@ describe('routeAgentMessage return-path', () => {
     await closeDb();
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
   });
+
+  const C = 'ag-C';
+
+  /** A third agent group with one session and no destinations. */
+  async function addGroupC(): Promise<Session> {
+    await createAgentGroup({ id: C, name: 'C', folder: 'c', agent_provider: null, created_at: now() });
+    const SC: Session = { ...SB, id: 'sess-C', agent_group_id: C };
+    await createSession(SC);
+    initSessionFolder(C, SC.id);
+    return SC;
+  }
 
   it('forward direction: stamps source_session_id on the target inbound row', async () => {
     // A.S1 emits an outbound a2a to B.
@@ -409,7 +428,7 @@ describe('routeAgentMessage return-path', () => {
     expect(JSON.parse(s2Rows[0].content).text).toBe('self-note');
   });
 
-  it('a ping-pong loop stops at the hourly limit on each edge, with one note to each sender (#2063)', async () => {
+  it('a ping-pong loop stops at the hourly limit, with one note to the sender (#2063)', async () => {
     for (let i = 0; i < EDGE_SENDS_PER_HOUR + 10; i++) {
       await routeAgentMessage(
         { id: `ping-${i}`, platform_id: B, content: JSON.stringify({ text: `ping ${i}` }), in_reply_to: null },
@@ -420,13 +439,86 @@ describe('routeAgentMessage return-path', () => {
         SB,
       );
     }
-    // A refusal note lands in the sender's own inbound, from its own group id.
-    const bRows = readInbound(B, SB.id);
-    const aRows = [...readInbound(A, S1.id), ...readInbound(A, S2.id)];
-    expect(bRows.filter((r) => r.platform_id === A)).toHaveLength(EDGE_SENDS_PER_HOUR);
-    expect(aRows.filter((r) => r.platform_id === B)).toHaveLength(EDGE_SENDS_PER_HOUR);
-    expect(bRows.filter((r) => r.platform_id === B)).toHaveLength(1);
-    expect(aRows.filter((r) => r.platform_id === A)).toHaveLength(1);
+    // The pong edge is the mirror; one edge shows it. A refusal note lands in
+    // the sender's own inbound, from its own group id, apart from the pongs.
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === A)).toHaveLength(EDGE_SENDS_PER_HOUR);
+    expect(readInbound(A, S1.id).filter((r) => r.platform_id === A)).toHaveLength(1);
+  });
+
+  it('the limit is per edge: the same sender and the same target still reach others', async () => {
+    const SC = await addGroupC();
+    await createDestination({
+      agent_group_id: A,
+      local_name: 'c',
+      target_type: 'agent',
+      target_id: C,
+      created_at: now(),
+    });
+    await createDestination({
+      agent_group_id: C,
+      local_name: 'b',
+      target_type: 'agent',
+      target_id: B,
+      created_at: now(),
+    });
+    for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ab-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+    await routeAgentMessage({ id: 'a-to-c', platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1);
+    await routeAgentMessage({ id: 'c-to-b', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, SC);
+
+    expect(readInbound(C, SC.id).filter((r) => r.platform_id === A)).toHaveLength(1);
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === C)).toHaveLength(1);
+  });
+
+  it('a denied send is not counted', async () => {
+    const SC = await addGroupC();
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await expect(
+        routeAgentMessage({ id: `denied-${i}`, platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1),
+      ).rejects.toThrow(GuardDenyError);
+    }
+    await createDestination({
+      agent_group_id: A,
+      local_name: 'c',
+      target_type: 'agent',
+      target_id: C,
+      created_at: now(),
+    });
+    await routeAgentMessage({ id: 'allowed', platform_id: C, content: '{"text":"x"}', in_reply_to: null }, S1);
+
+    expect(readInbound(C, SC.id)).toHaveLength(1);
+  });
+
+  it('a send that fails after the guard, and is retried, is not counted', async () => {
+    // Delivery retries a row that throws; the first write into B fails three times.
+    vi.mocked(writeSessionMessage)
+      .mockRejectedValueOnce(new Error('inbound locked'))
+      .mockRejectedValueOnce(new Error('inbound locked'))
+      .mockRejectedValueOnce(new Error('inbound locked'));
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await expect(
+        routeAgentMessage({ id: 'flaky', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1),
+      ).rejects.toThrow('inbound locked');
+    }
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ok-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+
+    expect(readInbound(B, SB.id)).toHaveLength(EDGE_SENDS_PER_HOUR);
+  });
+
+  it('a refusal whose note fails to write tells the sender on the retry', async () => {
+    for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
+      await routeAgentMessage({ id: `ok-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, S1);
+    }
+    // The next write is the refusal note into the sender's inbound.
+    vi.mocked(writeSessionMessage).mockRejectedValueOnce(new Error('inbound locked'));
+    const over = { id: 'over', platform_id: B, content: '{"text":"x"}', in_reply_to: null };
+    await expect(routeAgentMessage(over, S1)).rejects.toThrow('inbound locked');
+    await routeAgentMessage(over, S1);
+
+    expect(readInbound(A, S1.id).filter((r) => r.platform_id === A)).toHaveLength(1);
   });
 
   it('a held send counts when held, and its approved replay is not counted again', async () => {
