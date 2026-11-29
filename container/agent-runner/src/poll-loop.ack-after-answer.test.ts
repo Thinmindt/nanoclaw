@@ -30,20 +30,30 @@ function insertMessage(id: string, text = id, kind = 'chat'): void {
     .run(id, kind, new Date().toISOString(), JSON.stringify({ text, prompt: text }));
 }
 
-function ack(id: string): { status: string; status_changed: string } | undefined {
-  return getOutboundDb().prepare('SELECT status, status_changed FROM processing_ack WHERE message_id = ?').get(id) as
-    | { status: string; status_changed: string }
-    | undefined;
-}
-
 function ackStatus(id: string): string | undefined {
-  return ack(id)?.status;
+  const row = getOutboundDb().prepare('SELECT status FROM processing_ack WHERE message_id = ?').get(id) as
+    | { status: string }
+    | undefined;
+  return row?.status;
 }
 
+/** The runner's "left claimed" log lines while `run` runs. */
+async function leftClaimedLines(run: () => Promise<void>): Promise<string[]> {
+  const lines: string[] = [];
+  const spy = spyOn(console, 'error').mockImplementation((line: string) => lines.push(line));
+  try {
+    await run();
+  } finally {
+    spy.mockRestore();
+  }
+  return lines.filter((line) => line.includes('left claimed'));
+}
+
+// A monotonic clock, so a step in the wall clock cannot end a wait early.
 async function waitFor(predicate: () => boolean): Promise<void> {
-  const deadline = Date.now() + 2500;
+  const deadline = performance.now() + 2500;
   while (!predicate()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for provider progress');
+    if (performance.now() >= deadline) throw new Error('Timed out waiting for provider progress');
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
@@ -121,11 +131,14 @@ it('acks each turn at its own result and leaves turns the provider abandoned bef
   ]);
 });
 
-it('leaves a rate-limited turn that sent nothing claimed', async () => {
-  await runLoop(async function* () {
-    yield { type: 'result', text: null, isError: true, error: 'API Error: 429 rate_limit_error' };
-  });
+it('leaves a rate-limited turn that sent nothing claimed, and logs it', async () => {
+  const logged = await leftClaimedLines(() =>
+    runLoop(async function* () {
+      yield { type: 'result', text: null, isError: true, error: 'API Error: 429 rate_limit_error' };
+    }),
+  );
   expect(ackStatus('request-a')).toBe('processing');
+  expect(logged).toHaveLength(1);
 });
 
 it('leaves a rate-limited task run claimed, though its run log is written', async () => {
@@ -175,19 +188,34 @@ it('acks a turn that answered before its stream closed with no result', async ()
 });
 
 it('logs nothing left claimed when the stream throws after its turn answered', async () => {
-  const lines: string[] = [];
-  const spy = spyOn(console, 'error').mockImplementation((line: string) => lines.push(line));
-  try {
-    await runLoop(async function* () {
+  const logged = await leftClaimedLines(() =>
+    runLoop(async function* () {
       yield { type: 'text', text: '<message to="main">Answered A</message>' };
       yield { type: 'result', text: '' };
       throw new Error('SDK crashed after answering');
+    }),
+  );
+  expect(logged).toEqual([]);
+});
+
+it('claims an idle follow-up before pushing it, so a failed claim pushes nothing', async () => {
+  const mark = spyOn(getAgentMailbox().operations, 'markMessages');
+  let pushed = 0;
+  try {
+    await runLoop(async function* (pushes) {
+      yield { type: 'result', text: '' }; // A answers; the query is idle
+      mark.mockImplementationOnce(() => {
+        throw new Error('database is locked');
+      });
+      insertMessage('request-b');
+      await waitFor(() => ackStatus('request-b') === 'processing');
+      pushed = pushes.length;
+      throw new Error('stop');
     });
   } finally {
-    spy.mockRestore();
+    mark.mockRestore();
   }
-  expect(ackStatus('request-a')).toBe('completed');
-  expect(lines.filter((line) => line.includes('left claimed'))).toEqual([]);
+  expect(pushed).toBe(1);
 });
 
 it('leaves a turn whose stream closed with no result and no send claimed', async () => {
@@ -374,5 +402,6 @@ it('keeps the provider error and its notice when the outbound read fails', async
   } finally {
     read.mockRestore();
   }
+  expect(ackStatus('request-a')).toBeUndefined();
   expect(getUndeliveredMessages().map((row) => JSON.parse(row.content).text)).toEqual([NOTICE]);
 });
