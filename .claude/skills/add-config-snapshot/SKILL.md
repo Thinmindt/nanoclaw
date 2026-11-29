@@ -20,9 +20,10 @@ agent already reads.
   and the gateway's published rules exactly as its list endpoint returns them.
 - **What it reads:** the central DB, opened read-only; the mount allowlist; the gateway's agent
   list, each agent's secret and connection ids, and its published rule list; the add-onecli skill's
-  `versions.json` for the gateway pin; and the env file through `readEnvFile`, which parses the whole
-  file but returns only those three flags, so the gateway key it also holds is never returned to,
-  kept or written by the script. Never the gateway's secrets or connections lists, never
+  `versions.json` for the gateway pin; and the env file, for those three flags and the gateway key
+  `ONECLI_API_KEY`. When the key is set, every gateway call sends it as a Bearer header, which a
+  gateway that requires its admin key (OneCLI in oauth mode) needs; it is never kept or written.
+  Never the gateway's secrets or connections lists, never
   `container_configs.mcp_servers` (its headers are free-form). Secret and connection names live
   only in those lists, so the snapshot carries ids.
 - **The check, on every write:** every key must be on the allow-list in `snapshot.ts`
@@ -60,7 +61,8 @@ pnpm run build
 ```
 
 - `snapshot.test.ts` drives the real script against a migrated scratch DB and a stand-in gateway: a
-  full write (an env file with a planted gateway key that must not appear), the rename, the
+  full write (an env file with a planted gateway key that must not appear, and is sent as a Bearer
+  header on every gateway call), the rename, the
   read-only DB open, the allowlist flags agreeing with the host's own loader, and a failed run
   (unknown key, credential-shaped value, missing field, gateway error) leaving the last good copy.
 - `skill-sync.test.ts` fails if a file in `src/config-snapshot/` and its copy in `resources/` differ.
@@ -115,9 +117,12 @@ systemctl --user edit nanoclaw-config-snapshot.timer
   returns a field the snapshot picks by name. Read the new shape and update the pick in both copies.
 - **"GET … → HTTP 5xx":** the gateway answered but failed. Read `docker logs onecli`; the next hourly
   run retries.
-- **"GET … → HTTP 401" or "404":** the gateway no longer serves that call the way the pinned version
-  did (a moved endpoint, or auth now required). Compare the running image with
-  `.claude/skills/add-onecli/versions.json` and update the call in both copies of `snapshot.ts`.
+- **"GET … → HTTP 401":** the gateway requires its admin key and `ONECLI_API_KEY` in `.env` is
+  missing or stale (a regenerate replaces it). Put the current key in `.env`; the script needs no
+  change, and the next run picks it up.
+- **"GET … → HTTP 404":** the gateway no longer serves that call the way the pinned version did (a
+  moved endpoint). Compare the running image with `.claude/skills/add-onecli/versions.json` and
+  update the call in both copies of `snapshot.ts`.
 - **"fetch failed":** the gateway is down or not at the URL in the service unit. Check `docker ps`
   and the unit's URL.
 - **"credential-shaped value at …":** a value at that path looks like a token. Find and remove it at
