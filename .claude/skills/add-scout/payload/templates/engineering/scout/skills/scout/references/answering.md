@@ -60,7 +60,7 @@ Refused: <anything in the request you would not act on and why, or "none">
 
 Keep it compact: the Architect reads your answer alongside everything else in its run, and it
 can ask for more in the next round. The host delivers your answer as plain text and cuts it at
-8000 characters, so a long answer loses its tail; files you attach are dropped, and the owner
+32000 characters, so a long answer loses its tail; files you attach are dropped, and the owner
 sees the answer on an approval card before it is delivered. Three questions with sources fit
 comfortably; a page dump does not.
 

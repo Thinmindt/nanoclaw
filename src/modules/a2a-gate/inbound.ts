@@ -22,7 +22,7 @@
 import { IGNORABLE, INVISIBLE } from './scrub.js';
 
 /** Longest answer text that may arrive, in characters. Three questions with sources fit; a page dump does not. */
-export const MAX_ANSWER_CHARS = 8000;
+export const MAX_ANSWER_CHARS = 32000;
 
 export interface SanitizedAnswer {
   text: string;

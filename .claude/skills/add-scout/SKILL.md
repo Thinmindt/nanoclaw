@@ -107,7 +107,7 @@ held message waits as long as it takes: a run that reaches a round overnight con
 the morning's taps. Each round costs two taps, and a review runs up to three rounds; that is
 the price of seeing every question and every answer, and the owner can remove a policy later
 (`ncl policies remove`) if it turns out not to earn it. Answers that pass arrive at the
-Architect as plain text under 8000 characters, with the gate's header line on top.
+Architect as plain text under 32000 characters, with the gate's header line on top.
 
 Any agent given a `scout` destination later gets its policy in the same change:
 
