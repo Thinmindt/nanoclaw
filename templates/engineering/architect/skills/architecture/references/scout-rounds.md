@@ -2,10 +2,11 @@
 
 The Architect has no web. Current-source research, book identity checks, and
 source re-checks all go through the Scout agent, as numbered questions in one
-message per round. The Scout answers in a later turn, so every run that needs
+message per round, and each round closes with one line telling the Scout how
+its sources served. The Scout answers in a later turn, so every run that needs
 a round spans turns and keeps its state on disk. This file holds the request
-shape, what may cross, and how a run resumes. Paths are relative to the
-skill's `references/` folder.
+shape, what may cross, how a run resumes, and how it ends. Paths are relative
+to the skill's `references/` folder.
 
 ## The run folder
 
@@ -18,7 +19,7 @@ example `run-20260301-kplm`. Everything the run produces lives under
 | `state.md` | The requester (destination name or channel), the mode, the step reached, the round count, and the one next action. Rewritten at every stop. |
 | `request.md` | The request as received, verbatim. |
 | `scope.json`, `assignments/`, `experts/`, `verification.json` | The workflow's records, as the [contracts](contracts/) define them. |
-| `rounds/<n>-request.md`, `rounds/<n>-answer.md` | Each Scout round, sent and received, verbatim. |
+| `rounds/<n>-request.md`, `rounds/<n>-answer.md`, `rounds/<n>-feedback.md` | Each Scout round, sent and received, verbatim, and the line that closed it. |
 | `report.md` | The delivered report or verdict. |
 
 The clone of the repository under review is not in the run folder: it is
@@ -102,7 +103,18 @@ same turn.
 
 ## Ending a run
 
-Deliver the report or verdict to the requester, save it as `report.md`,
+Close every round first. A round ends when the Scout learns what its answer
+did: for each round, send `scout` one line that gives each of that round's
+source ids one word, `used`, `wrong`, or `not needed`, and nothing else:
+
+```
+Scout feedback, run <run-id>, round <n>: s1 used, s2 wrong, s3 not needed
+```
+
+It is part of the question-and-answer exchange and crosses the gate the way a
+question does; save it as `rounds/<n>-feedback.md`. It asks for no answer.
+
+Then deliver the report or verdict to the requester, save it as `report.md`,
 delete `/workspace/extra/scratch/<run-id>/`, and write `state.md` as `done`.
 The run folder stays as the audit trail; the Project Manager files the report
 on its side.
