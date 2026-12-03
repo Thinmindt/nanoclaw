@@ -117,6 +117,10 @@ const choices: Row[] = [
   ['S 16b rule with raw space vs encoded path', 'User-agent: *\nDisallow: /my files/', '/my%20files/a.pdf', false],
   ['S 16d "User agent *" with no colon', 'User agent *\nDisallow: /x', '/x', false],
   ['Fathom 2 control: a no-colon agent line inside a run joins it', 'User-agent: other\nUser-agent scoutreader\nDisallow: /x', '/x', false],
+  ['Fathom 2b a no-colon agent line first still opens its group', 'User-agent scoutreader\nDisallow: /x\nUser-agent: *\nAllow: /', '/x', false],
+  ['Fathom 2b a no-colon ClaudeBot line first still bars every name', 'User-agent ClaudeBot\nDisallow: /x\nUser-agent: *\nAllow: /', '/x', false],
+  ['Fathom 2b control: the same file with colons', 'User-agent: scoutreader\nDisallow: /x\nUser-agent: *\nAllow: /', '/x', false],
+  ['Fathom 2b control: the ClaudeBot file with colons', 'User-agent: ClaudeBot\nDisallow: /x\nUser-agent: *\nAllow: /', '/x', false],
   ['S 16d "User agent" with colon', 'User agent: *\nDisallow: /x', '/x', false],
   ['S 16e twenty spaces before the colon', 'User-agent: *\nDisallow' + ' '.repeat(20) + ': /x', '/x', false],
   ['S 16e thirty spaces before the colon, agent line', 'User-agent' + ' '.repeat(30) + ': *\nDisallow: /x', '/x', false],
@@ -297,6 +301,9 @@ describe('answers: is it a robots file (our choice)', () => {
     ['new: a comment and one non-rule line is not a robots file', '# rules\nhello', 'text/plain', false],
     ['Fathom 2 a sentence led by Allow is no robots file', 'Allow cookies to continue', 'text/plain', false],
     ['Fathom 2 a sentence led by User agent is no robots file', 'User agent not supported', 'text/plain', false],
+    ['Fathom 2b only no-colon rule lines, no group: no robots file', 'Disallow /x\nAllow /y', 'text/plain', false],
+    ['Fathom 2b no colons at all: the agent line opens a group and its rule counts', 'User-agent scoutreader\nDisallow /x', 'text/plain', true],
+    ['Fathom 2b a lone no-colon star agent line counts', 'User agent *', 'text/plain', true],
   ] as const)('%s', (_label, text, type, want) => {
     expect(isRobotsFile(text, type)).toBe(want);
   });

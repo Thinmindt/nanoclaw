@@ -66,6 +66,7 @@ export function parseRobots(text) {
     if (!line) continue;
     let key;
     let val;
+    let counts = true;
     const colon = line.indexOf(':');
     if (colon > 0 && (key = keyOf(line.slice(0, colon).trim()))) val = line.slice(colon + 1);
     else {
@@ -79,12 +80,13 @@ export function parseRobots(text) {
           if ((key = keyOf(line.slice(0, sp) + rest.slice(0, end)))) val = rest.slice(end);
         }
       }
-      // Outside a group a no-colon line counts only with a star value ("User agent *"):
-      // "Allow cookies to continue" and "User agent not supported" are sentences.
-      if (!cur && !/^\s*\*/.test(val)) key = undefined;
+      // Outside a group a no-colon line still parses (an agent line opens its group), but it shows
+      // the body is a robots file only with a star value ("User agent *"): "Allow cookies to
+      // continue" and "User agent not supported" are sentences.
+      counts = !!cur || /^\s*\*/.test(val);
     }
     if (!key) continue;
-    taken++;
+    if (counts) taken++;
     if (key === 'sitemap') continue;
     val = val.trim();
     if (key === 'user-agent') {
