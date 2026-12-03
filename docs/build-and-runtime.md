@@ -37,7 +37,7 @@ Both are committed. CI and the Dockerfile run `--frozen-lockfile` variants — a
 
 ## Bumping Claude Code
 
-Before a new version of the CLI (`@anthropic-ai/claude-code` in `container/cli-tools.json`) or of the agent SDK (`@anthropic-ai/claude-agent-sdk` in `container/agent-runner`) reaches a live seat, rebuild the image and re-run checks 1 to 3 below. They are in `container/agent-runner/src/providers/claude.smoke.test.ts`, which drives the CLI in the image through the runner's own call, in bypass mode, against a stub model; a file counts as loaded when its text reaches the model. CI does not run it. From `container/agent-runner`:
+Before a new version of the CLI (`@anthropic-ai/claude-code` in `container/cli-tools.json`) or of the agent SDK (`@anthropic-ai/claude-agent-sdk` in `container/agent-runner`) reaches a live seat, rebuild the image and re-run checks 1 to 3 below. They are in `container/agent-runner/src/providers/claude.smoke.test.ts`, which drives the CLI in the image through the runner's own call, in bypass mode, against a stub model; a file counts as loaded when its text reaches the model. CI runs it in `.github/workflows/claude-smoke.yml` on pull requests that change the CLI pin, the image, the agent SDK or the runner code it drives; that check is not required, so read its result before merging. By hand, from `container/agent-runner`:
 
 ```bash
 docker run --rm --init --network none -e CLAUDE_SMOKE=1 -v "$PWD/src:/app/src:ro" \
