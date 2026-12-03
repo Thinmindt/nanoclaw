@@ -14,9 +14,9 @@ const TEMPLATE = path.join('templates', 'engineering', 'architect');
 const TESTS = ['fork-architect-template.test.ts', 'fork-architect-skill-sync.test.ts'];
 
 function filesUnder(root: string): string[] {
-  return (fs.readdirSync(root, { recursive: true }) as string[])
-    .filter((file) => fs.statSync(path.join(root, file)).isFile())
-    .sort();
+  return (fs.readdirSync(root, { recursive: true }) as string[]).filter((file) =>
+    fs.statSync(path.join(root, file)).isFile(),
+  );
 }
 
 const templateFiles = filesUnder(TEMPLATE);
