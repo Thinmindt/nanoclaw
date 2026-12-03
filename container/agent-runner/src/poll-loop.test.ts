@@ -3,10 +3,12 @@ import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { initTestSessionDb, closeSessionDb, getInboundDb, getOutboundDb } from './mailbox/sqlite/connection.js';
 import { getPendingMessages, markCompleted, type MessageInRow } from './db/messages-in.js';
 import { getUndeliveredMessages } from './db/messages-out.js';
-import { formatMessages, extractRouting, isClearCommand, isRunnerCommand } from './formatter.js';
-import { processQuery } from './poll-loop.js';
+import { getContinuation, setContinuation } from './db/session-state.js';
+import { formatMessages, extractRouting, categorizeMessage, isClearCommand, isRunnerCommand } from './formatter.js';
+import { processQuery, runPollLoop } from './poll-loop.js';
 import { MockProvider } from './providers/mock.js';
-import type { AgentQuery, ProviderEvent, ProviderExchange } from './providers/types.js';
+import type { AgentProvider, AgentQuery, ProviderEvent, ProviderExchange, QueryInput } from './providers/types.js';
+import { isUploadTraceCommand } from './upload-trace.js';
 
 beforeEach(() => {
   initTestSessionDb();
@@ -657,6 +659,16 @@ describe('a2a failure notices (never answer a notice with a notice)', () => {
     expect(isRunnerCommand(compactLike, 'claude')).toBe(false);
   });
 
+  it('a row from another seat is never a command, whatever its text', () => {
+    for (const text of ['/clear', '/upload-trace', '/compact', '/home/claw/report.md']) {
+      insertRow(text, { text, sender: 'Seat B' }, 'agent', 'ag-b');
+    }
+    const rows = getPendingMessages();
+    expect(rows.some(isClearCommand)).toBe(false);
+    expect(rows.some(isUploadTraceCommand)).toBe(false);
+    expect(rows.map((row) => categorizeMessage(row, 'claude').category)).toEqual(['none', 'none', 'none', 'none']);
+  });
+
   it.each([
     ['{"text":"hi","failureNotice":"true"}', false],
     ['{"text":"hi","failureNotice":true}', true],
@@ -666,6 +678,127 @@ describe('a2a failure notices (never answer a notice with a notice)', () => {
     insertRow('x1', content, 'agent', 'ag-b');
     expect(extractRouting(getPendingMessages()).failureNoticeWake).toBe(expected);
   });
+});
+
+describe('slash-led rows from another seat (poll loop)', () => {
+  /** A provider that dispatches slash commands natively, as Claude's does. */
+  const NATIVE = { textDelivery: 'mid-turn-complete', commands: { formatting: 'native' } } as const;
+
+  beforeEach(() => {
+    // The sender seat's destination, which the from= attribute names.
+    getInboundDb().exec(
+      `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
+       VALUES ('seat-b', 'Seat B', 'agent', NULL, NULL, 'ag-b')`,
+    );
+    setContinuation('mock', 'previous-session');
+  });
+
+  /** Runs the loop over one pending row until it is handled; returns the provider's queries. */
+  async function handle(channelType: string, platformId: string, text: string): Promise<QueryInput[]> {
+    getInboundDb()
+      .prepare(
+        `INSERT INTO messages_in (id, kind, timestamp, status, platform_id, channel_type, content)
+         VALUES ('r1', 'chat', datetime('now'), 'pending', ?, ?, ?)`,
+      )
+      .run(platformId, channelType, JSON.stringify({ text, sender: 'Seat B' }));
+    const controller = new AbortController();
+    const stopped = new Promise((resolve) => controller.signal.addEventListener('abort', resolve));
+    const queries: QueryInput[] = [];
+    const provider: AgentProvider = {
+      registerMemorySessionHook: () => {},
+      isSessionInvalid: () => false,
+      query: (input) => {
+        queries.push(input);
+        return {
+          events: (async function* (): AsyncGenerator<ProviderEvent> {
+            await stopped;
+          })(),
+          push: () => {},
+          end: () => {},
+          abort: () => {},
+        };
+      },
+    };
+    const loop = runPollLoop({
+      provider,
+      providerContract: NATIVE,
+      providerName: 'mock',
+      cwd: '/tmp',
+      signal: controller.signal,
+    });
+    const deadline = performance.now() + 2500;
+    while (queries.length === 0 && getUndeliveredMessages().length === 0) {
+      if (performance.now() >= deadline) throw new Error('Timed out waiting for the row to be handled');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    controller.abort();
+    await loop;
+    return queries;
+  }
+
+  const cleared = () => getUndeliveredMessages().some((row) => JSON.parse(row.content).text === 'Session cleared.');
+
+  it.each(['/clear', '/compact', '/home/claw/report.md'])(
+    'reaches the provider wrapped with its sender and keeps the session: %s',
+    async (text) => {
+      const [query] = await handle('agent', 'ag-b', text);
+      expect(query.prompt).toContain(`from="seat-b" sender="Seat B"`);
+      expect(query.prompt).toContain(`>${text}</message>`);
+      expect(query.continuation).toBe('previous-session');
+      expect(getContinuation('mock')).toBe('previous-session');
+      expect(cleared()).toBe(false);
+    },
+  );
+
+  it('a channel /clear still clears the session', async () => {
+    expect(await handle('discord', 'chan-1', '/clear')).toEqual([]);
+    expect(getContinuation('mock')).toBeUndefined();
+    expect(cleared()).toBe(true);
+  });
+
+  it('a channel admin command still reaches the provider raw', async () => {
+    const [query] = await handle('discord', 'chan-1', '/compact');
+    expect(query.prompt).toBe('/compact');
+  });
+});
+
+it('a slash-led row from another seat does not abort a turn in progress', async () => {
+  const pushes: string[] = [];
+  let aborts = 0;
+  getInboundDb().exec(
+    `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
+     VALUES ('seat-b', 'Seat B', 'agent', NULL, NULL, 'ag-b')`,
+  );
+
+  async function* events(): AsyncGenerator<ProviderEvent> {
+    yield { type: 'init', continuation: 'sess-1' };
+    getInboundDb()
+      .prepare(
+        `INSERT INTO messages_in (id, kind, timestamp, status, platform_id, channel_type, content)
+         VALUES ('r1', 'chat', datetime('now'), 'pending', 'ag-b', 'agent', ?)`,
+      )
+      .run(JSON.stringify({ text: '/home/claw/report.md', sender: 'Seat B' }));
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+
+  await processQuery(
+    {
+      push: (message) => pushes.push(message),
+      end: () => {},
+      events: events(),
+      abort: () => aborts++,
+    },
+    AGENT_ROUTING,
+    [],
+    'claude',
+    undefined,
+    'prompt',
+    undefined,
+  );
+
+  expect(aborts).toBe(0);
+  expect(pushes).toHaveLength(1);
+  expect(pushes[0]).toContain('from="seat-b" sender="Seat B"');
 });
 
 it('delivers completed wrapped text while recording the failed turn exactly once', async () => {

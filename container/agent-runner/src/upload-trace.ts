@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import type { MessageInRow } from './db/messages-in.js';
+import { mayBeCommand } from './formatter.js';
 import './providers/index.js';
 import './provider-contracts/index.js';
 import { readProviderTrace } from './provider-contracts/realize.js';
@@ -23,11 +24,12 @@ import { commandText, slashCommandName } from './slash-command.generated.js';
 
 /**
  * Narrow check for /upload-trace — the runner handles this command directly
- * (no LLM turn). Admin-gated by the host router before it reaches the container.
+ * (no LLM turn). The host gate checks the sender of a channel row; a row from
+ * another agent reaches the runner ungated, so mayBeCommand refuses it here.
  */
 export function isUploadTraceCommand(msg: MessageInRow): boolean {
   // Exact name, never a prefix: the host gate only admin-checks '/upload-trace'.
-  return slashCommandName(commandText(msg.content)) === '/upload-trace';
+  return mayBeCommand(msg) && slashCommandName(commandText(msg.content)) === '/upload-trace';
 }
 
 function curl(args: string[], input?: string): { ok: boolean; out: string } {
