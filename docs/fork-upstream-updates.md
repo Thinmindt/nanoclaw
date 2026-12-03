@@ -41,7 +41,7 @@ commit is made on this machine, so `origin` does not have it. The live `main` th
 `origin/main` lacks, and `deploy-live`'s next `git merge --ff-only origin/main` cannot fast-forward.
 
 This holds on either channel once a run reaches cutover: stable merges an upstream release, edge merges
-upstream `main` (`scripts/update/channel.ts:156`).
+upstream `main` (`scripts/update/channel.ts:156`, `:162`).
 
 ## The rule
 
