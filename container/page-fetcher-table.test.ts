@@ -198,6 +198,9 @@ describe('robots table: crawl delay (our choice, decision 7)', () => {
   });
 });
 
+// Settled: the price script failed any of its rows over 200 ms; the research reader gave its slow
+// rows 1 s. Both bounds catch a stall (seconds); 1 s is kept so a loaded CI runner does not fail a
+// row that is linear, and only the slow-input rows carry a bound.
 describe('robots table: slow input finishes or throws, never passes', () => {
   it('G pt17 many stars must match, fast', () => {
     let got: boolean | undefined;
@@ -280,10 +283,17 @@ describe('answers: status maps (our choice; the standard reads any 4xx as no rul
   it.each([
     [404, 'none'], [410, 'none'], [200, 'parse'],
     [429, 'LATER'], [500, 'LATER'], [408, 'LATER'],
-    [400, 'FAULT'], [407, 'FAULT'], [301, 'FAULT'], [204, 'FAULT'], [206, 'FAULT'],
+    [400, 'FAULT'], [407, 'FAULT'], [204, 'FAULT'], [206, 'FAULT'],
     [401, 'HOLD'], [403, 'HOLD'], [451, 'NO'],
   ])('S 1 robots.txt %i -> %s', (status, want) => {
-    expect(robotsStatus(status)).toBe(want);
+    expect(robotsStatus(status, false)).toBe(want);
+  });
+
+  // Settled: the research reader never followed a robots redirect (S 1 "301 -> FAULT, not followed");
+  // criterion 3 takes the price script's rule, so a 3xx with a Location is followed (same site, https, 5 times).
+  it('S 1 robots.txt 301 with a Location -> redirect; with none -> FAULT', () => {
+    expect(robotsStatus(301, true)).toBe('redirect');
+    expect(robotsStatus(301, false)).toBe('FAULT');
   });
 
   it.each([
@@ -329,17 +339,17 @@ describe('answers: bot-check markers (our choice, a crude guess that can only st
   it.each([
     ['G captcha as a word', 'Please solve the CAPTCHA', 'captcha'],
     ['new: reCAPTCHA in visible text is not the word captcha','Protected by reCAPTCHA', null],
-    ['robot check', 'Robot Check', 'robot check'],
-    ['are you a robot', 'Are you a robot?', 'are you a robot'],
-    ['are you a human', 'are you a human', 'are you a human'],
-    ['verify you are human', 'Verify you are human', 'verify you are human'],
-    ['verify you are a human', 'verify you are a human', 'verify you are human'],
-    ['access denied', 'Access Denied', 'access denied'],
-    ['unusual traffic', 'unusual traffic from your network', 'unusual traffic'],
-    ['just a moment', 'Just a moment...', 'just a moment'],
+    ['G robot check', 'Robot Check', 'robot check'],
+    ['G are you a robot', 'Are you a robot?', 'are you a robot'],
+    ['G are you a human', 'are you a human', 'are you a human'],
+    ['G and S verify you are human', 'Verify you are human', 'verify you are human'],
+    ['G and S verify you are a human', 'verify you are a human', 'verify you are human'],
+    ['G and S access denied', 'Access Denied', 'access denied'],
+    ['G unusual traffic', 'unusual traffic from your network', 'unusual traffic'],
+    ['S just a moment', 'Just a moment...', 'just a moment'],
     ['S cf-chl', 'cf-chl-bypass', 'cf-chl'],
-    ['a marker past the first 5,000 characters is not read', 'x'.repeat(5000) + 'captcha', null],
-    ['a page of 20,000 characters or more is not tested', 'captcha ' + 'x'.repeat(20000), null],
+    ['S a marker past the first 5,000 characters is not read', 'x'.repeat(5000) + 'captcha', null],
+    ['S a page of 20,000 characters or more is not tested', 'captcha ' + 'x'.repeat(20000), null],
   ] as const)('%s', (_label, text, want) => {
     expect(botCheck(text)).toBe(want);
   });

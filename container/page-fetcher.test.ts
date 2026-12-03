@@ -6,7 +6,7 @@ import { createFetcher, PACE_MS, PAGE_CAP } from './skills/page-fetcher/fetcher.
 // "G" labels are the price script's fetch rows (price-robots-test.mjs); "Settled:" marks a row
 // whose expected answer changed in the merge, with the rule that decided it.
 
-type Route = Response | Error | (() => Response | Promise<Response>);
+type Route = Response | Error | ((o: RequestInit) => Response | Promise<Response>);
 type Result = { ok: boolean; word?: string; why?: string; url: string; final?: string; text?: string; cut?: boolean };
 
 const NAME = 'steward-price-check';
@@ -22,7 +22,7 @@ const R = (status: number, body = '', headers: HeadersInit = {}) =>
 const page = (body = PAGE) => R(200, body, HTML);
 const moved = (to: string, status = 301) => R(status, '', { location: to });
 
-function setup(routes: Record<string, Route>) {
+function setup(routes: Record<string, Route>, timeoutMs?: number) {
   const calls: string[] = [];
   const opts: RequestInit[] = [];
   const sleeps: number[] = [];
@@ -36,13 +36,14 @@ function setup(routes: Record<string, Route>) {
         const route = routes[url];
         if (!route) return R(404);
         if (route instanceof Error) throw route;
-        return typeof route === 'function' ? route() : route.clone();
+        return typeof route === 'function' ? route(o) : route.clone();
       },
       now: () => clock,
       sleep: async (ms: number) => {
         sleeps.push(ms);
         clock += ms;
       },
+      timeoutMs,
     },
   );
   const get = (url: string) => fetcher.get(url) as Promise<Result>;
@@ -164,8 +165,22 @@ describe('robots.txt fetch', () => {
     expect(calls).toHaveLength(1);
   });
 
+  it('G a robots redirect to its own address stops at once (round 1, design D1)', async () => {
+    const { r, calls } = await one({ [RB]: moved(RB) });
+    expect(r).toMatchObject({ word: 'FAULT', why: 'could not read robots.txt at s.test (redirect loop)' });
+    expect(calls).toEqual([RB]);
+  });
+
+  it('round 1, testing T3: a robots body of exactly the cap is read whole, its last line kept', async () => {
+    const head = 'User-agent: *\n#';
+    const last = '\nDisallow: /p/';
+    const text = head + 'x'.repeat(500 * 1024 - head.length - last.length) + last;
+    expect(Buffer.byteLength(text)).toBe(500 * 1024);
+    expect((await one({ [RB]: R(200, text), [PG]: page() })).r.word).toBe('NO');
+  });
+
   it('a robots 3xx with no Location stops FAULT', async () => {
-    expect((await one({ [RB]: R(302) })).r).toMatchObject({ word: 'FAULT', why: 'could not read robots.txt at s.test (HTTP 302 with no Location)' });
+    expect((await one({ [RB]: R(302) })).r).toMatchObject({ word: 'FAULT', why: 'could not read robots.txt at s.test (HTTP 302)' });
   });
 
   const chain = (n: number, last: Response) =>
@@ -317,11 +332,19 @@ describe('page answers', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('G pt16 a page that never answers times out: FAULT', async () => {
-    const timeout = () => {
-      throw new DOMException('timed out', 'TimeoutError');
-    };
-    expect((await one({ [RB]: R(404), [PG]: timeout })).r).toMatchObject({ word: 'FAULT', why: 'timed out after 20 s at s.test' });
+  it('G pt16 a page that never answers times out: FAULT, and the site stops', async () => {
+    const never = (o: RequestInit) => new Promise<Response>((_, no) => o.signal!.addEventListener('abort', () => no(o.signal!.reason)));
+    const s = setup({ [RB]: R(404), [PG]: never }, 200);
+    const t0 = Date.now();
+    expect(await s.get(PG)).toMatchObject({ word: 'FAULT', why: 'timed out after 0.2 s at s.test' });
+    expect(Date.now() - t0).toBeLessThan(2000);
+    expect((await s.get('https://s.test/p/2')).why).toMatch(/^skipped/);
+    expect(s.calls).toHaveLength(2);
+  });
+
+  it('a failed connection names its error code', async () => {
+    const reset = new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } });
+    expect((await one({ [RB]: R(404), [PG]: reset })).r.why).toBe('connection failed (ECONNRESET) at s.test');
   });
 
   it('G the page body is read to 5 MiB and says it was cut', async () => {
@@ -332,8 +355,9 @@ describe('page answers', () => {
 
   // Settled: the price script ran this test only when its price parser found nothing; the module has no price parser, so every short 200 page is tested.
   it('G a 200 page with a captcha stops HOLD, names our marker, and the site', async () => {
-    const { r } = await one({ [RB]: R(404), [PG]: R(200, '<html>Please solve the CAPTCHA</html>', HTML) });
-    expect(r).toMatchObject({ word: 'HOLD', why: 's.test answered with a bot-check page, marker "captcha"' });
+    const { r, calls } = await one({ [RB]: R(404), [PG]: R(200, '<html>Please solve the CAPTCHA</html>', HTML) }, PG, 'https://s.test/p/2');
+    expect(r).toMatchObject({ word: 'HOLD', why: 'skipped: stopped earlier this run (s.test answered with a bot-check page, marker "captcha")' });
+    expect(calls).toHaveLength(2);
   });
 
   it('G v31-2 a reCAPTCHA script on a page is not a bot check', async () => {
@@ -428,6 +452,14 @@ describe('redirects', () => {
   });
 });
 
+describe('one request at a time', () => {
+  it('round 1, reliability R1: a call that throws does not fail the calls after it', async () => {
+    const s = setup({ 'https://a.test/robots.txt': () => Promise.reject(null), 'https://b.test/robots.txt': R(404), 'https://b.test/p': page() });
+    await expect(s.get('https://a.test/p')).rejects.toThrow();
+    expect((await s.get('https://b.test/p')).ok).toBe(true);
+  });
+});
+
 describe('addresses', () => {
   it.each([
     ['G pt9 an http start', 'http://s.test/p/1', 'not https; not fetched'],
@@ -473,6 +505,19 @@ describe('spacing', () => {
     await s.get(PG);
     await s.get('https://s.test/p/2');
     expect(s.sleeps).toEqual([12000, 12000]);
+  });
+
+  it('S 10 a crawl-delay shorter than our spacing: our spacing', async () => {
+    const s = setup({ [RB]: R(200, 'User-agent: *\nCrawl-delay: 1\n'), [PG]: page(), 'https://s.test/p/2': page() });
+    await s.get(PG);
+    await s.get('https://s.test/p/2');
+    expect(s.sleeps).toEqual([PACE_MS, PACE_MS]);
+  });
+
+  it('S 10 a crawl-delay of exactly 30 s is waited', async () => {
+    const { r, sleeps } = await one({ [RB]: R(200, 'User-agent: *\nCrawl-delay: 30\n'), [PG]: page() });
+    expect(r.ok).toBe(true);
+    expect(sleeps).toEqual([30000]);
   });
 
   // Settled: the research reader waited 30 s for a longer delay; decision 7 stops the site with HOLD.

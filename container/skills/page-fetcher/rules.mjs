@@ -170,13 +170,16 @@ export function checkRobots(robots, name, path) {
 // Stop words, one per stop: NO the site said no; HOLD looks like a no; LATER try another day;
 // GONE nothing there; FAULT our own trouble, no verdict; MOVED the page lives on another site.
 
-// Robots file status: 'parse' | 'none' (no file, fetch) | a stop word.
-export const robotsStatus = (s) =>
+// Robots file status: 'parse' | 'none' (no file, fetch) | 'redirect' | a stop word.
+// A 3xx with no Location is FAULT here (no robots file to read) and HOLD on a page.
+export const robotsStatus = (s, hasLocation) =>
   s === 200
     ? 'parse'
     : s === 404 || s === 410
       ? 'none'
-      : s === 401 || s === 403
+      : s >= 300 && s < 400 && hasLocation
+        ? 'redirect'
+        : s === 401 || s === 403
         ? 'HOLD'
         : s === 451
           ? 'NO'

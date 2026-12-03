@@ -42,9 +42,6 @@ function redirectTarget(location, from) {
   return { to };
 }
 
-const failed = (e) =>
-  e.name === 'TimeoutError' ? `timed out after ${TIMEOUT_MS / 1000} s` : `connection failed (${e.cause?.code ?? e.name})`;
-
 async function readCapped(res, cap) {
   const reader = res.body?.getReader();
   if (!reader) return { text: '', cut: false };
@@ -56,7 +53,7 @@ async function readCapped(res, cap) {
     if (done) break;
     parts.push(value);
     n += value.length;
-    if (n >= cap) {
+    if (n > cap) {
       cut = true;
       // Not awaited: the rest of the body is not wanted, and a cancel that fails changes nothing.
       reader.cancel().catch(() => {});
@@ -68,16 +65,18 @@ async function readCapped(res, cap) {
 
 // name: the robots token sites write rules for (letters, hyphens, underscores).
 // userAgent: sent on every request; it starts with the name and carries no contact address.
-// io: the network and the clock, replaced only by tests.
+// io: the network, the clock and the time limit, replaced only by tests.
 export function createFetcher({ name, userAgent }, io = {}) {
-  if (typeof name !== 'string' || !/^[A-Za-z_-]+$/.test(name))
-    throw new Error('page-fetcher: the name must be letters, hyphens and underscores');
-  if (typeof userAgent !== 'string' || userAgent.match(/^[A-Za-z_-]*/)[0].toLowerCase() !== name.toLowerCase())
+  if (!/^[A-Za-z_-]+$/.test(name)) throw new Error('page-fetcher: the name must be letters, hyphens and underscores');
+  if (userAgent.match(/^[A-Za-z_-]*/)[0].toLowerCase() !== name.toLowerCase())
     throw new Error('page-fetcher: the user agent must start with the name');
   if (/@|:\/\//.test(userAgent)) throw new Error('page-fetcher: the user agent carries no contact address');
   const fetchFn = io.fetch ?? globalThis.fetch;
   const now = io.now ?? Date.now;
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const timeout = io.timeoutMs ?? TIMEOUT_MS;
+  const failed = (e) =>
+    e.name === 'TimeoutError' ? `timed out after ${timeout / 1000} s` : `connection failed (${e.cause?.code ?? e.name})`;
 
   const robots = new Map(); // origin -> { parsed } or a stop, for this run
   const stopped = new Map(); // site -> { word, why }, for this run
@@ -86,14 +85,11 @@ export function createFetcher({ name, userAgent }, io = {}) {
 
   async function request(url, cap) {
     const s = site(new URL(url).host);
-    if (lastEnd.has(s)) {
-      const wait = lastEnd.get(s) + (gap.get(s) ?? PACE_MS) - now();
-      if (wait > 0) await sleep(wait);
-    }
+    if (lastEnd.has(s)) await sleep(lastEnd.get(s) + (gap.get(s) ?? PACE_MS) - now());
     try {
       const res = await fetchFn(url, {
         redirect: 'manual',
-        signal: AbortSignal.timeout(TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeout),
         headers: { 'user-agent': userAgent },
       });
       return { res, ...(await readCapped(res, cap)) };
@@ -106,7 +102,9 @@ export function createFetcher({ name, userAgent }, io = {}) {
     const host = plainHost(new URL(origin).host);
     const cannot = (word, why) => ({ word, why: `could not read robots.txt at ${host} (${why})` });
     let url = origin + '/robots.txt';
+    const seen = new Set();
     for (let hop = 0; ; hop++) {
+      seen.add(url);
       let got;
       try {
         got = await request(url, ROBOTS_CAP);
@@ -116,16 +114,16 @@ export function createFetcher({ name, userAgent }, io = {}) {
       const { res } = got;
       const type = res.headers.get('content-type');
       if (isOurGateway(res.status, type, got.text)) return cannot('FAULT', "our own gateway refused; not the site's answer");
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get('location');
-        if (!location) return cannot('FAULT', `HTTP ${res.status} with no Location`);
+      const location = res.headers.get('location');
+      const status = robotsStatus(res.status, !!location);
+      if (status === 'redirect') {
         const next = redirectTarget(location, url);
         if (!next.to) return { ...next, why: `could not read robots.txt: ${next.why}` };
+        if (seen.has(next.to.href)) return cannot('FAULT', 'redirect loop');
         if (hop === ROBOTS_REDIRECTS) return cannot('FAULT', `redirected more than ${ROBOTS_REDIRECTS} times`);
         url = next.to.href;
         continue;
       }
-      const status = robotsStatus(res.status);
       if (status === 'none') return { parsed: parseRobots('') };
       if (status !== 'parse') return cannot(status, `HTTP ${res.status}`);
       let text = got.text;
@@ -214,8 +212,9 @@ export function createFetcher({ name, userAgent }, io = {}) {
   // One request at a time, in the order asked.
   let queue = Promise.resolve();
   function get(url) {
-    queue = queue.then(() => getOne(url));
-    return queue;
+    const p = queue.then(() => getOne(url));
+    queue = p.catch(() => {}); // one call that throws does not fail the calls after it
+    return p;
   }
   return { get };
 }
