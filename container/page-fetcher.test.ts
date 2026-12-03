@@ -370,12 +370,17 @@ describe('page answers', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('Fathom 4 a bot-check page behind an unclosed comment stops HOLD', async () => {
+    const { r } = await one({ [RB]: R(404), [PG]: page('<!--\n<p>captcha</p>') });
+    expect(r).toMatchObject({ word: 'HOLD', why: 's.test answered with a bot-check page, marker "captcha"' });
+  });
+
   it('G v31-2 a reCAPTCHA script on a page is not a bot check', async () => {
     expect((await one({ [RB]: R(404), [PG]: page(PAGE + '<script src="https://www.google.com/recaptcha/api.js"></script>') })).r.ok).toBe(true);
   });
 
   it('a page that is not html is tested on its raw text', async () => {
-    const { r } = await one({ [RB]: R(404), [PG]: R(200, 'a<b Please solve the CAPTCHA', { 'content-type': 'text/plain' }) });
+    const { r } = await one({ [RB]: R(404), [PG]: R(200, 'a<b Please solve the CAPTCHA>', { 'content-type': 'text/plain' }) });
     expect(r).toMatchObject({ word: 'HOLD', why: 's.test answered with a bot-check page, marker "captcha"' });
   });
 
@@ -547,6 +552,14 @@ describe('spacing', () => {
     await s.get(PG);
     await s.get('https://s.test/p/2');
     expect(s.sleeps).toEqual([12000, 12000]);
+  });
+
+  it('Fathom 5 a crawl-delay asked at www holds at the bare host too, and back', async () => {
+    const W = 'https://www.s.test';
+    const s = setup({ [W + '/robots.txt']: R(200, 'User-agent: *\nCrawl-delay: 20\n'), [W + '/p']: page(), 'https://s.test/p': page(), [W + '/q']: page() });
+    for (const u of [W + '/p', 'https://s.test/p', W + '/q']) expect((await s.get(u)).ok).toBe(true);
+    expect(s.calls).toEqual([W + '/robots.txt', W + '/p', RB, 'https://s.test/p', W + '/q']);
+    expect(s.sleeps).toEqual([20000, 20000, 20000, 20000]);
   });
 
   it('S 10 a crawl-delay shorter than our spacing: our spacing', async () => {

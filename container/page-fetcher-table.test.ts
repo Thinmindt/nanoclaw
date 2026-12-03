@@ -116,6 +116,7 @@ const choices: Row[] = [
   ['S 16a star-led name is not a star', 'User-agent: *bot\nDisallow: /x', '/x', true],
   ['S 16b rule with raw space vs encoded path', 'User-agent: *\nDisallow: /my files/', '/my%20files/a.pdf', false],
   ['S 16d "User agent *" with no colon', 'User agent *\nDisallow: /x', '/x', false],
+  ['Fathom 2 control: a no-colon agent line inside a run joins it', 'User-agent: other\nUser-agent scoutreader\nDisallow: /x', '/x', false],
   ['S 16d "User agent" with colon', 'User agent: *\nDisallow: /x', '/x', false],
   ['S 16e twenty spaces before the colon', 'User-agent: *\nDisallow' + ' '.repeat(20) + ': /x', '/x', false],
   ['S 16e thirty spaces before the colon, agent line', 'User-agent' + ' '.repeat(30) + ': *\nDisallow: /x', '/x', false],
@@ -152,7 +153,8 @@ describe('robots table: our choices', () => {
   });
 
   // Settled: the price script encoded controls and space " < > ` { } everywhere; the research
-  // reader split path and query as the URL class does. Both now: the URL class is the measure.
+  // reader split path and query as the URL class does. Now one set for both, every character the
+  // URL class encodes in either part (Fathom 3: a wildcard rule reaches from the path into the query).
   it('new: every ASCII character in a rule matches the path the URL class sends', () => {
     for (let c = 1; c < 0x80; c++) {
       const ch = String.fromCharCode(c);
@@ -164,15 +166,41 @@ describe('robots table: our choices', () => {
   });
 
   // Regression (CI on Node 24, PR 61): the URL class there encodes "^" in a path, as the WHATWG
-  // path percent-encode set says; Node 22 leaves it raw. normPath encodes it, so both sides agree on either.
-  it('a raw caret in a rule matches the path with the caret encoded', () => {
+  // path percent-encode set says; Node 22 leaves it raw. normPath encodes it, so both sides agree on
+  // either. "|" no URL class encodes, but a link may arrive with it encoded.
+  it('a raw caret or bar in a rule matches the path with it encoded', () => {
     expect(allowed('User-agent: *\nDisallow: /a^b', '/a%5Eb')).toBe(false);
+    expect(allowed('User-agent: *\nDisallow: /a|b', '/a%7Cb')).toBe(false);
+  });
+
+  // Paths raw, so the Node version does not decide the row.
+  it('Fathom 3 a wildcard rule reaches into the query in the same encoding', () => {
+    expect(allowed('User-agent: *\nDisallow: /*^', '/p?x=^')).toBe(false);
+    expect(allowed("User-agent: *\nDisallow: /*'", "/p?x='")).toBe(false);
+  });
+
+  it('Fathom 3 control: a rule with its own query matches', () => {
+    expect(allowed('User-agent: *\nDisallow: /*?x=^', '/p?x=^')).toBe(false);
   });
 
   it('G and S every misspelling of a key the seeds read is read', () => {
     for (const key of ['Dissallow', 'Dissalow', 'Disalow', 'Diasllow', 'Disallaw'])
       expect(allowed(`User-agent: *\n${key}: /x`, '/x'), key).toBe(false);
     expect(allowed('User-agnet: scoutreader\nDisallow: /x', '/x')).toBe(false);
+  });
+
+  // The operator's rule: a robots file that bars ClaudeBot or anthropic-ai is a no for every seat.
+  it('Fathom 1 a Disallow for ClaudeBot or anthropic-ai binds every name, over the star group', () => {
+    for (const bot of ['ClaudeBot', 'anthropic-ai'])
+      expect(allowed(`User-agent: ${bot}\nDisallow: /\n\nUser-agent: *\nAllow: /`, '/x'), bot).toBe(false);
+  });
+
+  it('Fathom 1 control: the name claudebot is barred by its own group', () => {
+    expect(allowed('User-agent: ClaudeBot\nDisallow: /\n\nUser-agent: *\nAllow: /', '/x', 'claudebot')).toBe(false);
+  });
+
+  it("Fathom 1 an Allow for ClaudeBot binds no one else", () => {
+    expect(allowed('User-agent: ClaudeBot\nAllow: /\n\nUser-agent: *\nDisallow:', '/x')).toBe(true);
   });
 
   it('S 13 a parsed file works in the check', () => {
@@ -267,6 +295,8 @@ describe('answers: is it a robots file (our choice)', () => {
     ['S 16c comment-only file is a robots file with no rules', '# nothing here\n\n', 'text/plain', true],
     ['S 16c a real file is a robots file', 'User-agent: *\nDisallow:', 'text/plain', true],
     ['new: a comment and one non-rule line is not a robots file', '# rules\nhello', 'text/plain', false],
+    ['Fathom 2 a sentence led by Allow is no robots file', 'Allow cookies to continue', 'text/plain', false],
+    ['Fathom 2 a sentence led by User agent is no robots file', 'User agent not supported', 'text/plain', false],
   ] as const)('%s', (_label, text, type, want) => {
     expect(isRobotsFile(text, type)).toBe(want);
   });
@@ -362,8 +392,8 @@ describe('answers: bot-check markers (our choice, a crude guess that can only st
 });
 
 describe('answers: html to visible text', () => {
-  it('S 14 unclosed tag swallows the rest and says so', () => {
-    expect(htmlText('keep <b>x</b> <a href="y')).toEqual({ text: 'keep x ', swallowed: true });
+  it('S 14 unclosed tag swallows the rest and keeps it raw', () => {
+    expect(htmlText('keep <b>x</b> <a href="y')).toEqual({ text: 'keep x ', rest: '<a href="y' });
   });
   it('S 14 script and style blocks drop', () => {
     expect(htmlText('a<script>if(1<2){}</script>b<STYLE>p{}</style>c').text).toBe('a b c');
@@ -372,7 +402,7 @@ describe('answers: html to visible text', () => {
     expect(htmlText('1 < 2 and 3 > 2').text).toBe('1 < 2 and 3 > 2');
   });
   it('new: a less-than at the very end stays text', () => {
-    expect(htmlText('a <')).toEqual({ text: 'a <', swallowed: false });
+    expect(htmlText('a <')).toEqual({ text: 'a <', rest: '' });
   });
   it('S 14 entities decode once', () => {
     expect(htmlText('&amp;lt; &lt;b&gt;').text).toBe('&lt; <b>');
@@ -387,16 +417,16 @@ describe('answers: html to visible text', () => {
     expect(htmlText('&#38;lt;').text).toBe('&lt;');
   });
   it('S 14 closed page not swallowed', () => {
-    expect(htmlText('<p>hi</p>').swallowed).toBe(false);
+    expect(htmlText('<p>hi</p>').rest).toBe('');
   });
   it('S 14 unclosed script swallows', () => {
-    expect(htmlText('a<script>x').swallowed).toBe(true);
+    expect(htmlText('a<script>x').rest).toBe('<script>x');
   });
   it('S 14 comment drops to its own closing mark', () => {
     expect(htmlText('a<!-- x > y -->b').text).toBe('a b');
   });
   it('S 14 unclosed comment swallows', () => {
-    expect(htmlText('a<!-- x > y')).toEqual({ text: 'a', swallowed: true });
+    expect(htmlText('a<!-- x > y')).toEqual({ text: 'a', rest: '<!-- x > y' });
   });
 });
 

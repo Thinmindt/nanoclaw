@@ -179,7 +179,8 @@ export function createFetcher({ name, userAgent }, io = {}) {
       if (!verdict.allowed) return stop({ word: 'NO', why: `robots.txt at ${host} disallows this page`, pageOnly: true });
       if (verdict.crawlDelay > CRAWL_DELAY_CEILING_S)
         return stop({ word: 'HOLD', why: `robots.txt at ${host} asks a crawl-delay over ${CRAWL_DELAY_CEILING_S} s` });
-      gap.set(site(url.host), Math.max(PACE_MS, verdict.crawlDelay * 1000));
+      // The longest wait any of the site's robots files asked this run: www and the bare host share it.
+      gap.set(site(url.host), Math.max(gap.get(site(url.host)) ?? 0, PACE_MS, verdict.crawlDelay * 1000));
 
       let got;
       try {
@@ -203,7 +204,9 @@ export function createFetcher({ name, userAgent }, io = {}) {
         continue;
       }
       if (status !== 'ok') return stop({ word: status, why: `${host} answered ${res.status}`, pageOnly: status === 'GONE' });
-      const marker = botCheck(/html/i.test(type) ? htmlText(got.text).text : got.text);
+      // A swallowed rest is tested raw too: an unclosed comment must not hide a bot-check page.
+      const { text, rest } = /html/i.test(type) ? htmlText(got.text) : { text: got.text, rest: '' };
+      const marker = botCheck(text) ?? botCheck(rest);
       if (marker) return stop({ word: 'HOLD', why: `${host} answered with a bot-check page, marker "${marker}"` });
       return { ok: true, status: res.status, contentType: type, text: got.text, cut: got.cut, ...where() };
     }

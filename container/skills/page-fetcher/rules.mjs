@@ -24,18 +24,16 @@ const KEYS = new Map(
 const keyOf = (s) => KEYS.get(s.toLowerCase().replace(/[\s_-]+/g, ''));
 
 // RFC 9309 2.2.2: rules and paths are compared in one percent-encoded form. Escaped unreserved
-// characters are decoded, other escapes get upper-case hex, raw bytes past ASCII are encoded, and
-// the characters the URL class encodes in a request are encoded the same way: in the path
-// space " < > ^ ` { } (WHATWG's path set; Node 22 leaves ^ raw, Node 24 encodes it), in the
-// query space " ' < >, and controls in both.
+// characters are decoded, other escapes get upper-case hex, raw bytes past ASCII and controls are
+// encoded, and so is each character some URL class encodes in a path or a query: space " ' < > ^ `
+// { } |. One set for path and query, since a wildcard rule can reach from one into the other;
+// rule and path both pass through here, so it need not follow any one Node version.
 const UNRESERVED = /[A-Za-z0-9\-._~]/;
-const PATH_ENC = new Set(' "<>^`{}');
-const QUERY_ENC = new Set(' "\'<>');
+const ENC = new Set(' "\'<>^`{}|');
 const hex2 = (b) => '%' + b.toString(16).toUpperCase().padStart(2, '0');
 export function normPath(s) {
   const bytes = Buffer.from(s, 'utf8');
   let out = '';
-  let inQuery = false;
   for (let i = 0; i < bytes.length; i++) {
     const b = bytes[i];
     const pair = String.fromCharCode(bytes[i + 1], bytes[i + 2]);
@@ -47,8 +45,7 @@ export function normPath(s) {
       out += hex2(b);
     } else {
       const c = String.fromCharCode(b);
-      if (c === '?') inQuery = true;
-      out += (inQuery ? QUERY_ENC : PATH_ENC).has(c) ? hex2(b) : c;
+      out += ENC.has(c) ? hex2(b) : c;
     }
   }
   return out;
@@ -82,6 +79,9 @@ export function parseRobots(text) {
           if ((key = keyOf(line.slice(0, sp) + rest.slice(0, end)))) val = rest.slice(end);
         }
       }
+      // Outside a group a no-colon line counts only with a star value ("User agent *"):
+      // "Allow cookies to continue" and "User agent not supported" are sentences.
+      if (!cur && !/^\s*\*/.test(val)) key = undefined;
     }
     if (!key) continue;
     taken++;
@@ -145,6 +145,9 @@ function matches(rule, path, budget) {
 // the rule that decided, and the crawl delay of the group selected for our name out. The group for
 // our name wins over the star group; the longest matching rule wins; Allow wins a tie. An empty
 // path is the root. Throws 'budget' when the rules are too costly to evaluate.
+// The operator's rule, past the standard: a Disallow written for ClaudeBot or anthropic-ai binds
+// every name, whatever our own group allows. Their Allow lines and crawl delay bind no one else.
+const BARRED = ['claudebot', 'anthropic-ai'];
 export function checkRobots(robots, name, path) {
   const { groups } = typeof robots === 'string' ? parseRobots(robots) : robots;
   const me = name.toLowerCase();
@@ -163,7 +166,11 @@ export function checkRobots(robots, name, path) {
       )
         best = r;
   }
-  return { allowed: !best || best.allow, rule: best, crawlDelay };
+  const veto = groups
+    .filter((g) => g.agents.some((a) => BARRED.includes(a)))
+    .flatMap((g) => g.rules)
+    .find((r) => !r.allow && matches(r.pat, p, budget));
+  return { allowed: !veto && (!best || best.allow), rule: veto ?? best, crawlDelay };
 }
 
 // ---------------------------------------------------------------- answers
@@ -228,11 +235,11 @@ export function isOurGateway(status, contentType, body) {
 
 // Html to visible text in one walk. Script and style blocks, comments and tags drop; a "<" not
 // followed by a letter, "/", "!" or "?" is text. A tag or block that never closes swallows the
-// rest, and `swallowed` says so. Entities decode in one pass.
+// rest, and `rest` holds it raw ('' when nothing was swallowed). Entities decode in one pass.
 export function htmlText(raw) {
   const out = [];
   let i = 0;
-  let swallowed = false;
+  let rest = '';
   while (i < raw.length) {
     const lt = raw.indexOf('<', i);
     if (lt < 0) {
@@ -248,7 +255,7 @@ export function htmlText(raw) {
     if (raw.startsWith('<!--', lt)) {
       const ce = raw.indexOf('-->', lt + 4);
       if (ce < 0) {
-        swallowed = true;
+        rest = raw.slice(lt);
         break;
       }
       out.push(' ');
@@ -258,7 +265,7 @@ export function htmlText(raw) {
     const name = (/^<([A-Za-z]+)/.exec(raw.slice(lt, lt + 12)) || [])[1]?.toLowerCase();
     let gt = raw.indexOf('>', lt + 1);
     if (gt < 0) {
-      swallowed = true;
+      rest = raw.slice(lt);
       break;
     }
     if (name === 'script' || name === 'style') {
@@ -270,7 +277,7 @@ export function htmlText(raw) {
           break;
         }
       if (end < 0 || (gt = raw.indexOf('>', end)) < 0) {
-        swallowed = true;
+        rest = raw.slice(lt);
         break;
       }
     }
@@ -285,7 +292,7 @@ export function htmlText(raw) {
       return cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp <= 0xdfff) ? String.fromCodePoint(cp) : m;
     })
     .replace(/\s+/g, ' ');
-  return { text, swallowed };
+  return { text, rest };
 }
 
 // The bot-check test: a crude keyword guess on visible text, the first 5,000 characters of a

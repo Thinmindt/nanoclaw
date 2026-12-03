@@ -60,10 +60,12 @@ between runs.
   200 is read; 404 or 410 means no rules; any other answer stops. A 200 that is a web page or
   holds text and no robots line stops; an empty or comments-only file means no rules. The body is
   read to 500 KiB. Its redirects are followed at most 5 times, inside the same site, over https.
+  A Disallow written for ClaudeBot or anthropic-ai binds every name, whatever the file allows yours.
 - **Requests** are https only, the first address and every redirect. Page redirects are followed
   at most 3 times, inside the same site. Nothing is retried.
-- **Spacing**: 5 s between requests to one site, counted from the end of the last answer, or the
-  site's crawl-delay if longer (over 30 s stops). One request at a time.
+- **Spacing**: 5 s between requests to one site, counted from the end of the last answer, or if
+  longer the longest crawl-delay the site's robots files (www or not) asked this run (over 30 s
+  stops). One request at a time.
 - **Limits**: 20 s per request, body included; a page is read to 5 MiB.
 
 The decisions are pure functions in `rules.mjs` (the robots check is `checkRobots(text, name,
