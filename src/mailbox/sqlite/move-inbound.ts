@@ -16,6 +16,7 @@ import Database from 'better-sqlite3';
 import type { SessionSnapshot } from '../../drivers/types.js';
 import { log } from '../../log.js';
 import type { MailboxSessionKey } from '../types.js';
+import { SQLITE_FILE_SUFFIXES } from './index.js';
 import {
   inboundMailboxDir,
   inboundMoveMarkPath,
@@ -104,7 +105,8 @@ function moveOne(key: MailboxSessionKey): void {
   } finally {
     db.close();
   }
-  for (const suffix of ['', '-journal']) fs.rmSync(`${legacy}${suffix}`, { force: true });
+  // A seat that held the old file read-write may have left -wal or -shm beside it.
+  for (const suffix of SQLITE_FILE_SUFFIXES) fs.rmSync(`${legacy}${suffix}`, { force: true });
   log.info('Inbound mailbox moved', { ...key });
 }
 

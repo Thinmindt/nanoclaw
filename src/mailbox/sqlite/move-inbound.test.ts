@@ -200,6 +200,25 @@ describe('what the move copies and what it refuses (criterion 5)', () => {
   });
 });
 
+it('leaves no journal file a seat made beside the old path, though a handle the seat holds keeps SQLite from removing it', async () => {
+  legacySession(CHAT, [{ id: 'm1', seq: 2, kind: 'chat' }]);
+  const legacy = legacyInboundDbPath(CHAT);
+  // A seat had the old file read-write: switching it to WAL and reading leaves -wal and -shm.
+  const seat = new Database(legacy);
+  try {
+    seat.pragma('journal_mode = WAL');
+    seat.prepare('SELECT COUNT(*) FROM messages_in').get();
+    fs.writeFileSync(`${legacy}-journal`, '');
+    expect(['-wal', '-shm'].filter((suffix) => fs.existsSync(`${legacy}${suffix}`))).toEqual(['-wal', '-shm']);
+
+    await moveInboundMailboxes(nothingListed);
+
+    expect(['', '-journal', '-wal', '-shm'].filter((suffix) => fs.existsSync(`${legacy}${suffix}`))).toEqual([]);
+  } finally {
+    seat.close();
+  }
+});
+
 it('round trip: move forward, copy back by the written steps, and move forward again (criterion 10)', async () => {
   legacySession(CHAT, [{ id: 'm1', seq: 2, kind: 'chat' }]);
   const original = rows(legacyInboundDbPath(CHAT));
