@@ -6,6 +6,7 @@ Reverses every file the skill's apply step copied. Run from the NanoClaw project
 rm -rf templates/engineering/architect
 rmdir templates/engineering 2>/dev/null || true
 rm -f src/templates/fork-architect-template.test.ts
+rm -f src/templates/fork-architect-skill-sync.test.ts
 ```
 
 An agent already stamped from the template keeps running; the template is only its source for

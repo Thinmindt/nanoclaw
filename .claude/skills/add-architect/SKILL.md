@@ -24,11 +24,12 @@ are operator steps on the host below.
 
 Run every step from the NanoClaw project root. Each step is safe to re-run.
 
-### 1. Copy the template and its test
+### 1. Copy the template and its tests
 
 ```
 .claude/skills/add-architect/payload/templates/engineering/architect/                  → templates/engineering/architect/
 .claude/skills/add-architect/payload/src/templates/fork-architect-template.test.ts    → src/templates/fork-architect-template.test.ts
+.claude/skills/add-architect/payload/src/templates/fork-architect-skill-sync.test.ts  → src/templates/fork-architect-skill-sync.test.ts
 ```
 
 ```bash
@@ -36,12 +37,15 @@ mkdir -p templates/engineering
 rm -rf templates/engineering/architect
 cp -R .claude/skills/add-architect/payload/templates/engineering/architect templates/engineering/architect
 cp .claude/skills/add-architect/payload/src/templates/fork-architect-template.test.ts src/templates/
+cp .claude/skills/add-architect/payload/src/templates/fork-architect-skill-sync.test.ts src/templates/
 ```
 
-The test loads the template through the real `parseTemplate`, checks the three modes are routed
-and every link resolves, checks the contracts parse, and checks the Tech lead is sent to the
-Scout rather than to a search tool. It goes red when NanoClaw's plugin reader or skill
-frontmatter rules move under the template, or when a web instruction creeps back in.
+The template test loads the template through the real `parseTemplate`, checks the three modes are
+routed and every link resolves, checks the contracts parse, and checks the Tech lead is sent to
+the Scout rather than to a search tool. It goes red when NanoClaw's plugin reader or skill
+frontmatter rules move under the template, or when a web instruction creeps back in. The sync
+test goes red when the applied copies (the template and both tests) differ from the payload by a
+file or a byte, so an edit made on one side only cannot be lost or put back by the next install.
 
 ### 2. Test
 
