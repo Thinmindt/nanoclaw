@@ -26,9 +26,10 @@ const keyOf = (s) => KEYS.get(s.toLowerCase().replace(/[\s_-]+/g, ''));
 // RFC 9309 2.2.2: rules and paths are compared in one percent-encoded form. Escaped unreserved
 // characters are decoded, other escapes get upper-case hex, raw bytes past ASCII are encoded, and
 // the characters the URL class encodes in a request are encoded the same way: in the path
-// space " < > ` { }, in the query space " ' < >, and controls in both.
+// space " < > ^ ` { } (WHATWG's path set; Node 22 leaves ^ raw, Node 24 encodes it), in the
+// query space " ' < >, and controls in both.
 const UNRESERVED = /[A-Za-z0-9\-._~]/;
-const PATH_ENC = new Set(' "<>`{}');
+const PATH_ENC = new Set(' "<>^`{}');
 const QUERY_ENC = new Set(' "\'<>');
 const hex2 = (b) => '%' + b.toString(16).toUpperCase().padStart(2, '0');
 export function normPath(s) {

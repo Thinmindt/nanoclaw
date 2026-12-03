@@ -163,6 +163,12 @@ describe('robots table: our choices', () => {
     }
   });
 
+  // Regression (CI on Node 24, PR 61): the URL class there encodes "^" in a path, as the WHATWG
+  // path percent-encode set says; Node 22 leaves it raw. normPath encodes it, so both sides agree on either.
+  it('a raw caret in a rule matches the path with the caret encoded', () => {
+    expect(allowed('User-agent: *\nDisallow: /a^b', '/a%5Eb')).toBe(false);
+  });
+
   it('G and S every misspelling of a key the seeds read is read', () => {
     for (const key of ['Dissallow', 'Dissalow', 'Disalow', 'Diasllow', 'Disallaw'])
       expect(allowed(`User-agent: *\n${key}: /x`, '/x'), key).toBe(false);
