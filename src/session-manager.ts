@@ -24,17 +24,13 @@ import {
 } from './db/sessions.js';
 import { log } from './log.js';
 import { getAgentMailbox, type InboundMessage, type MailboxSession } from './mailbox/index.js';
+import { sessionsRootDir } from './mailbox/sqlite/paths.js';
 import { enqueueSessionReconcile } from './reconcile-feeds.js';
 import type { Session } from './types.js';
 
-/** Root directory for all session data. */
-export function sessionsBaseDir(): string {
-  return path.join(DATA_DIR, 'v2-sessions');
-}
-
 /** Directory for a specific session: sessions/{agent_group_id}/{session_id}/ */
 export function sessionDir(agentGroupId: string, sessionId: string): string {
-  return path.join(sessionsBaseDir(), agentGroupId, sessionId);
+  return path.join(sessionsRootDir(), agentGroupId, sessionId);
 }
 
 /** Host-owned runner context, kept outside the agent-writable session directory. */
