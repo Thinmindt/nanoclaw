@@ -35,7 +35,8 @@ export function isFailureNotice(msg: MessageInRow): boolean {
 
 /**
  * Command categories for messages starting with '/'.
- * - admin: sender must be in NANOCLAW_ADMIN_USER_IDS
+ * - admin: the runner's own commands and the provider's admin commands;
+ *   the host gate admits only admin senders on the channel path
  * - filtered: silently drop (mark completed without processing)
  * - passthrough: pass raw to the agent (no XML wrapping)
  * - none: not a command — format normally
@@ -82,24 +83,15 @@ export interface CommandInfo {
   category: CommandCategory;
   command: string; // the command name (e.g., '/clear')
   text: string; // full text; a command's `@botname` suffix is dropped
-  senderId: string | null;
 }
 
 /**
  * Categorize a message as a command or not.
  * Only applies to chat/chat-sdk messages. `providerName` is the active
  * provider whose contract supplies the native command lists.
- *
- * The extracted `senderId` is compared against `NANOCLAW_ADMIN_USER_IDS`
- * which stores ids in the namespaced form `<channel_type>:<raw>` (see
- * src/db/users.ts). chat-sdk-bridge serializes `author.userId` as a raw
- * platform id with no prefix, so we prefix it here. If the id already
- * contains a `:` we assume it's pre-namespaced (non-chat-sdk adapters
- * that populate `senderId` directly) and leave it alone.
  */
 export function categorizeMessage(msg: MessageInRow, providerName: string): CommandInfo {
   const text = commandText(msg.content);
-  const senderId = extractSenderId(msg, parseContent(msg.content));
 
   // Cross-session echo rows are ambient copies of another conversation —
   // a copied "/clear" etc. must never execute here. Nor may a failure
@@ -107,20 +99,20 @@ export function categorizeMessage(msg: MessageInRow, providerName: string): Comm
   // The host gate names commands with the same parse (slash-command.generated.ts).
   const command = isSessionEcho(msg) || isFailureNotice(msg) ? null : slashCommandName(text);
   if (command === null) {
-    return { category: 'none', command: '', text, senderId };
+    return { category: 'none', command: '', text };
   }
 
   const dispatchText = withoutBotSuffix(text);
   const commands = commandSets(providerName);
   if (commands.admin.has(command)) {
-    return { category: 'admin', command, text: dispatchText, senderId };
+    return { category: 'admin', command, text: dispatchText };
   }
 
   if (commands.filtered.has(command)) {
-    return { category: 'filtered', command, text: dispatchText, senderId };
+    return { category: 'filtered', command, text: dispatchText };
   }
 
-  return { category: 'passthrough', command, text: dispatchText, senderId };
+  return { category: 'passthrough', command, text: dispatchText };
 }
 
 /**
@@ -144,17 +136,6 @@ export function isRunnerCommand(msg: MessageInRow, providerName: string): boolea
   if (msg.kind !== 'chat' && msg.kind !== 'chat-sdk') return false;
   const cat = categorizeMessage(msg, providerName).category;
   return cat === 'admin' || cat === 'passthrough';
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function extractSenderId(msg: MessageInRow, content: any): string | null {
-  const raw: string | null = content?.senderId || content?.author?.userId || null;
-  if (!raw) return null;
-  // Already namespaced (e.g. "telegram:123") — use as-is.
-  if (raw.includes(':')) return raw;
-  // Raw platform id from chat-sdk serialization — prefix with channel type.
-  if (!msg.channel_type) return raw;
-  return `${msg.channel_type}:${raw}`;
 }
 
 /**
