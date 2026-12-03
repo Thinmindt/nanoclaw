@@ -419,6 +419,9 @@ export function wrapSqliteOutbound(
   };
 }
 
+/** A SQLite file and the journal files beside it, as suffixes of its path; removing a file removes them all. */
+export const SQLITE_FILE_SUFFIXES = ['', '-journal', '-shm', '-wal'] as const;
+
 export class SqliteAgentMailbox implements AgentMailbox {
   /** Inbound DB paths whose legacy-shape migrations already ran this process. */
   private readonly migrated = new Set<string>();
@@ -441,7 +444,7 @@ export class SqliteAgentMailbox implements AgentMailbox {
     this.migrated.delete(inbound);
     fs.rmSync(inboundMailboxDir(key), { recursive: true, force: true });
     const outbound = sessionMailboxPath(key, 'outbound');
-    for (const suffix of ['', '-journal', '-shm', '-wal']) fs.rmSync(`${outbound}${suffix}`, { force: true });
+    for (const suffix of SQLITE_FILE_SUFFIXES) fs.rmSync(`${outbound}${suffix}`, { force: true });
   }
 
   async runnerContext(_key: MailboxSessionKey): Promise<null> {

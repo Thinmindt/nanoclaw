@@ -101,7 +101,6 @@ function moveOne(key: MailboxSessionKey): void {
         db.exec('UPDATE main.messages_in SET series_id = id WHERE series_id IS NULL');
       }
     })();
-    db.exec('DETACH DATABASE old');
   } finally {
     db.close();
   }
