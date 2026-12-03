@@ -25,7 +25,6 @@ import {
   FAILURE_NOTICE_FIELD,
   isClearCommand,
   isRunnerCommand,
-  isSessionEcho,
   stripInternalTags,
   type RoutingContext,
 } from './formatter.js';
@@ -168,8 +167,9 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
     const routing = extractRouting(messages);
 
     // Command handling: the host router gates filtered and unauthorized
-    // admin commands before they reach the container. The only command
-    // the runner handles directly is /clear (session reset).
+    // admin commands on channel rows before they reach the container. A row
+    // from another agent passes no gate and is never a command (mayBeCommand).
+    // The runner handles /clear (session reset) and /upload-trace itself.
     const normalMessages: MessageInRow[] = [];
     const commandIds: string[] = [];
 
@@ -189,9 +189,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
         commandIds.push(msg.id);
         continue;
       }
-      // isSessionEcho guard: a copied "/upload-trace" from another session is
-      // ambient context, never a runner command (isClearCommand self-guards).
-      if ((msg.kind === 'chat' || msg.kind === 'chat-sdk') && !isSessionEcho(msg) && isUploadTraceCommand(msg)) {
+      if ((msg.kind === 'chat' || msg.kind === 'chat-sdk') && isUploadTraceCommand(msg)) {
         log('Uploading session trace to Hugging Face');
         await writeMessageOut({
           id: generateId(),

@@ -34,8 +34,20 @@ export function isFailureNotice(msg: MessageInRow): boolean {
 }
 
 /**
+ * Whether a row may act as a slash command at all. Only a channel row can:
+ * the host's command gate (src/command-gate.ts) checks its sender before it
+ * is written here. A row from another agent (channel_type 'agent') passes no
+ * gate, so it is always a message with its sender, whatever its text. Nor is
+ * a cross-session copy or a failure notice ever a command.
+ */
+export function mayBeCommand(msg: MessageInRow): boolean {
+  return msg.channel_type !== 'agent' && !isSessionEcho(msg) && !isFailureNotice(msg);
+}
+
+/**
  * Command categories for messages starting with '/'.
- * - admin: sender must be in NANOCLAW_ADMIN_USER_IDS
+ * - admin: the runner's own commands and the provider's admin commands;
+ *   the host gate admits only admin senders on the channel path
  * - filtered: silently drop (mark completed without processing)
  * - passthrough: pass raw to the agent (no XML wrapping)
  * - none: not a command — format normally
@@ -82,56 +94,43 @@ export interface CommandInfo {
   category: CommandCategory;
   command: string; // the command name (e.g., '/clear')
   text: string; // full text; a command's `@botname` suffix is dropped
-  senderId: string | null;
 }
 
 /**
  * Categorize a message as a command or not.
  * Only applies to chat/chat-sdk messages. `providerName` is the active
  * provider whose contract supplies the native command lists.
- *
- * The extracted `senderId` is compared against `NANOCLAW_ADMIN_USER_IDS`
- * which stores ids in the namespaced form `<channel_type>:<raw>` (see
- * src/db/users.ts). chat-sdk-bridge serializes `author.userId` as a raw
- * platform id with no prefix, so we prefix it here. If the id already
- * contains a `:` we assume it's pre-namespaced (non-chat-sdk adapters
- * that populate `senderId` directly) and leave it alone.
  */
 export function categorizeMessage(msg: MessageInRow, providerName: string): CommandInfo {
   const text = commandText(msg.content);
-  const senderId = extractSenderId(msg, parseContent(msg.content));
 
-  // Cross-session echo rows are ambient copies of another conversation —
-  // a copied "/clear" etc. must never execute here. Nor may a failure
-  // notice whose error text happens to start with a slash.
   // The host gate names commands with the same parse (slash-command.generated.ts).
-  const command = isSessionEcho(msg) || isFailureNotice(msg) ? null : slashCommandName(text);
+  const command = mayBeCommand(msg) ? slashCommandName(text) : null;
   if (command === null) {
-    return { category: 'none', command: '', text, senderId };
+    return { category: 'none', command: '', text };
   }
 
   const dispatchText = withoutBotSuffix(text);
   const commands = commandSets(providerName);
   if (commands.admin.has(command)) {
-    return { category: 'admin', command, text: dispatchText, senderId };
+    return { category: 'admin', command, text: dispatchText };
   }
 
   if (commands.filtered.has(command)) {
-    return { category: 'filtered', command, text: dispatchText, senderId };
+    return { category: 'filtered', command, text: dispatchText };
   }
 
-  return { category: 'passthrough', command, text: dispatchText, senderId };
+  return { category: 'passthrough', command, text: dispatchText };
 }
 
 /**
- * Narrow check for /clear — the only command the runner handles directly.
- * All other command gating (filtered, admin) is done by the host router
- * before messages reach the container.
+ * Narrow check for /clear, which the runner handles itself (session reset).
+ * The host gate checks the sender of a channel row; a row from another agent
+ * reaches the runner ungated, so mayBeCommand refuses it here.
  */
 export function isClearCommand(msg: MessageInRow): boolean {
-  if (isSessionEcho(msg) || isFailureNotice(msg)) return false;
   // Exact name, never a prefix: the host gate only admin-checks '/clear'.
-  return slashCommandName(commandText(msg.content)) === '/clear';
+  return mayBeCommand(msg) && slashCommandName(commandText(msg.content)) === '/clear';
 }
 
 /**
@@ -144,17 +143,6 @@ export function isRunnerCommand(msg: MessageInRow, providerName: string): boolea
   if (msg.kind !== 'chat' && msg.kind !== 'chat-sdk') return false;
   const cat = categorizeMessage(msg, providerName).category;
   return cat === 'admin' || cat === 'passthrough';
-}
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-function extractSenderId(msg: MessageInRow, content: any): string | null {
-  const raw: string | null = content?.senderId || content?.author?.userId || null;
-  if (!raw) return null;
-  // Already namespaced (e.g. "telegram:123") — use as-is.
-  if (raw.includes(':')) return raw;
-  // Raw platform id from chat-sdk serialization — prefix with channel type.
-  if (!msg.channel_type) return raw;
-  return `${msg.channel_type}:${raw}`;
 }
 
 /**

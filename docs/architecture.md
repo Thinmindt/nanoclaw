@@ -946,7 +946,7 @@ Messages starting with `/` are checked against three lists:
 - Commands that don't make sense in the NanoClaw context or could cause issues
 - Silently dropped — no error, no forwarding
 
-The command lists are hardcoded in the agent-runner. Admin verification happens host-side before the message ever reaches the container: `src/command-gate.ts` queries `user_roles` (owner / global admin / scoped-admin-of-this-agent-group) and either passes the message through, drops it, or routes it elsewhere. The container has no notion of admin identity — no env var, no DB query, no per-message check.
+The command lists are hardcoded in the agent-runner. Admin verification happens host-side, on the channel path only, before the message ever reaches the container: `src/command-gate.ts` queries `user_roles` (owner / global admin / scoped-admin-of-this-agent-group) and either passes the message through, drops it, or routes it elsewhere. A message from another agent (`channel_type: 'agent'`, the agent-to-agent route and a restart's `--message`) passes no gate, so the runner never treats it as a command: it is delivered as an ordinary message with its sender, whatever its text (`mayBeCommand` in `container/agent-runner/src/formatter.ts`). The container has no notion of admin identity — no env var, no DB query, no per-message check.
 
 ### Recurring Tasks
 

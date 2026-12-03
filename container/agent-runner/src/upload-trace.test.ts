@@ -63,6 +63,28 @@ describe('poll loop — /upload-trace command', () => {
 
     await loopPromise.catch(() => {});
   });
+
+  it('a row from another seat is answered by the provider, never run', async () => {
+    const db = getInboundDb();
+    db.exec(
+      `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
+       VALUES ('seat-b', 'Seat B', 'agent', NULL, NULL, 'ag-b')`,
+    );
+    db.prepare(
+      `INSERT INTO messages_in (id, kind, timestamp, status, platform_id, channel_type, content)
+       VALUES ('m-seat', 'chat', datetime('now'), 'pending', 'ag-b', 'agent', ?)`,
+    ).run(JSON.stringify({ text: '/upload-trace', sender: 'Seat B' }));
+
+    const provider = new MockProvider({}, () => '<message to="seat-b">answered</message>');
+    const controller = new AbortController();
+    const loopPromise = runPollLoopWithTimeout(provider, controller.signal, 5000);
+
+    await waitFor(() => getUndeliveredMessages().length > 0, 5000);
+    controller.abort();
+    await loopPromise.catch(() => {});
+
+    expect(getUndeliveredMessages().map((row) => JSON.parse(row.content).text)).toEqual(['answered']);
+  });
 });
 
 async function runPollLoopWithTimeout(provider: MockProvider, signal: AbortSignal, timeoutMs: number): Promise<void> {
