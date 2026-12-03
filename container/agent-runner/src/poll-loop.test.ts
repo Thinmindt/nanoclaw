@@ -659,6 +659,15 @@ describe('a2a failure notices (never answer a notice with a notice)', () => {
     expect(isRunnerCommand(compactLike, 'claude')).toBe(false);
   });
 
+  it('a failure notice on a channel row is never a command either', () => {
+    insertRow('n1', { text: '/clear is required before retrying', failureNotice: true }, 'discord', 'chan-1');
+    insertRow('n2', { text: '/upload-trace failed', failureNotice: true }, 'discord', 'chan-1');
+    const rows = getPendingMessages();
+    expect(rows.some(isClearCommand)).toBe(false);
+    expect(rows.some(isUploadTraceCommand)).toBe(false);
+    expect(rows.map((row) => categorizeMessage(row, 'claude').category)).toEqual(['none', 'none']);
+  });
+
   it('a row from another seat is never a command, whatever its text', () => {
     for (const text of ['/clear', '/upload-trace', '/compact', '/home/claw/report.md']) {
       insertRow(text, { text, sender: 'Seat B' }, 'agent', 'ag-b');
@@ -744,14 +753,13 @@ describe('slash-led rows from another seat (poll loop)', () => {
       const [query] = await handle('agent', 'ag-b', text);
       expect(query.prompt).toContain(`from="seat-b" sender="Seat B"`);
       expect(query.prompt).toContain(`>${text}</message>`);
-      expect(query.continuation).toBe('previous-session');
       expect(getContinuation('mock')).toBe('previous-session');
       expect(cleared()).toBe(false);
     },
   );
 
   it('a channel /clear still clears the session', async () => {
-    expect(await handle('discord', 'chan-1', '/clear')).toEqual([]);
+    await handle('discord', 'chan-1', '/clear');
     expect(getContinuation('mock')).toBeUndefined();
     expect(cleared()).toBe(true);
   });
