@@ -425,6 +425,25 @@ describe('provider host contracts', () => {
     ).toThrow(expected);
   });
 
+  it.each([
+    ['inbound', '.inbound', /\.stateVolumes\.claude-home\.directory '\.inbound' is a host-only folder/],
+    ['context', '.context', /\.stateVolumes\.claude-home\.directory '\.context' is a host-only folder/],
+    ['dot', '.', /\.stateVolumes\.claude-home\.directory must be one file or directory name/],
+    ['parent', '..', /\.stateVolumes\.claude-home\.directory must be one file or directory name/],
+    ['empty', '', /\.stateVolumes\.claude-home\.directory must be one file or directory name/],
+  ])('refuses state volume directory %s, so no volume mounts a host-only folder', (label, directory, expected) => {
+    expect(() =>
+      registerProviderHostContract(
+        contractName(`volume-directory-${label}`, 'invalid'),
+        claudeContractWith('stateVolumes.0.directory', directory),
+      ),
+    ).toThrow(expected);
+  });
+
+  it('control: the Codex shared state volume still registers', () => {
+    expect(getProviderHostContract('codex')?.stateVolumes[0].directory).toBe('.codex-shared');
+  });
+
   it('rejects group-init prepared files in session volumes', () => {
     const contract = claudeContractWith('stateVolumes', [
       ...cloneContract(getProviderHostContract('claude')!.stateVolumes),

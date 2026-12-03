@@ -562,7 +562,7 @@ processing_ack: (no row) → processing → completed
 The agent-runner runs an MCP server (stdio) that exposes NanoClaw tools to the agent. The
 tool modules use the same two-DB connection layer as the rest of the runner
 (`container/agent-runner/src/mailbox/sqlite/connection.ts`): they read the host-written `inbound.db`
-at `/workspace/inbound.db` **read-only** (destinations, session routing, question
+at `/mailbox/inbound.db` **read-only** (destinations, session routing, question
 responses, task lists) and write to the container-owned `outbound.db` at
 `/workspace/outbound.db`. There is no shared single-file connection and no WAL — both files
 are `journal_mode=DELETE` because WAL's memory-mapped `-shm` file does not stay coherent
@@ -849,7 +849,7 @@ The agent-runner receives configuration via:
 
 - **`container.json`:** The provider name, model, assistant name, MCP servers, and other NanoClaw config are read from `/workspace/agent/container.json` (materialized by the host from the `container_configs` table), not from environment variables. See `container/agent-runner/src/config.ts`.
 - **Environment variables:** provider-specific vars only (API keys, model overrides), `TZ`.
-- **Fixed mount paths:** Host-written `inbound.db` (read-only) at `/workspace/inbound.db` and container-owned `outbound.db` at `/workspace/outbound.db`. Agent group folder at `/workspace/agent/`. The project document is a single composed file at `/workspace/agent/CLAUDE.md`.
+- **Fixed mount paths:** Host-written `inbound.db` (read-only) at `/mailbox/inbound.db` and container-owned `outbound.db` at `/workspace/outbound.db`. Agent group folder at `/workspace/agent/`. The project document is a single composed file at `/workspace/agent/CLAUDE.md`.
 
 The agent-runner reads config, creates the provider, and enters the poll loop. No stdin, no initial prompt — messages are already in the session DB.
 

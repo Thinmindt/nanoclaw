@@ -361,6 +361,12 @@ export function assertProviderHostContractShape(provider: string, contract: Prov
   for (const volume of contract.stateVolumes) {
     assertName(volume.id, `${provider}.stateVolumes.${volume.id}.id`);
     assertFileName(volume.directory, `${provider}.stateVolumes.${volume.id}.directory`);
+    // A group volume sits in the group's sessions folder, beside the host-only
+    // `.inbound` (mailboxes, src/mailbox/sqlite/paths.ts) and `.context` (runner
+    // contexts, src/session-manager.ts); a volume of either name would mount them.
+    if (['.inbound', '.context'].includes(volume.directory)) {
+      throw new Error(`${provider}.stateVolumes.${volume.id}.directory '${volume.directory}' is a host-only folder`);
+    }
     assertContainerPath(volume.containerPath, `${provider}.stateVolumes.${volume.id}.containerPath`);
     assertAllowed(volume.scope, ['group', 'session'], `${provider}.stateVolumes.${volume.id}.scope`);
     assertAllowed(volume.mode, ['ro', 'rw'], `${provider}.stateVolumes.${volume.id}.mode`);

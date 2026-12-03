@@ -94,7 +94,7 @@ SESS_ID=$(pnpm exec tsx scripts/q.ts data/v2.db "SELECT id FROM sessions LIMIT 1
 sqlite3 data/v2-sessions/$AG_ID/$SESS_ID/outbound.db "SELECT * FROM session_state"
 
 # Scheduled tasks
-sqlite3 data/v2-sessions/$AG_ID/$SESS_ID/inbound.db "SELECT id, kind, recurrence, status FROM messages_in WHERE kind='task'"
+sqlite3 data/v2-sessions/$AG_ID/.inbound/$SESS_ID/inbound.db "SELECT id, kind, recurrence, status FROM messages_in WHERE kind='task'"
 ```
 
 ### Check handoff
