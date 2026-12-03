@@ -16,7 +16,7 @@ NanoClaw uses one backend-neutral central database and two SQLite session mailbo
 | DB | Location | Writer | Readers | Purpose |
 |----|----------|--------|---------|---------|
 | **Central** | `data/v2.db` by default; configured backend otherwise | host | host | Identity, permissions, routing, wiring — the admin plane |
-| **Session inbound** | `data/v2-sessions/<agent_group_id>/<session_id>/inbound.db` | host | host (sync), container (read-only) | Host → container messages + routing projections |
+| **Session inbound** | `data/v2-sessions/<agent_group_id>/.inbound/<session_id>/inbound.db` | host | host (sync), container (read-only) | Host → container messages + routing projections |
 | **Session outbound** | `data/v2-sessions/<agent_group_id>/<session_id>/outbound.db` | container | host (poll), container | Container → host messages + processing status |
 
 **Single-writer mailbox rule.** Every session SQLite file has exactly one writer. Host writes every `inbound.db`; container writes only its own `outbound.db`. The default SQLite central DB is host-only, while alternate central backends provide their own concurrency controls.
@@ -35,8 +35,9 @@ data/
   v2-sessions/
     <agent_group_id>/
       .claude-shared/                     ← shared Claude state for the agent group
+      .inbound/<session_id>/
+        inbound.db                        ← host writes, container reads (read-only mount)
       <session_id>/
-        inbound.db                        ← host writes, container reads
         outbound.db                       ← container writes, host reads
         .heartbeat                        ← mtime touched by container
         inbox/<message_id>/               ← decoded user attachments
