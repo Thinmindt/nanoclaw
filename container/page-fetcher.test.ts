@@ -208,7 +208,16 @@ describe('robots.txt fetch', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('G v33-6 a one-line challenge page past the cap still trips the bot check', async () => {
+  // Settled: the price script tested the raw robots body for markers, so a marker inside a tag
+  // counted; the research reader tests the visible text (its row 3, "script tag alone is not a
+  // challenge"), as the module does. This page still stops, now as FAULT: cut with no line break.
+  it('G v33-6 a one-line challenge page past the cap still stops the site', async () => {
+    const { r, calls } = await one({ [RB]: R(200, '<html><div class=captcha>' + 'x'.repeat(600 * 1024)) }, PG, 'https://s.test/p/2');
+    expect(r).toMatchObject({ word: 'FAULT', why: 'skipped: stopped earlier this run (could not read robots.txt at s.test (cut at 500 KiB with no line break))' });
+    expect(calls).toHaveLength(1);
+  });
+
+  it('a one-line challenge page past the cap with a marker in its visible text stops HOLD', async () => {
     const { r } = await one({ [RB]: R(200, '<html><div>captcha</div>' + 'x'.repeat(600 * 1024)) });
     expect(r.word).toBe('HOLD');
   });
@@ -255,9 +264,10 @@ describe('our own gateway', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('G v33-8 a gateway 401 with connect_url on the page is FAULT', async () => {
-    const { r } = await one({ [RB]: R(404), [PG]: gw({ error: 'app_not_connected', connect_url: 'http://localhost/c' }, 401) });
-    expect(r).toMatchObject({ word: 'FAULT', why: "our own gateway refused s.test; not the site's answer" });
+  it('G v33-8 a gateway 401 with connect_url on the page is FAULT, and the site stops', async () => {
+    const { r, calls } = await one({ [RB]: R(404), [PG]: gw({ error: 'app_not_connected', connect_url: 'http://localhost/c' }, 401) }, PG, 'https://s.test/p/2');
+    expect(r).toMatchObject({ word: 'FAULT', why: "skipped: stopped earlier this run (our own gateway refused s.test; not the site's answer)" });
+    expect(calls).toHaveLength(2);
   });
 
   it("G v31-4 a site's 403 page saying blocked_by_policy is the site's NO", async () => {
@@ -364,6 +374,36 @@ describe('page answers', () => {
     expect((await one({ [RB]: R(404), [PG]: page(PAGE + '<script src="https://www.google.com/recaptcha/api.js"></script>') })).r.ok).toBe(true);
   });
 
+  it('a page that is not html is tested on its raw text', async () => {
+    const { r } = await one({ [RB]: R(404), [PG]: R(200, 'a<b Please solve the CAPTCHA', { 'content-type': 'text/plain' }) });
+    expect(r).toMatchObject({ word: 'HOLD', why: 's.test answered with a bot-check page, marker "captcha"' });
+  });
+
+  it('a body over the cap whose cancel fails is still read', async () => {
+    const big = () =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new Uint8Array(PAGE_CAP + 1));
+          },
+          cancel() {
+            throw new Error('cancel failed');
+          },
+        }),
+        { status: 200 },
+      );
+    const unhandled: unknown[] = [];
+    const listen = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', listen);
+    try {
+      expect((await one({ [RB]: R(404), [PG]: big })).r).toMatchObject({ ok: true, cut: true });
+      await new Promise((r) => setTimeout(r, 20));
+    } finally {
+      process.off('unhandledRejection', listen);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('S 3 an html page is tested on its visible text: a marker in a script address is not a stop', async () => {
     expect((await one({ [RB]: R(404), [PG]: page('<html><script src="/captcha.js"></script><p>Shoe</p></html>') })).r.ok).toBe(true);
   });
@@ -454,7 +494,9 @@ describe('redirects', () => {
 
 describe('one request at a time', () => {
   it('round 1, reliability R1: a call that throws does not fail the calls after it', async () => {
-    const s = setup({ 'https://a.test/robots.txt': () => Promise.reject(null), 'https://b.test/robots.txt': R(404), 'https://b.test/p': page() });
+    // A fetch that breaks its contract (no Response) throws outside every check the module makes.
+    const broken = () => ({}) as Response;
+    const s = setup({ 'https://a.test/robots.txt': broken, 'https://b.test/robots.txt': R(404), 'https://b.test/p': page() });
     await expect(s.get('https://a.test/p')).rejects.toThrow();
     expect((await s.get('https://b.test/p')).ok).toBe(true);
   });

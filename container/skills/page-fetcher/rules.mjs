@@ -168,7 +168,7 @@ export function checkRobots(robots, name, path) {
 // ---------------------------------------------------------------- answers
 
 // Stop words, one per stop: NO the site said no; HOLD looks like a no; LATER try another day;
-// GONE nothing there; FAULT our own trouble, no verdict; MOVED the page lives on another site.
+// GONE nothing there; FAULT our own trouble, no verdict; MOVED a redirect to another site, no verdict.
 
 // Robots file status: 'parse' | 'none' (no file, fetch) | 'redirect' | a stop word.
 // A 3xx with no Location is FAULT here (no robots file to read) and HOLD on a page.
