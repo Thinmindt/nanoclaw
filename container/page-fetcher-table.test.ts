@@ -304,6 +304,10 @@ describe('answers: is it a robots file (our choice)', () => {
     ['Fathom 2b only no-colon rule lines, no group: no robots file', 'Disallow /x\nAllow /y', 'text/plain', false],
     ['Fathom 2b no colons at all: the agent line opens a group and its rule counts', 'User-agent scoutreader\nDisallow /x', 'text/plain', true],
     ['Fathom 2b a lone no-colon star agent line counts', 'User agent *', 'text/plain', true],
+    ['Fathom 2c a sentence group then an Allow sentence: no robots file', 'User agent not supported\nAllow cookies to continue', 'text/plain', false],
+    ['Fathom 2c a sentence group then a Crawl delay sentence: no robots file', 'User agent not supported\nCrawl delay is too long', 'text/plain', false],
+    ['Fathom 2c a sentence group then a Sitemap sentence: no robots file', 'User agent not supported\nSitemap not found', 'text/plain', false],
+    ['Fathom 2c a sentence group then a User agent sentence: no robots file', 'User agent not supported\nUser agent unknown', 'text/plain', false],
   ] as const)('%s', (_label, text, type, want) => {
     expect(isRobotsFile(text, type)).toBe(want);
   });

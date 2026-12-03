@@ -80,10 +80,10 @@ export function parseRobots(text) {
           if ((key = keyOf(line.slice(0, sp) + rest.slice(0, end)))) val = rest.slice(end);
         }
       }
-      // Outside a group a no-colon line still parses (an agent line opens its group), but it shows
-      // the body is a robots file only with a star value ("User agent *"): "Allow cookies to
-      // continue" and "User agent not supported" are sentences.
-      counts = !!cur || /^\s*\*/.test(val);
+      // A no-colon line still parses (an agent line opens its group), but it shows the body is a
+      // robots file only with a star value ("User agent *") or, inside a group, a path ("Disallow /x"):
+      // "User agent not supported" then "Allow cookies to continue" are sentences.
+      counts = /^\s*\*/.test(val) || (!!cur && /^\s*\//.test(val));
     }
     if (!key) continue;
     if (counts) taken++;
