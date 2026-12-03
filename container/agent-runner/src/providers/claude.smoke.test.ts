@@ -9,11 +9,13 @@
  * change, which still hands extra mounts to the CLI as added directories.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import type { Database } from 'bun:sqlite';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { closeSessionDb, getOutboundDb, initTestSessionDb } from '../mailbox/sqlite/connection.js';
 import { MEMORY_SESSION_HOOK } from '../memory/session-hook.js';
 import '../provider-contracts/index.js';
 import { registerProviderMemorySessionHook } from '../provider-contracts/realize.js';
@@ -22,7 +24,8 @@ import './index.js';
 
 const control = process.env.CLAUDE_SMOKE_CONTROL === '1';
 // Everything the test writes is under `root`, never a seat's /workspace/agent,
-// and nothing touches the disk or the network until the gated suite's beforeAll.
+// and the tool hooks' mailbox is in memory, never /workspace/outbound.db.
+// Nothing touches the disk or the network until the gated suite's beforeAll.
 const root = path.join(os.tmpdir(), `claude-smoke-${process.pid}`);
 const cwd = path.join(root, 'agent');
 const mount = path.join(root, 'extra', 'shared');
@@ -267,7 +270,9 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
 
 (process.env.CLAUDE_SMOKE === '1' ? describe : describe.skip)('pinned Claude CLI through the runner', () => {
   const conversationsDir = process.env.NANOCLAW_CONVERSATIONS_DIR;
+  let outbound: Database;
   beforeAll(() => {
+    ({ outbound } = initTestSessionDb());
     writeFixtures();
     writeOrigin();
     server = serveStub();
@@ -278,6 +283,7 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     if (conversationsDir === undefined) delete process.env.NANOCLAW_CONVERSATIONS_DIR;
     else process.env.NANOCLAW_CONVERSATIONS_DIR = conversationsDir;
     server.stop(true);
+    closeSessionDb();
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -325,6 +331,11 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
       fs.writeFileSync(path.join(mount, 'data.txt'), 'before\n');
       fs.writeFileSync(path.join(mount, 'sub', 'data.txt'), 'down\n');
     }
+    // The tool hooks wrote to the in-memory mailbox, and cleared the tool after the last call.
+    expect(getOutboundDb()).toBe(outbound);
+    expect(outbound.prepare('SELECT current_tool FROM container_state WHERE id = 1').get()).toEqual({
+      current_tool: null,
+    });
   }, 180_000);
 
   it('loads nothing from a clone in a scratch mount, before or after a compaction, edits and git', async () => {
@@ -341,7 +352,10 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
       ],
       home,
     );
+    expect(touched.continuation).toBeTruthy();
     const compacted = await session(['/compact', 'AFTER_COMPACT'], [], home, touched.continuation);
+    expect(loaded(compacted.requests, 'TOUCH')).toBe(true);
+    expect(compacted.continuation).toBeTruthy();
     // The file tools and git in the clone, then the delete from the working folder.
     const worked = await session(
       ['WORK'],
@@ -356,6 +370,8 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
       home,
       compacted.continuation,
     );
+    // Compaction removed TOUCH; the prompt after it shows the work resumed the compacted session.
+    expect(loaded(worked.requests, 'AFTER_COMPACT')).toBe(true);
 
     // The scratch markers: not loaded after the touches and the compaction, and still not after the work.
     for (const marker of Object.values(scratch)) {
@@ -379,7 +395,10 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     const first = await session(['FIRST_PROMPT'], [], home);
     expect(occurrences(requestFor(first.requests, 'FIRST_PROMPT'), MEMORY_MARKER)).toBe(1);
 
+    expect(first.continuation).toBeTruthy();
     const { requests: bodies } = await session(['/compact', 'AFTER_COMPACT'], [], home, first.continuation);
+    // The compaction request carries the first session's prompt: this query resumed it.
+    expect(loaded(bodies, 'FIRST_PROMPT')).toBe(true);
     const after = requestFor(bodies, 'AFTER_COMPACT');
     expect(after.includes('FIRST_PROMPT')).toBe(false);
     expect(occurrences(after, MEMORY_MARKER)).toBe(1);

@@ -1,0 +1,48 @@
+# Drives the pinned Claude CLI through the runner, against a stub model on loopback, inside a
+# freshly built agent image. Not a required check and outside the main ruleset: it is
+# path-filtered, and a required check that a pull request never triggers holds that pull
+# request forever, so a failure shows on the pull request without blocking other work. It runs
+# when the CLI pin, the image, the agent SDK or the runner code it drives changes, and by hand
+# from the Actions tab.
+name: claude-smoke
+
+on:
+  pull_request:
+    paths:
+      - container/cli-tools.json
+      - container/Dockerfile
+      - container/build.sh
+      - container/install-cli-tools.sh
+      - container/agent-runner/package.json
+      - container/agent-runner/bun.lock
+      - container/agent-runner/bunfig.toml
+      - container/agent-runner/src/modules/**
+      - container/agent-runner/src/mailbox/**
+      - container/agent-runner/src/providers/**
+      - container/agent-runner/src/provider-contracts/**
+      - container/agent-runner/src/memory/**
+      - container/agent-runner/src/db/container-state.ts
+      - .github/workflows/claude-smoke.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build the agent image
+        run: ./container/build.sh
+      # bunfig.toml preloads the mailbox; without it the tool hooks have nowhere to write and
+      # the test's in-memory mailbox check has nothing to read.
+      - name: Run the smoke test in the image, offline
+        run: |
+          source setup/lib/install-slug.sh
+          docker run --rm --init --network none -e CLAUDE_SMOKE=1 \
+            -v "$PWD/container/agent-runner/src:/app/src:ro" \
+            -v "$PWD/container/agent-runner/bunfig.toml:/app/bunfig.toml:ro" -w /app \
+            --entrypoint bun "$(container_image_base):latest" \
+            test src/providers/claude.smoke.test.ts
