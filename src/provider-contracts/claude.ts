@@ -69,8 +69,8 @@ registerProviderHostContract('claude', {
   // The SDK runs a command under its aliases too, so each alias is listed
   // with its command: /usage and /stats are /cost, /reset and /new are the
   // SDK's own /clear, /checkup is /doctor, /settings is /config, /rc is
-  // /remote-control. /model is admin-only: it switches the session's model
-  // with no record.
+  // /remote-control. /model is admin-only: the SDK would switch the session's
+  // model with no record (assumed, untried).
   commands: {
     nativeAdmin: ['/compact', '/context', '/cost', '/usage', '/stats', '/files', '/reset', '/new', '/model'],
     nativeFiltered: [
