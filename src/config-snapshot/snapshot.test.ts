@@ -303,4 +303,10 @@ describe('upgradeMarkerStatus', () => {
     const unnamed = { version: '2.3.0', commit: 'unknown', tree: 'unknown' };
     expect(upgradeMarkerStatus(marker, unnamed).current).toBe('unknown');
   });
+
+  it('says no when only the version differs, as a stamp given a version leaves it', () => {
+    const marker = { version: '2.2.0', commit: 'c1', tree: 't1' };
+    const code = { version: '2.3.0', commit: 'c1', tree: 't1' };
+    expect(upgradeMarkerStatus(marker, code).current).toBe('no');
+  });
 });
