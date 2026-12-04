@@ -1,6 +1,6 @@
 ---
 name: add-config-snapshot
-description: Write a dated, secret-free snapshot of the live config that decides who can reach whom (agent-to-agent policies, wirings, destinations, mounts, the mount allowlist, the gateway's agents and published rules) to an exports folder every hour with a systemd user timer, refusing any snapshot that holds an unlisted key or a credential-shaped value. Use when an agent that plans the project (the Project Manager) should read the live setup without being given CLI access to change it.
+description: Write a dated, secret-free snapshot of the live config that decides who can reach whom (agent-to-agent policies, wirings, destinations, mounts, the mount allowlist, the gateway's agents and published rules, and whether the upgrade marker matches the checkout) to an exports folder every hour with a systemd user timer, refusing any snapshot that holds an unlisted key or a credential-shaped value. Use when an agent that plans the project (the Project Manager) should read the live setup without being given CLI access to change it.
 ---
 
 # Add config snapshot
@@ -17,10 +17,15 @@ agent already reads.
   flags that decide which groups may use a host tool (`CALENDAR_TOOL_AGENT_GROUPS`,
   `GITHUB_STATUS_AGENT_GROUPS`, `PLAYGROUND_AGENT_GROUPS`, each a list of group ids); the gateway's
   agents (id, identifier, name, and the ids of the secrets and connections each holds);
-  and the gateway's published rules exactly as its list endpoint returns them.
+  the gateway's published rules exactly as its list endpoint returns them; and `upgradeMarker`,
+  whether the upgrade marker (`data/upgrade-state.json`) matches the checkout's version, commit and
+  tree the way the startup tripwire compares them: `current` is `yes`, `no` (the next start will
+  refuse) or `unknown` (git could not name the checkout; read it as no), with `checkoutCommit` and
+  `markerCommit`.
 - **What it reads:** the central DB, opened read-only; the mount allowlist; the gateway's agent
   list, each agent's secret and connection ids, and its published rule list; the add-onecli skill's
-  `versions.json` for the gateway pin; and the env file, for those three flags and the gateway key
+  `versions.json` for the gateway pin; the upgrade marker, `package.json`'s version and
+  `git rev-parse` of `HEAD` and its tree; and the env file, for those three flags and the gateway key
   `ONECLI_API_KEY`. When the key is set, every gateway call sends it as a Bearer header, which a
   gateway that requires its admin key (OneCLI in oauth mode) needs; it is never kept or written.
   Never the gateway's secrets or connections lists, never
@@ -63,7 +68,8 @@ pnpm run build
 - `snapshot.test.ts` drives the real script against a migrated scratch DB and a stand-in gateway: a
   full write (an env file with a planted gateway key that must not appear, and is sent as a Bearer
   header on every gateway call), the rename, the
-  read-only DB open, the allowlist flags agreeing with the host's own loader, and a failed run
+  read-only DB open, the allowlist flags agreeing with the host's own loader, `upgradeMarker`
+  agreeing with the host's own tripwire on a scratch git checkout (stamped, then moved on), and a failed run
   (unknown key, credential-shaped value, missing field, gateway error) leaving the last good copy.
 - `skill-sync.test.ts` fails if a file in `src/config-snapshot/` and its copy in `resources/` differ.
   `resources/` is the canonical copy.
@@ -95,6 +101,8 @@ Optionally, tell the agent that reads it, for example in its memory:
 
 > The live config (who can reach whom) is `nanoclaw-config/latest.json` in exports, refreshed hourly;
 > its first line says when. If it is more than a few hours old, the snapshot is being refused: say so.
+> If `upgradeMarker.current` is `no`, the host will refuse its next start: say so, with both commits.
+> If it is `unknown`, git could not name the checkout, so whether the next start passes is not known.
 
 ## Tuning
 

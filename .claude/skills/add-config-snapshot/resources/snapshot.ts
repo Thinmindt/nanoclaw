@@ -5,13 +5,15 @@
  * Inputs: the central DB opened read-only, the mount allowlist, the gateway's agent list with each
  * agent's secret and connection ids (`/v1/agents/<id>/secrets` and `/connections`), its published
  * rule list, and from the env file only the access flags in `ENV_FLAGS`, through `readEnvFile`,
- * which returns just the keys asked for. The gateway key, `ONECLI_API_KEY`, is read on its own and
+ * which returns just the keys asked for; and the upgrade marker with the checkout's version, commit and
+ * tree, so a reader learns when the host would refuse its next start. The gateway key, `ONECLI_API_KEY`, is read on its own and
  * only sent to the gateway; it is never in the snapshot. Never the gateway's secrets or connections lists.
  * `src/config.ts` reads every key it knows from the env file, so its paths are not used here.
  *
  * `checkSnapshot` decides whether a snapshot may be written; `writeSnapshot` writes only after it
  * passes, so a refused or failed run leaves the last good copy in place.
  */
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 
@@ -87,6 +89,10 @@ export const ALLOWED_KEYS = new Set([
   'mountAllowlistRoots[].allowReadWrite',
   'envFlags',
   ...ENV_FLAGS.map((flag) => `envFlags.${flag}`),
+  'upgradeMarker',
+  'upgradeMarker.current',
+  'upgradeMarker.checkoutCommit',
+  'upgradeMarker.markerCommit',
   'gatewayAgents',
   'gatewayAgents[].id',
   'gatewayAgents[].identifier',
@@ -191,6 +197,53 @@ async function readGateway(gatewayUrl: string, apiKey: string | undefined): Prom
   return { gatewayAgents, gatewayRules: await get('/v1/policy/rules?status=published') };
 }
 
+interface CodeIdentity {
+  version: string;
+  commit: string;
+  tree: string;
+}
+
+/**
+ * Whether the host would start: the upgrade marker compared with the checkout the way the startup
+ * tripwire compares them (`isUpgradeCurrent`, src/upgrade-state.ts). `unknown` when git cannot name
+ * the checkout, where the tripwire accepts the version alone; a reader takes it as no.
+ */
+export function upgradeMarkerStatus(marker: CodeIdentity | null, code: CodeIdentity) {
+  const status = (current: 'yes' | 'no' | 'unknown') => ({
+    current,
+    checkoutCommit: code.commit,
+    markerCommit: marker?.commit ?? null,
+  });
+  if (marker === null) return status('no');
+  if (code.commit === 'unknown') return status('unknown');
+  const same = marker.version === code.version && marker.commit === code.commit && marker.tree === code.tree;
+  return status(same ? 'yes' : 'no');
+}
+
+// Read here, not through src/upgrade-state.ts, which loads src/config.ts and with it the env file's keys.
+function readCodeIdentity(projectRoot: string): CodeIdentity {
+  const { version } = JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf-8'));
+  const git = (rev: string) =>
+    execFileSync('git', ['rev-parse', '--verify', rev], {
+      cwd: projectRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  try {
+    return { version, commit: git('HEAD'), tree: git('HEAD^{tree}') };
+  } catch {
+    return { version, commit: 'unknown', tree: 'unknown' };
+  }
+}
+
+function readMarker(projectRoot: string): CodeIdentity | null {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(projectRoot, 'data', 'upgrade-state.json'), 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
 export interface SnapshotPaths {
   dbPath: string;
   allowlistPath: string;
@@ -212,6 +265,7 @@ export async function writeSnapshot(paths: SnapshotPaths, now: Date): Promise<st
       allowReadWrite: allowsReadWrite(r),
     })),
     envFlags: readEnvFile(ENV_FLAGS, paths.projectRoot),
+    upgradeMarker: upgradeMarkerStatus(readMarker(paths.projectRoot), readCodeIdentity(paths.projectRoot)),
     ...(await readGateway(paths.gatewayUrl, envValue('ONECLI_API_KEY', paths.projectRoot))),
   };
   const pin = JSON.parse(fs.readFileSync(paths.pinPath, 'utf-8'))['onecli-gateway'];
