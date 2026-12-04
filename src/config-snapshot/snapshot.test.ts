@@ -20,6 +20,7 @@ vi.mock('../config.js', async () => ({
 import { SqliteDriver } from '../db/drivers/sqlite.js';
 import { runMigrations } from '../db/migrations/index.js';
 import { loadMountAllowlist } from '../modules/mount-security/index.js';
+import { isUpgradeCurrent, writeUpgradeState } from '../upgrade-state.js';
 import { upgradeMarkerStatus, writeSnapshot, type SnapshotPaths } from './snapshot.js';
 
 const NOW = new Date('2026-11-27T10:40:00Z');
@@ -279,46 +280,27 @@ describe('writeSnapshot', () => {
     expect(fs.readdirSync(paths.outDir)).toEqual(['2026-11-27.json', 'latest.json']);
   });
 
-  it('reads yes for a checkout stamped at its own commit and tree, as the stamp writes them', async () => {
+  it("agrees with the host's own tripwire: yes at the stamp, no with both commits once the checkout moves on", async () => {
     const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    const commit = () => git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    const read = async () => JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8')).upgradeMarker;
     git('init', '-q');
-    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
-    fs.mkdirSync(path.join(dir, 'data'));
-    const marker = { version: '2.3.0', commit: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
-    fs.writeFileSync(path.join(dir, 'data', 'upgrade-state.json'), JSON.stringify(marker));
+    commit();
+    const stamped = writeUpgradeState({ via: 'test', projectRoot: dir }).commit;
 
-    const snapshot = JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8'));
+    expect(await read()).toEqual({ current: 'yes', checkoutCommit: stamped, markerCommit: stamped });
+    expect(isUpgradeCurrent(dir)).toBe(true);
 
-    expect(snapshot.upgradeMarker).toEqual({
-      current: 'yes',
-      checkoutCommit: marker.commit,
-      markerCommit: marker.commit,
-    });
+    commit();
+    expect(await read()).toEqual({ current: 'no', checkoutCommit: git('rev-parse', 'HEAD'), markerCommit: stamped });
+    expect(isUpgradeCurrent(dir)).toBe(false);
   });
 });
 
 describe('upgradeMarkerStatus', () => {
-  const code = { version: '2.3.0', commit: 'c2', tree: 't2' };
-
-  it('says yes when the marker matches the checkout', () => {
-    expect(upgradeMarkerStatus({ ...code }, code)).toEqual({
-      current: 'yes',
-      checkoutCommit: 'c2',
-      markerCommit: 'c2',
-    });
-  });
-
-  it('says no, with both commits, when the checkout moved past the marker', () => {
-    const marker = { version: '2.3.0', commit: 'c1', tree: 't1' };
-    expect(upgradeMarkerStatus(marker, code)).toEqual({ current: 'no', checkoutCommit: 'c2', markerCommit: 'c1' });
-  });
-
-  it('says no when there is no marker', () => {
-    expect(upgradeMarkerStatus(null, code).current).toBe('no');
-  });
-
   it('says unknown when git cannot name the checkout', () => {
+    const marker = { version: '2.3.0', commit: 'c1', tree: 't1' };
     const unnamed = { version: '2.3.0', commit: 'unknown', tree: 'unknown' };
-    expect(upgradeMarkerStatus({ ...code }, unnamed).current).toBe('unknown');
+    expect(upgradeMarkerStatus(marker, unnamed).current).toBe('unknown');
   });
 });

@@ -1,6 +1,6 @@
 ---
 name: add-config-snapshot
-description: Write a dated, secret-free snapshot of the live config that decides who can reach whom (agent-to-agent policies, wirings, destinations, mounts, the mount allowlist, the gateway's agents and published rules) to an exports folder every hour with a systemd user timer, refusing any snapshot that holds an unlisted key or a credential-shaped value. Use when an agent that plans the project (the Project Manager) should read the live setup without being given CLI access to change it.
+description: Write a dated, secret-free snapshot of the live config that decides who can reach whom (agent-to-agent policies, wirings, destinations, mounts, the mount allowlist, the gateway's agents and published rules, and whether the upgrade marker matches the checkout) to an exports folder every hour with a systemd user timer, refusing any snapshot that holds an unlisted key or a credential-shaped value. Use when an agent that plans the project (the Project Manager) should read the live setup without being given CLI access to change it.
 ---
 
 # Add config snapshot
@@ -68,7 +68,8 @@ pnpm run build
 - `snapshot.test.ts` drives the real script against a migrated scratch DB and a stand-in gateway: a
   full write (an env file with a planted gateway key that must not appear, and is sent as a Bearer
   header on every gateway call), the rename, the
-  read-only DB open, the allowlist flags agreeing with the host's own loader, and a failed run
+  read-only DB open, the allowlist flags agreeing with the host's own loader, `upgradeMarker`
+  agreeing with the host's own tripwire on a scratch git checkout (stamped, then moved on), and a failed run
   (unknown key, credential-shaped value, missing field, gateway error) leaving the last good copy.
 - `skill-sync.test.ts` fails if a file in `src/config-snapshot/` and its copy in `resources/` differ.
   `resources/` is the canonical copy.
@@ -100,7 +101,8 @@ Optionally, tell the agent that reads it, for example in its memory:
 
 > The live config (who can reach whom) is `nanoclaw-config/latest.json` in exports, refreshed hourly;
 > its first line says when. If it is more than a few hours old, the snapshot is being refused: say so.
-> If `upgradeMarker.current` is not `yes`, the host will refuse its next start: say so, with both commits.
+> If `upgradeMarker.current` is `no`, the host will refuse its next start: say so, with both commits.
+> If it is `unknown`, git could not name the checkout, so whether the next start passes is not known.
 
 ## Tuning
 
