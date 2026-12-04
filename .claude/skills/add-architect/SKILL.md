@@ -65,13 +65,12 @@ plan; add `--yes` to apply it and `ncl groups restart --id <group-id>` afterward
 ### 4. Set the model
 
 ```bash
-ncl groups config update --id <group-id> --model claude-fable-5-1 --effort high
+ncl groups config update --id <group-id> --model claude-opus-5-5 --effort xhigh
 ncl groups config get --id <group-id>
 ```
 
-Reviewing a repository through a panel is the heaviest job on the install; the strongest model
-at high effort is the default. If that model is not offered on the owner's plan, use
-`claude-opus-5-5` at high. Use the same model id family the install's other agents show.
+A Fable run is a helper started with model `fable`, by the seat's own rule; a helper started with
+no model runs on the seat's. Use the same model id family the install's other agents show.
 
 ### 5. Mount the repositories
 

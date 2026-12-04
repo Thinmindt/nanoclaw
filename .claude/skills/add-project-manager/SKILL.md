@@ -57,7 +57,7 @@ restamp plan; add `--yes` to apply it and `ncl groups restart --id <group-id>` a
 ### 4. Set the model
 
 ```bash
-ncl groups config update --id <group-id> --model claude-opus-5-5 --effort medium
+ncl groups config update --id <group-id> --model claude-opus-5-5 --effort high
 ncl groups config get --id <group-id>
 ```
 
