@@ -17,10 +17,15 @@ agent already reads.
   flags that decide which groups may use a host tool (`CALENDAR_TOOL_AGENT_GROUPS`,
   `GITHUB_STATUS_AGENT_GROUPS`, `PLAYGROUND_AGENT_GROUPS`, each a list of group ids); the gateway's
   agents (id, identifier, name, and the ids of the secrets and connections each holds);
-  and the gateway's published rules exactly as its list endpoint returns them.
+  the gateway's published rules exactly as its list endpoint returns them; and `upgradeMarker`,
+  whether the upgrade marker (`data/upgrade-state.json`) matches the checkout's version, commit and
+  tree the way the startup tripwire compares them: `current` is `yes`, `no` (the next start will
+  refuse) or `unknown` (git could not name the checkout; read it as no), with `checkoutCommit` and
+  `markerCommit`.
 - **What it reads:** the central DB, opened read-only; the mount allowlist; the gateway's agent
   list, each agent's secret and connection ids, and its published rule list; the add-onecli skill's
-  `versions.json` for the gateway pin; and the env file, for those three flags and the gateway key
+  `versions.json` for the gateway pin; the upgrade marker, `package.json`'s version and
+  `git rev-parse` of `HEAD` and its tree; and the env file, for those three flags and the gateway key
   `ONECLI_API_KEY`. When the key is set, every gateway call sends it as a Bearer header, which a
   gateway that requires its admin key (OneCLI in oauth mode) needs; it is never kept or written.
   Never the gateway's secrets or connections lists, never
@@ -95,6 +100,7 @@ Optionally, tell the agent that reads it, for example in its memory:
 
 > The live config (who can reach whom) is `nanoclaw-config/latest.json` in exports, refreshed hourly;
 > its first line says when. If it is more than a few hours old, the snapshot is being refused: say so.
+> If `upgradeMarker.current` is not `yes`, the host will refuse its next start: say so, with both commits.
 
 ## Tuning
 

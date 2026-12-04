@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -19,7 +20,7 @@ vi.mock('../config.js', async () => ({
 import { SqliteDriver } from '../db/drivers/sqlite.js';
 import { runMigrations } from '../db/migrations/index.js';
 import { loadMountAllowlist } from '../modules/mount-security/index.js';
-import { writeSnapshot, type SnapshotPaths } from './snapshot.js';
+import { upgradeMarkerStatus, writeSnapshot, type SnapshotPaths } from './snapshot.js';
 
 const NOW = new Date('2026-11-27T10:40:00Z');
 // Assembled at run time so no secret scanner reads a token-shaped literal in the source.
@@ -112,6 +113,7 @@ beforeEach(async () => {
   mockState.allowlistPath = path.join(dir, 'mount-allowlist.json');
   fs.writeFileSync(path.join(dir, 'mount-allowlist.json'), JSON.stringify({ ...allowlist, blockedPatterns: [] }));
   fs.writeFileSync(path.join(dir, 'versions.json'), JSON.stringify({ 'onecli-gateway': '1.42.0' }));
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: '2.3.0' }));
   fs.writeFileSync(
     path.join(dir, '.env'),
     'ONECLI_API_KEY=planted-gateway-key\nCALENDAR_TOOL_AGENT_GROUPS=ag-pm\nGITHUB_STATUS_AGENT_GROUPS=ag-pm, ag-arch\n',
@@ -197,6 +199,8 @@ describe('writeSnapshot', () => {
         { path: '/home/u/both', allowReadWrite: false },
       ],
       envFlags: { CALENDAR_TOOL_AGENT_GROUPS: 'ag-pm', GITHUB_STATUS_AGENT_GROUPS: 'ag-pm, ag-arch' },
+      // The fixture is no git checkout and has no marker.
+      upgradeMarker: { current: 'no', checkoutCommit: 'unknown', markerCommit: null },
       gatewayAgents: [{ id: 'gw-1', identifier: 'pm', name: 'PM', secretIds: ['sec-1'], connectionIds: ['conn-1'] }],
       gatewayRules: [RULE],
     });
@@ -273,5 +277,48 @@ describe('writeSnapshot', () => {
 
     expect(fs.readFileSync(path.join(paths.outDir, 'latest.json'), 'utf-8')).toBe(good);
     expect(fs.readdirSync(paths.outDir)).toEqual(['2026-11-27.json', 'latest.json']);
+  });
+
+  it('reads yes for a checkout stamped at its own commit and tree, as the stamp writes them', async () => {
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'x');
+    fs.mkdirSync(path.join(dir, 'data'));
+    const marker = { version: '2.3.0', commit: git('rev-parse', 'HEAD'), tree: git('rev-parse', 'HEAD^{tree}') };
+    fs.writeFileSync(path.join(dir, 'data', 'upgrade-state.json'), JSON.stringify(marker));
+
+    const snapshot = JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8'));
+
+    expect(snapshot.upgradeMarker).toEqual({
+      current: 'yes',
+      checkoutCommit: marker.commit,
+      markerCommit: marker.commit,
+    });
+  });
+});
+
+describe('upgradeMarkerStatus', () => {
+  const code = { version: '2.3.0', commit: 'c2', tree: 't2' };
+
+  it('says yes when the marker matches the checkout', () => {
+    expect(upgradeMarkerStatus({ ...code }, code)).toEqual({
+      current: 'yes',
+      checkoutCommit: 'c2',
+      markerCommit: 'c2',
+    });
+  });
+
+  it('says no, with both commits, when the checkout moved past the marker', () => {
+    const marker = { version: '2.3.0', commit: 'c1', tree: 't1' };
+    expect(upgradeMarkerStatus(marker, code)).toEqual({ current: 'no', checkoutCommit: 'c2', markerCommit: 'c1' });
+  });
+
+  it('says no when there is no marker', () => {
+    expect(upgradeMarkerStatus(null, code).current).toBe('no');
+  });
+
+  it('says unknown when git cannot name the checkout', () => {
+    const unnamed = { version: '2.3.0', commit: 'unknown', tree: 'unknown' };
+    expect(upgradeMarkerStatus({ ...code }, unnamed).current).toBe('unknown');
   });
 });
