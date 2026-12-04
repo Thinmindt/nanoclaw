@@ -48,6 +48,10 @@ describe('admin gating goes through roles', () => {
     expect(await gateCommand('/clear', 'telegram:nobody', 'ag-1')).toEqual({ action: 'deny', command: '/clear' });
   });
 
+  it('denies /model from a non-admin user', async () => {
+    expect(await gateCommand('/model', 'telegram:nobody', 'ag-1')).toEqual({ action: 'deny', command: '/model' });
+  });
+
   it('denies an admin command with no sender', async () => {
     expect(await gateCommand('/clear', null, 'ag-1')).toEqual({ action: 'deny', command: '/clear' });
   });

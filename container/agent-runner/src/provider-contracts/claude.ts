@@ -43,6 +43,7 @@ export const claudeRuntimeContract: ProviderRuntimeContract = {
       '/files',
       '/reset',
       '/new',
+      '/model',
     ],
     nativeFiltered: ['/help', '/login', '/logout', '/doctor', '/checkup', '/config', '/settings', '/start'],
   },
