@@ -1,7 +1,7 @@
 # Nightly pass
 
-Runs at 01:00 on the scheduled task. Writes the workbench; posts nothing. Keep it small: on a quiet
-night this is a few reads and one commit.
+Runs at 01:00 on the scheduled task. Writes the workbench; posts nothing, except the upgrade-marker
+line in step 4. Keep it small: on a quiet night this is a few reads and one commit.
 
 1. **Merges.** For each project, compare the repository's `main` with the commit recorded in its
    `state.md` header (add one if missing). For every merge since: find the item it closes (by id
@@ -15,7 +15,10 @@ night this is a few reads and one commit.
 3. **Proposals.** Revise drafts the owner commented on. Do not post; what the owner has not seen
    waits for the day or the iteration post.
 4. **Exports.** If `/workspace/extra/exports/` changed, note which files and what changed, for the
-   facts message.
+   facts message. If the config snapshot (`nanoclaw-config/latest.json`) is there, read its
+   `upgradeMarker` and `written`. When `upgradeMarker.current` is anything but `yes`, or `written`
+   is more than 2 hours old, post one line to the owner: the host will refuse its next start (a
+   restart, a crash or a reboot), with `checkoutCommit` and `markerCommit`, or how old the snapshot is.
 5. **Portfolio.** Refresh `PORTFOLIO.md` from the item files: states, new and shelved items, what
    waits on the owner. Keep the order the owner last agreed. Check the limits; if one is over, note
    it for the iteration post.
