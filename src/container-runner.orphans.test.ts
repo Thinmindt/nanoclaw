@@ -157,7 +157,9 @@ describe('a delete that lands mid-spawn', () => {
     prepare.mockResolvedValue(handle);
 
     const spawning = wakeContainer(session('sess-1'));
-    await vi.waitFor(() => expect(isContainerRunning('sess-1')).toBe(true));
+    // wakeContainer does real filesystem setup before it reaches the fake driver; under a loaded CI
+    // runner that took longer than waitFor's default second (Node 24 job, 2026-12-03).
+    await vi.waitFor(() => expect(isContainerRunning('sess-1')).toBe(true), { timeout: 5000 });
     await getDb().run('DELETE FROM sessions WHERE id = ?', 'sess-1');
     expect(await stopOrphanedSessions()).toBe(0);
     expect(stop).not.toHaveBeenCalled();
