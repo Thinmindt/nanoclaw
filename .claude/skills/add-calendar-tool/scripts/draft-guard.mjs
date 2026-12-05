@@ -22,19 +22,24 @@ const effect = (r) =>
 /**
  * The rules `owns` does not claim, in a form to compare. The gateway's own rules (source "equipment",
  * one allow per secret or connection) come back in any order, so they count as a set. Every other
- * rule counts in priority order, a tie broken by its effect. Undefined when one of those has no
- * priority, so a rule shape nobody knows reads as a difference.
+ * rule counts in priority order; rules that share a priority count as a set in that place, so a tie
+ * returned in any order matches, and a tie made or broken does not. Undefined when one of those has
+ * no priority, so a rule shape nobody knows reads as a difference.
  */
 function fingerprint(rules, owns) {
   const foreign = rules.filter((r) => !owns(r));
   const ordered = foreign.filter((r) => r.source !== 'equipment');
   if (ordered.some((r) => typeof r.priority !== 'number')) return undefined;
+  const places = new Map();
+  for (const r of ordered.sort((a, b) => a.priority - b.priority)) {
+    places.set(r.priority, [...(places.get(r.priority) ?? []), effect(r)]);
+  }
   return JSON.stringify([
     foreign
       .filter((r) => r.source === 'equipment')
       .map(effect)
       .sort(),
-    ordered.sort((a, b) => a.priority - b.priority || effect(a).localeCompare(effect(b))).map(effect),
+    [...places.values()].map((place) => place.sort()),
   ]);
 }
 

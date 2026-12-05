@@ -12,6 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { foreignRulesDiffer } from './draft-guard.mjs';
 
 interface Rule {
+  id: string;
+  logicalId: string;
   name: string;
   source?: string;
   action: string;
@@ -27,6 +29,8 @@ interface Rule {
 const owns = (r: Rule) => r.name.startsWith('Mine: ');
 
 const custom = (name: string, priority: number, more: Partial<Rule> = {}): Rule => ({
+  id: `id-${name}`,
+  logicalId: `logical-${name}`,
   name,
   source: 'custom',
   action: 'block',
@@ -42,6 +46,8 @@ const custom = (name: string, priority: number, more: Partial<Rule> = {}): Rule 
 
 // The gateway's own rules as 1.42 returns them: one allow per secret or connection, all with one name.
 const equipment: Rule[] = Array.from({ length: 14 }, (_, i) => ({
+  id: `id-equipment-${i}`,
+  logicalId: `logical-equipment-${i}`,
   name: 'Equipment access',
   source: 'equipment',
   action: 'allow',
@@ -72,6 +78,9 @@ const published: Rule[] = [
 const differs = (draft: Rule[]) => foreignRulesDiffer(draft, published, owns);
 const edit = (name: string, change: (r: Rule) => Rule) => published.map((r) => (r.name === name ? change(r) : r));
 const withEquipment = (eq: Rule[]) => [...published.filter((r) => r.source !== 'equipment'), ...eq];
+// Shared moved to Scout's priority, and returned first, as the API may return a tie.
+const [mine, scout, shared, ...rest] = published;
+const sharedTiedWithScout = [mine, { ...shared, priority: scout.priority }, scout, ...rest];
 // 5 and 14 share no factor, so this visits every index once: the same rules in another order.
 const permuted = (i: number) => (i * 5) % equipment.length;
 
@@ -94,8 +103,15 @@ describe('foreignRulesDiffer', () => {
       withEquipment(equipment.map((r, i) => ({ ...r, priority: 10 + permuted(i) }))),
     ],
     [
-      'every priority renumbered, relative order kept',
-      published.map((r) => ({ ...r, priority: r.priority! * 2 + 100 })),
+      // What a publish does: every rule gets a new id, the equipment rules a new logicalId, and
+      // priorities are renumbered with their relative order kept.
+      'new ids and renumbered priorities, relative order kept',
+      published.map((r) => ({
+        ...r,
+        id: `new-${r.id}`,
+        logicalId: `new-${r.logicalId}`,
+        priority: r.priority! * 2 + 100,
+      })),
     ],
     ['a change to a rule the script owns', edit('Mine: allow', (r) => ({ ...r, action: 'block' }))],
   ])('no difference: %s', (_, draft) => {
@@ -103,9 +119,8 @@ describe('foreignRulesDiffer', () => {
   });
 
   it('no difference: two custom rules at one priority, returned in another order on each side', () => {
-    const [mine, scout, shared, ...rest] = published;
-    const tied = { ...shared, priority: scout.priority };
-    expect(foreignRulesDiffer([mine, tied, scout, ...rest], [mine, scout, tied, ...rest], owns)).toBe(false);
+    const [mine, tied, scout, ...rest] = sharedTiedWithScout;
+    expect(foreignRulesDiffer(sharedTiedWithScout, [mine, scout, tied, ...rest], owns)).toBe(false);
   });
 
   it.each<[string, Rule[]]>([
@@ -128,6 +143,7 @@ describe('foreignRulesDiffer', () => {
       'two custom rules at different priorities swapped',
       edit('Scout: block private hosts', (r) => ({ ...r, priority: 4 })),
     ],
+    ['two custom rules at different priorities, tied in the draft', sharedTiedWithScout],
     [
       'an equipment rule added',
       [...published, { ...equipment[0], targets: [{ kind: 'secret', secretId: 'sec-new' }] }],
@@ -158,7 +174,12 @@ describe('draft-guard.mjs copies', () => {
   const copy = (skill: string) =>
     fs.readFileSync(path.join('.claude', 'skills', skill, 'scripts', 'draft-guard.mjs'), 'utf-8');
 
-  it.each(['add-github-status', 'add-seat-sites'])('%s/scripts/draft-guard.mjs matches add-calendar-tool', (skill) => {
+  // A skill removed by its REMOVE.md takes its folder with it; one still present must hold the copy.
+  const present = ['add-github-status', 'add-seat-sites'].filter((s) =>
+    fs.existsSync(path.join('.claude', 'skills', s)),
+  );
+
+  it.each(present)('%s/scripts/draft-guard.mjs matches add-calendar-tool', (skill) => {
     expect(copy(skill)).toBe(copy('add-calendar-tool'));
   });
 });

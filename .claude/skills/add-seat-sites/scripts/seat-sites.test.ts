@@ -267,6 +267,7 @@ function fakeGateway(initial: Rule[]) {
   let draft: Rule[] = initial.map((r, i) => ({ ...r, id: r.id ?? `r${i}`, priority: i }));
   let published: Rule[] = structuredClone(draft);
   let next = 100;
+  let afterPublish = (_published: Rule[]) => {};
   const agents = [
     { id: 'gw-pm', identifier: 'ag-pm', name: 'Project Manager' },
     { id: 'gw-scout', identifier: 'ag-scout', name: 'Scout' },
@@ -294,6 +295,7 @@ function fakeGateway(initial: Rule[]) {
     }
     if (method === 'POST' && u.pathname === '/v1/policy/publish') {
       published = structuredClone(draft);
+      afterPublish(published);
       return ok(null);
     }
     return new Response('nope', { status: 404 });
@@ -304,6 +306,10 @@ function fakeGateway(initial: Rule[]) {
       return published;
     },
     editDraft: (f: (d: Rule[]) => void) => f(draft),
+    /** Something else changes the published rules as the publish lands. */
+    onPublish: (f: (published: Rule[]) => void) => {
+      afterPublish = f;
+    },
   };
 }
 
@@ -446,6 +452,22 @@ describe('seat-sites main', () => {
     gw.editDraft((d) => d.push({ ...steward, id: 'x', name: 'half-finished', priority: 50 }));
     await run('--apply', '--force');
     expect(names()).toContain('half-finished');
+    expect(names()[0]).toBe('Seat sites: project-manager');
+  });
+
+  it('fails loudly when a rule it does not own changed in the publish', async () => {
+    gw.onPublish((p) => {
+      p.find((r) => r.name === steward.name)!.targets = [{ kind: 'network', hostPattern: 'example.com' }];
+    });
+    await expect(run('--apply')).rejects.toThrow(/changed after publishing/);
+  });
+
+  it('--force with two other rules tied in the draft publishes without a false alarm', async () => {
+    // The order step gives the tied rules distinct priorities, in the order the API returned them.
+    gw.editDraft((d) => {
+      d.find((r) => r.name === pmDeny.name)!.priority = d.find((r) => r.name === steward.name)!.priority;
+    });
+    await run('--apply', '--force');
     expect(names()[0]).toBe('Seat sites: project-manager');
   });
 
