@@ -21,6 +21,7 @@ import '../modules/index.js';
 import { getContinuation } from '../db/session-state.js';
 import { getAgentMailbox, readMailboxContext } from '../mailbox/index.js';
 import { claudeConfigDirectory } from '../providers/claude-history.js';
+import { TIMEZONE, formatLocalStamp } from '../timezone.js';
 import { parseTranscript, sumCalls, type TokenCounts, type TranscriptCounts } from './parse.js';
 
 export interface TokenUsageInput {
@@ -30,6 +31,8 @@ export interface TokenUsageInput {
   /** The mailbox's `continuation:claude` value, if any. */
   continuation(): Promise<string | undefined>;
   envSessionId: string | undefined;
+  /** The zone the seat's other times are in; the span is shown in it. */
+  timezone: string;
 }
 
 export interface TokenUsageResult {
@@ -76,17 +79,23 @@ export async function tokenUsage(input: TokenUsageInput): Promise<TokenUsageResu
         .map((file) => path.join(subagentDir, file))
     : [];
   const read = (file: string): TranscriptCounts => parseTranscript(fs.readFileSync(file, 'utf-8'));
-  return { code: 0, text: formatSession(sessionId, read(transcript), subagentFiles.map(read)) };
+  return { code: 0, text: formatSession(sessionId, read(transcript), subagentFiles.map(read), input.timezone) };
 }
 
 /** The report: ids, timestamps and counts only, never text from the transcript. */
-export function formatSession(sessionId: string, main: TranscriptCounts, subagents: TranscriptCounts[]): string {
+export function formatSession(
+  sessionId: string,
+  main: TranscriptCounts,
+  subagents: TranscriptCounts[],
+  timezone: string,
+): string {
   const subagentCalls = subagents.flatMap((transcript) => transcript.calls);
   // A session runs until its transcript rotates or is cleared, often for days:
-  // the span says what the totals cover.
+  // the span says what the totals cover, in local time like every other time the seat sees.
+  const local = (timestamp: string): string => formatLocalStamp(new Date(timestamp), timezone);
   const span =
     main.calls.length > 0
-      ? `calls from ${main.calls[0].timestamp} to ${main.calls[main.calls.length - 1].timestamp}`
+      ? `calls from ${local(main.calls[0].timestamp)} to ${local(main.calls[main.calls.length - 1].timestamp)} (${timezone})`
       : 'no calls yet';
   const lines = [
     `Session ${sessionId}, ${span}: raw token counts (no weighting, no pricing)`,
@@ -130,6 +139,7 @@ if (import.meta.main) {
     configDir: claudeConfigDirectory(),
     continuation: mailboxContinuation,
     envSessionId: process.env.CLAUDE_CODE_SESSION_ID,
+    timezone: TIMEZONE,
   });
   (result.code === 0 ? process.stdout : process.stderr).write(`${result.text}\n`);
   process.exitCode = result.code;

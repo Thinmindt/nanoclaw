@@ -9,8 +9,10 @@
  *
  * The transcript format is Claude Code's, not ours. The fixtures beside the
  * tests pin the shape this parser was written against; a later change to it
- * shows at run time only through the three counts below. A change these do not
- * see (an assistant entry no longer typed `assistant`) shows only as fewer calls.
+ * does not fail them. Some changes show at run time in the three counts below.
+ * Others change the numbers with no warning: an assistant entry no longer typed
+ * `assistant` drops out (fewer calls), and a renamed `<synthetic>` marker lets
+ * the runtime's own entries in (more calls). Reasoned from this code, not tested.
  */
 
 export interface TokenCounts {
