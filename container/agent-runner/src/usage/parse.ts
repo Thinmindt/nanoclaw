@@ -25,7 +25,7 @@ export interface CallRecord extends TokenCounts {
 
 export interface TranscriptCounts {
   calls: CallRecord[];
-  /** Lines that are not JSON, apart from a last line still being written. */
+  /** Complete lines that are not JSON; a last line still being written is not read. */
   unparsableLines: number;
   entriesWithoutUsage: number;
   /** Usage objects lacking one of the four buckets; the bucket counts as 0. */
@@ -47,24 +47,24 @@ interface TranscriptEntry {
 export function parseTranscript(text: string): TranscriptCounts {
   const lines = text.split('\n');
   // Every complete line ends in a newline, so the piece after the last one is
-  // empty, or the line the live session is writing right now.
-  const tail = lines.pop()!;
+  // empty, or the line the live session is writing right now: not read.
+  lines.pop();
   const calls = new Map<string, CallRecord>();
   const counts = { unparsableLines: 0, entriesWithoutUsage: 0, usageMissingBucket: 0 };
 
-  const read = (line: string, complete: boolean): void => {
+  for (const line of lines) {
     let entry: TranscriptEntry;
     try {
       entry = JSON.parse(line);
     } catch {
-      if (complete) counts.unparsableLines++;
-      return;
+      counts.unparsableLines++;
+      continue;
     }
-    if (entry.type !== 'assistant' || entry.message.model === '<synthetic>') return;
+    if (entry.type !== 'assistant' || entry.message.model === '<synthetic>') continue;
     const usage = entry.message.usage;
     if (!usage) {
       counts.entriesWithoutUsage++;
-      return;
+      continue;
     }
     let missing = false;
     const bucket = (key: keyof TokenCounts): number => {
@@ -81,10 +81,7 @@ export function parseTranscript(text: string): TranscriptCounts {
       cacheRead: bucket('cacheRead'),
     });
     if (missing) counts.usageMissingBucket++;
-  };
-
-  for (const line of lines) read(line, true);
-  if (tail) read(tail, false);
+  }
   return { calls: [...calls.values()], ...counts };
 }
 
