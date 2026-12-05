@@ -52,15 +52,14 @@ describe('run log happy path', () => {
 
   it('clips each tail line to a 200-code-point preview and leaves the file whole', async () => {
     // Astral characters: a UTF-16 slice would cut at 100 of them, not 200.
-    const long = '😀'.repeat(3000);
+    const atLimit = '😀'.repeat(200);
+    const text = `${atLimit}\n${'😀'.repeat(3000)}\n`;
     const file = path.join(GROUP_DIR, 'tasks', 'daily-digest.md');
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `${long}\n`);
+    fs.writeFileSync(file, text);
 
-    const [line] = await readRunLogTail('ag', 'daily-digest');
-
-    expect(line).toBe('😀'.repeat(200) + '…');
-    expect(fs.readFileSync(file, 'utf-8')).toBe(`${long}\n`);
+    expect(await readRunLogTail('ag', 'daily-digest')).toEqual([atLimit, `${atLimit}…`]);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(text);
   });
 });
 
