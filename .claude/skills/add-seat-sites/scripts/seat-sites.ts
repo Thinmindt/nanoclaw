@@ -364,19 +364,18 @@ export async function main(argv: string[], root = '.', log: (line: string) => vo
     list<Rule>(await call('GET', `/v1/policy/rules?status=${status}`));
 
   const published = await rules('published');
-  if (!force && foreignRulesDiffer(await rules('draft'), published, isOwned)) {
+  // What the other rules must look like once published: as they are now, or, with --force, as drafted.
+  const before = await rules('draft');
+  if (!force && foreignRulesDiffer(before, published, isOwned)) {
     throw new Error(
       'The gateway policy has unpublished changes to other rules. Publishing would make them live too.\n' +
         'Publish or discard them in the OneCLI dashboard first, or re-run with --force to publish them as well.',
     );
   }
 
-  // The other rules must publish as drafted, read after this script's own writes: its order step
-  // gives rules that shared a priority distinct ones.
   const publishAndCheck = async () => {
-    const draft = await rules('draft');
     await call('POST', '/v1/policy/publish', {});
-    if (foreignRulesDiffer(draft, await rules('published'), isOwned)) {
+    if (foreignRulesDiffer(before, await rules('published'), isOwned)) {
       throw new Error('Rules this script does not own changed after publishing. Check the OneCLI dashboard now.');
     }
   };

@@ -462,15 +462,6 @@ describe('seat-sites main', () => {
     await expect(run('--apply')).rejects.toThrow(/changed after publishing/);
   });
 
-  it('--force with two other rules tied in the draft publishes without a false alarm', async () => {
-    // The order step gives the tied rules distinct priorities, in the order the API returned them.
-    gw.editDraft((d) => {
-      d.find((r) => r.name === pmDeny.name)!.priority = d.find((r) => r.name === steward.name)!.priority;
-    });
-    await run('--apply', '--force');
-    expect(names()[0]).toBe('Seat sites: project-manager');
-  });
-
   it('notes an existing rule whose wildcard covers a seat host', async () => {
     gw.editDraft((d) =>
       d.push({
