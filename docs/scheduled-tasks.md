@@ -45,8 +45,11 @@ A scheduled task has no chat attached to it. If its result should reach a
 user, the prompt must tell the agent where to send it. Use a destination name
 available to that agent, such as `telegram` or `team-slack`.
 
-NanoClaw also asks the agent to append a short work-log entry after each agent
-run. View run counts, failures, and recent log entries with:
+Each run's final text is kept whole, as one line per run, in the agent's
+`tasks/<task-id>.md` run log; `ncl tasks append-log` adds extra mid-run lines.
+Nothing rotates the log: it grows one line per run until the task is deleted.
+View run counts, failures, and the last ten log entries, each clipped to a
+200-character preview, with:
 
 ```bash
 ncl tasks get <task-id> --group <agent-group-id>

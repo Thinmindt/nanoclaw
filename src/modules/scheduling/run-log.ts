@@ -45,7 +45,11 @@ export async function appendRunLog(
   return { series, timestamp, path: path.join(groupDir, 'tasks', `${series}.md`) };
 }
 
-/** Last `lines` lines of a series' run log, newest last. [] if absent or unsafe. */
+/**
+ * Last `lines` lines of a series' run log, newest last, each clipped to a
+ * 200-code-point preview for `ncl tasks get`; the file keeps every line whole.
+ * [] if absent or unsafe.
+ */
 export async function readRunLogTail(agentGroupId: string, series: string, lines = 10): Promise<string[]> {
   if (!/^[a-z0-9-]+$/.test(series)) return [];
   const ag = await getAgentGroup(agentGroupId);
@@ -58,7 +62,16 @@ export async function readRunLogTail(agentGroupId: string, series: string, lines
     // readFile refuses a symlinked leaf / non-regular file; a symlinked `tasks`
     // was already refused at open. Either way: no log rather than a host read.
     const text = tasks.readFile(`${series}.md`).toString('utf8');
-    return text.trimEnd().split('\n').filter(Boolean).slice(-lines);
+    return text
+      .trimEnd()
+      .split('\n')
+      .filter(Boolean)
+      .slice(-lines)
+      .map((line) => {
+        // By code point (Array.from), not UTF-16 unit, so a surrogate pair is never split.
+        const points = Array.from(line);
+        return points.length > 200 ? `${points.slice(0, 200).join('')}…` : line;
+      });
   } catch {
     return [];
   } finally {

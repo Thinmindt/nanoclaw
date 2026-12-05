@@ -1397,7 +1397,7 @@ export async function autoAppendTaskLog(text: string): Promise<void> {
     /<message\s+to="([^"]+)"\s*>([\s\S]*?)<\/message>/g,
     (_m, to: string, body: string) => `[undelivered → ${to}] ${body.trim()}`,
   );
-  const line = stripInternalTags(prose).replace(/\s+/g, ' ').trim().slice(0, 500);
+  const line = stripInternalTags(prose).replace(/\s+/g, ' ').trim();
   if (!line) return;
   await writeMessageOut({
     id: generateId(),
