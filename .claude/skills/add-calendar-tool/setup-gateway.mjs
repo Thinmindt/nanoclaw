@@ -21,6 +21,8 @@
 // Undo:                                   node .claude/skills/add-calendar-tool/setup-gateway.mjs --remove [--force]
 import fs from 'node:fs';
 
+import { foreignRulesDiffer } from './scripts/draft-guard.mjs';
+
 const env = Object.fromEntries(
   fs
     .readFileSync('.env', 'utf-8')
@@ -67,25 +69,11 @@ if (!Number.isInteger(rateLimit) || rateLimit < 1) {
   process.exit(1);
 }
 
-// Everything that defines a rule's effect, in rule order, for rules this script doesn't own.
-async function foreignRules(status) {
-  const rules = (await call('GET', `/v1/policy/rules?status=${status}`)).sort((a, b) => a.priority - b.priority);
-  return JSON.stringify(
-    rules
-      .filter((r) => !OWN.has(r.name))
-      .map((r) => [
-        r.name,
-        r.action,
-        r.enabled,
-        r.requireApproval,
-        r.rateLimit,
-        r.rateLimitWindow,
-        r.identities,
-        r.targets,
-      ]),
-  );
-}
-if (!process.argv.includes('--force') && (await foreignRules('draft')) !== (await foreignRules('published'))) {
+const policyRules = (status) => call('GET', `/v1/policy/rules?status=${status}`);
+if (
+  !process.argv.includes('--force') &&
+  foreignRulesDiffer(await policyRules('draft'), await policyRules('published'), (r) => OWN.has(r.name))
+) {
   console.error(
     'The gateway policy has unpublished changes to other rules. Publishing would make them live too.\n' +
       'Publish or discard them in the OneCLI dashboard first, or re-run with --force to publish them as well.',

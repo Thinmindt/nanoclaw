@@ -9,9 +9,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { foreignRulesDiffer } from './draft-guard.mjs';
 import {
-  foreignFingerprint,
   hostProblem,
+  isOwned,
   main,
   parseSeats,
   patternCovers,
@@ -263,7 +264,7 @@ describe('tellTheSeat', () => {
   });
 });
 
-describe('foreignFingerprint', () => {
+describe('foreignRulesDiffer', () => {
   const privateHosts = (hosts: string[]): Rule => ({
     name: 'Scout: block private and local hosts (2)',
     action: 'block',
@@ -281,18 +282,18 @@ describe('foreignFingerprint', () => {
 
   // Regression: OneCLI returned a freshly published rule's targets in another order, and the
   // post-publish check refused an apply that changed nothing but seat rules.
-  it('regression: a rule whose targets come back reordered has the same fingerprint', () => {
+  it('regression: a rule whose targets come back reordered is no difference', () => {
     const drafted = [privateHosts(['10.*', '192.168.*', '172.22.*']), pmBlock];
     const republished = [privateHosts(['172.22.*', '10.*', '192.168.*']), pmBlock];
-    expect(foreignFingerprint(republished)).toBe(foreignFingerprint(drafted));
+    expect(foreignRulesDiffer(republished, drafted, isOwned)).toBe(false);
   });
 
-  it('a changed target, or a changed rule order, changes the fingerprint', () => {
+  it('a changed target, or a changed rule order, is a difference', () => {
     const drafted = [privateHosts(['10.*', '192.168.*', '172.22.*']), pmBlock];
     const changed = [privateHosts(['10.*', '192.168.*', '172.23.*']), pmBlock];
-    expect(foreignFingerprint(changed)).not.toBe(foreignFingerprint(drafted));
+    expect(foreignRulesDiffer(changed, drafted, isOwned)).toBe(true);
     const reordered = [pmBlock, drafted[0]].map((r, i) => ({ ...r, priority: i }));
-    expect(foreignFingerprint(reordered)).not.toBe(foreignFingerprint(drafted.map((r, i) => ({ ...r, priority: i }))));
+    expect(foreignRulesDiffer(reordered, drafted.map((r, i) => ({ ...r, priority: i })), isOwned)).toBe(true);
   });
 });
 
