@@ -42,6 +42,7 @@ describe('package.json :check scripts', () => {
     const command = scripts[name];
     const shellFile = command.match(/scripts\/\S+\.sh/)?.[0];
     const files = (shellFile ? read(shellFile) : command).match(/[\w./-]+\.ts\b/g);
+    expect(files, name).toHaveLength(2);
     const source = read(test);
     for (const file of files!) expect(source, file).toContain(`'${file}'`);
   });
