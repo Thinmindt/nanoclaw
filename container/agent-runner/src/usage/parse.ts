@@ -7,9 +7,10 @@
  * final count, so calls are keyed by `message.id` and the last entry wins.
  * Entries whose model is `<synthetic>` are the runtime's own, not model calls.
  *
- * The transcript format is Claude Code's, not ours: the fixtures beside the
- * tests pin today's shape, and the three counts below report entries this
- * parser could not read, so a format change shows instead of a wrong total.
+ * The transcript format is Claude Code's, not ours. The fixtures beside the
+ * tests pin the shape this parser was written against; a later change to it
+ * shows at run time only through the three counts below. A change these do not
+ * see (an assistant entry no longer typed `assistant`) shows only as fewer calls.
  */
 
 export interface TokenCounts {
@@ -21,13 +22,16 @@ export interface TokenCounts {
 
 export interface CallRecord extends TokenCounts {
   id: string;
+  /** The timestamp of the call's last entry. */
+  timestamp: string;
 }
 
 export interface TranscriptCounts {
   calls: CallRecord[];
   /** Complete lines that are not JSON; a last line still being written is not read. */
   unparsableLines: number;
-  entriesWithoutUsage: number;
+  /** Assistant entries with no `message.id` or no usage: not counted as calls. */
+  entriesWithoutIdOrUsage: number;
   /** Usage objects lacking one of the four buckets; the bucket counts as 0. */
   usageMissingBucket: number;
 }
@@ -39,10 +43,12 @@ const BUCKETS: Record<keyof TokenCounts, string> = {
   cacheRead: 'cache_read_input_tokens',
 };
 
-interface TranscriptEntry {
-  type?: string;
-  message: { id: string; model?: string; usage?: Record<string, unknown> };
-}
+/** What a parsed line may hold; nothing in it is checked until read. */
+type TranscriptEntry = {
+  type?: unknown;
+  timestamp?: unknown;
+  message?: { id?: unknown; model?: unknown; usage?: Record<string, unknown> };
+} | null;
 
 export function parseTranscript(text: string): TranscriptCounts {
   const lines = text.split('\n');
@@ -50,7 +56,7 @@ export function parseTranscript(text: string): TranscriptCounts {
   // empty, or the line the live session is writing right now: not read.
   lines.pop();
   const calls = new Map<string, CallRecord>();
-  const counts = { unparsableLines: 0, entriesWithoutUsage: 0, usageMissingBucket: 0 };
+  const counts = { unparsableLines: 0, entriesWithoutIdOrUsage: 0, usageMissingBucket: 0 };
 
   for (const line of lines) {
     let entry: TranscriptEntry;
@@ -60,10 +66,11 @@ export function parseTranscript(text: string): TranscriptCounts {
       counts.unparsableLines++;
       continue;
     }
-    if (entry.type !== 'assistant' || entry.message.model === '<synthetic>') continue;
-    const usage = entry.message.usage;
-    if (!usage) {
-      counts.entriesWithoutUsage++;
+    if (entry?.type !== 'assistant' || entry.message?.model === '<synthetic>') continue;
+    const id = entry.message?.id;
+    const usage = entry.message?.usage;
+    if (typeof id !== 'string' || !usage) {
+      counts.entriesWithoutIdOrUsage++;
       continue;
     }
     let missing = false;
@@ -73,8 +80,9 @@ export function parseTranscript(text: string): TranscriptCounts {
       missing = true;
       return 0;
     };
-    calls.set(entry.message.id, {
-      id: entry.message.id,
+    calls.set(id, {
+      id,
+      timestamp: String(entry.timestamp),
       input: bucket('input'),
       output: bucket('output'),
       cacheWrite: bucket('cacheWrite'),

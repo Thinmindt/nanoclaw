@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import path from 'path';
 
-import { tokenUsage, type TokenUsageInput } from './cli.js';
+import { formatSession, tokenUsage, type TokenUsageInput } from './cli.js';
 
-// The fixtures folder is laid out as a Claude config folder: projects/-workspace-agent
-// holds session ...0001 (two subagent transcripts, one nested under workflows/, and a
-// rotated earlier file) and session ...0002 (damaged lines, no subagents).
+// The fixtures folder is laid out as a Claude config folder with two project folders, as
+// a live seat has: projects/-workspace-agent holds session ...0001 (two subagent
+// transcripts, one nested under workflows/, and a rotated earlier file), and
+// projects/-workspace-extra-workbench holds session ...0002 (damaged lines, no subagents).
 const configDir = path.join(import.meta.dir, 'fixtures');
 const CLEAN = '5e55a0d0-0000-4000-8000-000000000001';
 const DAMAGED = '5e55a0d0-0000-4000-8000-000000000002';
@@ -31,25 +32,33 @@ describe('token-usage --session', () => {
     expect(result).toEqual({
       code: 0,
       text: [
-        `Session ${CLEAN}: raw token counts (no weighting, no pricing)`,
+        `Session ${CLEAN}, calls from 2026-12-05T08:00:03.000Z to 2026-12-05T09:05:02.000Z: raw token counts (no weighting, no pricing)`,
         'Main thread: calls 3; input 7, output 195, cache write 2,800, cache read 34,500',
         'Subagents (2 transcripts): calls 2; input 8, output 140, cache write 1,700, cache read 8,000',
       ].join('\n'),
     });
   });
 
-  it('falls back to CLAUDE_CODE_SESSION_ID and warns about entries it could not read', async () => {
+  it('falls back to CLAUDE_CODE_SESSION_ID, finds it in another project folder, and warns about entries it could not read', async () => {
     const result = await tokenUsage(input({ args: [], envSessionId: DAMAGED }));
 
     expect(result).toEqual({
       code: 0,
       text: [
-        `Session ${DAMAGED}: raw token counts (no weighting, no pricing)`,
+        `Session ${DAMAGED}, calls from 2026-12-05T10:00:00.000Z to 2026-12-05T10:00:03.000Z: raw token counts (no weighting, no pricing)`,
         'Main thread: calls 2; input 3, output 30, cache write 100, cache read 3,000',
         'Subagents (0 transcripts): calls 0; input 0, output 0, cache write 0, cache read 0',
-        'Warning: unparsable lines 1, assistant entries without usage 1, usage objects missing a bucket 1; the counts above may be short',
+        'Warning: unparsable lines 1, assistant entries without a message id or usage 4, usage objects missing a bucket 1; the counts above may be short',
       ].join('\n'),
     });
+  });
+
+  it('says so in the header when the session has no calls yet', () => {
+    const empty = { calls: [], unparsableLines: 0, entriesWithoutIdOrUsage: 0, usageMissingBucket: 0 };
+
+    expect(formatSession(CLEAN, empty, []).split('\n')[0]).toBe(
+      `Session ${CLEAN}, no calls yet: raw token counts (no weighting, no pricing)`,
+    );
   });
 
   it.each([
@@ -58,6 +67,16 @@ describe('token-usage --session', () => {
       'no Claude projects folder (a Codex seat)',
       { configDir: path.join(configDir, 'none') },
       'no Claude projects folder at',
+    ],
+    [
+      'a mailbox that cannot be read',
+      {
+        continuation: async (): Promise<string | undefined> => {
+          throw new Error('database is locked');
+        },
+        envSessionId: CLEAN,
+      },
+      'cannot read the mailbox: Error: database is locked',
     ],
     ['no session id', {}, 'no current session'],
     ['no transcript for the session', { envSessionId: 'not-a-session' }, 'no transcript for session not-a-session'],

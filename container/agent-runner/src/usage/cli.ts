@@ -46,13 +46,20 @@ export async function tokenUsage(input: TokenUsageInput): Promise<TokenUsageResu
   if (!fs.existsSync(projects)) {
     return { code: 1, text: `token-usage: no Claude projects folder at ${projects}; this command is for Claude seats` };
   }
-  const sessionId = (await input.continuation()) ?? input.envSessionId;
+  let continuation: string | undefined;
+  try {
+    continuation = await input.continuation();
+  } catch (error) {
+    return { code: 1, text: `token-usage: cannot read the mailbox: ${String(error)}` };
+  }
+  const sessionId = continuation ?? input.envSessionId;
   if (!sessionId) {
     return {
       code: 1,
       text: 'token-usage: no current session: no continuation:claude row in the mailbox and CLAUDE_CODE_SESSION_ID is not set',
     };
   }
+  // The rule rotation uses too: findContinuationFile in providers/claude-history.ts.
   const transcript = fs
     .readdirSync(projects)
     .map((project) => path.join(projects, project, `${sessionId}.jsonl`))
@@ -72,23 +79,29 @@ export async function tokenUsage(input: TokenUsageInput): Promise<TokenUsageResu
   return { code: 0, text: formatSession(sessionId, read(transcript), subagentFiles.map(read)) };
 }
 
-/** The report: ids and counts only, never text from the transcript. */
+/** The report: ids, timestamps and counts only, never text from the transcript. */
 export function formatSession(sessionId: string, main: TranscriptCounts, subagents: TranscriptCounts[]): string {
   const subagentCalls = subagents.flatMap((transcript) => transcript.calls);
+  // A session runs until its transcript rotates or is cleared, often for days:
+  // the span says what the totals cover.
+  const span =
+    main.calls.length > 0
+      ? `calls from ${main.calls[0].timestamp} to ${main.calls[main.calls.length - 1].timestamp}`
+      : 'no calls yet';
   const lines = [
-    `Session ${sessionId}: raw token counts (no weighting, no pricing)`,
+    `Session ${sessionId}, ${span}: raw token counts (no weighting, no pricing)`,
     `Main thread: calls ${main.calls.length}; ${formatCounts(sumCalls(main.calls))}`,
     `Subagents (${subagents.length} transcripts): calls ${subagentCalls.length}; ${formatCounts(sumCalls(subagentCalls))}`,
   ];
   const all = [main, ...subagents];
-  const total = (key: 'unparsableLines' | 'entriesWithoutUsage' | 'usageMissingBucket'): number =>
+  const total = (key: 'unparsableLines' | 'entriesWithoutIdOrUsage' | 'usageMissingBucket'): number =>
     all.reduce((sum, transcript) => sum + transcript[key], 0);
   const unparsable = total('unparsableLines');
-  const withoutUsage = total('entriesWithoutUsage');
+  const withoutIdOrUsage = total('entriesWithoutIdOrUsage');
   const missingBucket = total('usageMissingBucket');
-  if (unparsable + withoutUsage + missingBucket > 0) {
+  if (unparsable + withoutIdOrUsage + missingBucket > 0) {
     lines.push(
-      `Warning: unparsable lines ${unparsable}, assistant entries without usage ${withoutUsage}, ` +
+      `Warning: unparsable lines ${unparsable}, assistant entries without a message id or usage ${withoutIdOrUsage}, ` +
         `usage objects missing a bucket ${missingBucket}; the counts above may be short`,
     );
   }
