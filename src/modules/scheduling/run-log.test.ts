@@ -49,6 +49,19 @@ describe('run log happy path', () => {
     await deleteRunLog('ag', 'daily-digest');
     expect(fs.existsSync(file)).toBe(false);
   });
+
+  it('clips each tail line to a 200-code-point preview and leaves the file whole', async () => {
+    // Astral characters: a UTF-16 slice would cut at 100 of them, not 200.
+    const long = '😀'.repeat(3000);
+    const file = path.join(GROUP_DIR, 'tasks', 'daily-digest.md');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${long}\n`);
+
+    const [line] = await readRunLogTail('ag', 'daily-digest');
+
+    expect(line).toBe('😀'.repeat(200) + '…');
+    expect(fs.readFileSync(file, 'utf-8')).toBe(`${long}\n`);
+  });
 });
 
 describe('run log symlink containment', () => {
