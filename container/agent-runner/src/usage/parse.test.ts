@@ -14,7 +14,7 @@ const fixture = (name: string): string => fs.readFileSync(path.join(projects, na
 
 describe('parseTranscript', () => {
   it('returns one record per message id, last entry winning, without synthetic entries or the half-written last line', () => {
-    const parsed = parseTranscript(fixture('-workspace-agent/5e55a0d0-0000-4000-8000-000000000001.jsonl'));
+    const parsed = parseTranscript(fixture('-workspace-extra-workbench/5e55a0d0-0000-4000-8000-000000000001.jsonl'));
 
     expect(parsed).toEqual({
       calls: [
@@ -50,7 +50,7 @@ describe('parseTranscript', () => {
   });
 
   it('counts unparsable lines, assistant entries without a message id or usage, and usage missing a bucket', () => {
-    const parsed = parseTranscript(fixture('-workspace-extra-workbench/5e55a0d0-0000-4000-8000-000000000002.jsonl'));
+    const parsed = parseTranscript(fixture('-workspace-agent/5e55a0d0-0000-4000-8000-000000000002.jsonl'));
 
     expect(parsed).toEqual({
       calls: [

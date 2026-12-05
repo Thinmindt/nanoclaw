@@ -4,9 +4,11 @@ import path from 'path';
 import { formatSession, tokenUsage, type TokenUsageInput } from './cli.js';
 
 // The fixtures folder is laid out as a Claude config folder with two project folders, as
-// a live seat has: projects/-workspace-agent holds session ...0001 (two subagent
+// a live seat has: projects/-workspace-extra-workbench holds session ...0001 (two subagent
 // transcripts, one nested under workflows/, and a rotated earlier file), and
-// projects/-workspace-extra-workbench holds session ...0002 (damaged lines, no subagents).
+// projects/-workspace-agent holds session ...0002 (damaged lines, no subagents). The
+// session with subagents sits in the second folder, so its transcript and its subagents
+// must both be found where it is, not in -workspace-agent.
 const configDir = path.join(import.meta.dir, 'fixtures');
 const CLEAN = '5e55a0d0-0000-4000-8000-000000000001';
 const DAMAGED = '5e55a0d0-0000-4000-8000-000000000002';
@@ -26,7 +28,7 @@ function input(overrides: Partial<TokenUsageInput>): TokenUsageInput {
 const MARKER = 'MARKER-152';
 
 describe('token-usage --session', () => {
-  it('reads the continuation row first and shows the main thread and subagents apart, rotated files left out', async () => {
+  it('reads the continuation row first and shows the main thread and subagents apart, from a second project folder, rotated files left out', async () => {
     const result = await tokenUsage(input({ continuation: async () => CLEAN, envSessionId: DAMAGED }));
 
     expect(result).toEqual({
@@ -39,7 +41,7 @@ describe('token-usage --session', () => {
     });
   });
 
-  it('falls back to CLAUDE_CODE_SESSION_ID, finds it in another project folder, and warns about entries it could not read', async () => {
+  it('falls back to CLAUDE_CODE_SESSION_ID and warns about entries it could not read', async () => {
     const result = await tokenUsage(input({ args: [], envSessionId: DAMAGED }));
 
     expect(result).toEqual({
