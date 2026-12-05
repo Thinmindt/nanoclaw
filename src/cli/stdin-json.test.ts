@@ -1,4 +1,6 @@
 import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
@@ -10,6 +12,12 @@ async function* stream(...chunks: Array<string | Uint8Array>): StdinJsonStream {
 }
 
 describe('bounded stdin JSON', () => {
+  it('is copied byte-for-byte into the runner tree', () => {
+    const root = process.cwd();
+    const source = fs.readFileSync(path.join(root, 'src/cli/stdin-json.ts'), 'utf8');
+    expect(fs.readFileSync(path.join(root, 'container/agent-runner/src/cli/stdin-json.ts'), 'utf8')).toBe(source);
+  });
+
   it('merges one chunked JSON object into argv args', async () => {
     const result = await readStdinJsonArgs(stream('{"source":"stdin",', Buffer.from('"nested":{"enabled":true}}')), {
       name: 'example',
