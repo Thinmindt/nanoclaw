@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test';
 import path from 'path';
 
-import { formatSession, tokenUsage, type TokenUsageInput } from './cli.js';
+import { setContinuation } from '../db/session-state.js';
+import { initTestSessionDb } from '../mailbox/sqlite/connection.js';
+import { formatSession, mailboxContinuation, tokenUsage, type TokenUsageInput } from './cli.js';
 
 // The fixtures folder is laid out as a Claude config folder with two project folders, as
 // a live seat has: projects/-workspace-extra-workbench holds session ...0001 (two subagent
@@ -99,6 +101,13 @@ describe('token-usage --session', () => {
     ]);
 
     for (const { text } of outputs) expect(text).not.toContain(MARKER);
+  });
+
+  it('reads the continuation:claude row through the mailbox', async () => {
+    initTestSessionDb();
+    setContinuation('claude', CLEAN);
+
+    expect(await mailboxContinuation()).toBe(CLEAN);
   });
 
   it('registers the real mailbox when run as a command', async () => {

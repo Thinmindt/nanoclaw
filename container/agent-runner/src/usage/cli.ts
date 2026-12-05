@@ -123,7 +123,7 @@ function formatCounts(counts: TokenCounts): string {
 }
 
 /** The `continuation:claude` row, read through the mailbox the way `ncl` opens it. */
-async function mailboxContinuation(): Promise<string | undefined> {
+export async function mailboxContinuation(): Promise<string | undefined> {
   const mailbox = getAgentMailbox();
   await mailbox.start(await readMailboxContext());
   try {
