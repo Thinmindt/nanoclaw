@@ -8,7 +8,8 @@ import { parseTranscript } from './parse.js';
 // read 2026-12-05 from a seat's `.claude-shared/projects`): a message written as
 // several entries, a `<synthetic>` entry, a compact boundary and summary, and a last
 // line still being written. They pin that shape; a later format change does not fail
-// them, it shows at run time only through the parser's three counts.
+// them. At run time it shows in the parser's three counts, or, where an assistant
+// entry is no longer typed `assistant`, only as fewer calls.
 const projects = path.join(import.meta.dir, 'fixtures', 'projects');
 const fixture = (name: string): string => fs.readFileSync(path.join(projects, name), 'utf-8');
 
