@@ -78,7 +78,10 @@ export interface Seat {
 export interface Rule {
   id?: string;
   name: string;
-  /** Who made the rule: `custom`, or `equipment` for the gateway's own. */
+  /**
+   * Who made the rule. Only `equipment` (the gateway's own) compares as a set in the draft guard; any
+   * other value, or none, keeps its place in the order.
+   */
   source?: string;
   action: string;
   enabled: boolean;

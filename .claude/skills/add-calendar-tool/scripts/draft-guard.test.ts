@@ -87,7 +87,8 @@ const permuted = (i: number) => (i * 5) % equipment.length;
 describe('foreignRulesDiffer', () => {
   it.each<[string, Rule[]]>([
     [
-      "a rule's targets in another order",
+      // OneCLI returned a freshly published rule's targets in another order, and seat-sites' post-publish check refused.
+      "regression: a rule's targets in another order",
       edit('Scout: block private hosts', (r) => ({ ...r, targets: [...r.targets].reverse() })),
     ],
     [
@@ -95,7 +96,8 @@ describe('foreignRulesDiffer', () => {
       edit('Shared: block uploads', (r) => ({ ...r, identities: [...r.identities].reverse() })),
     ],
     [
-      'the equipment rules at one shared priority, in another order',
+      // OneCLI 1.42 (2026-12-03): the 14 equipment rules came back in another order, and the draft guard refused.
+      'regression: the equipment rules at one shared priority, in another order',
       withEquipment(equipment.map((_, i) => ({ ...equipment[permuted(i)], priority: 10 }))),
     ],
     [
