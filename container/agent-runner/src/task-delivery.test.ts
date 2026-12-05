@@ -206,6 +206,17 @@ describe('automatic task run summary', () => {
     expect(JSON.parse(rows[0].content).text).toBe('Checked the feeds — nothing new.');
   });
 
+  it('keeps the whole final text, however long', async () => {
+    const text = 'abc '.repeat(749) + 'end.'; // 3,000 characters, past the old 500 cut
+
+    await autoAppendTaskLog(text);
+
+    const row = getOutboundDb().prepare("SELECT content FROM messages_out WHERE kind = 'task_log'").get() as {
+      content: string;
+    };
+    expect(JSON.parse(row.content).text).toBe(text);
+  });
+
   it('marks legacy final-output blocks undelivered and never stores raw XML', async () => {
     await autoAppendTaskLog('Digest done. <message to="family">3 new posts today</message> See you tomorrow.');
 
