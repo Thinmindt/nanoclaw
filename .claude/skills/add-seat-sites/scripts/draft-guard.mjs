@@ -1,29 +1,45 @@
-/** A list as a set: OneCLI may return a rule's targets or identities in another order. */
+// The draft guard of the gateway setup scripts in add-calendar-tool, add-github-status and add-seat-sites.
+// Publishing makes the gateway's whole draft live, so each script refuses while the draft differs from
+// what is published in a rule the script does not own. Each of those skills keeps its own copy of this
+// file; add-calendar-tool/scripts/draft-guard.test.ts keeps the three byte-equal.
+
+/** A list as a set: the gateway returns a rule's targets and identities in any order. */
 const unordered = (items) => items.map((i) => JSON.stringify(i)).sort();
 
+/** Everything that defines a rule's effect. Not its id or priority number: a publish renumbers both. */
+const effect = (r) =>
+  JSON.stringify([
+    r.name,
+    r.action,
+    r.enabled,
+    r.requireApproval,
+    r.rateLimit,
+    r.rateLimitWindow,
+    unordered(r.identities),
+    unordered(r.targets),
+  ]);
+
 /**
- * Everything that defines the effect of the rules the calling script does not own. Rule order counts;
- * the order of targets and identities inside a rule does not.
+ * The rules `owns` does not claim, in a form to compare. The gateway's own rules (source "equipment",
+ * one allow per secret or connection) come back in any order, so they count as a set. Every other
+ * rule counts in priority order, a tie broken by its effect. Undefined when one of those has no
+ * priority, so a rule shape nobody knows reads as a difference.
  */
 function fingerprint(rules, owns) {
-  return JSON.stringify(
-    [...rules]
-      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
-      .filter((r) => !owns(r))
-      .map((r) => [
-        r.name,
-        r.action,
-        r.enabled,
-        r.requireApproval,
-        r.rateLimit,
-        r.rateLimitWindow,
-        unordered(r.identities),
-        unordered(r.targets),
-      ]),
-  );
+  const foreign = rules.filter((r) => !owns(r));
+  const ordered = foreign.filter((r) => r.source !== 'equipment');
+  if (ordered.some((r) => typeof r.priority !== 'number')) return undefined;
+  return JSON.stringify([
+    foreign
+      .filter((r) => r.source === 'equipment')
+      .map(effect)
+      .sort(),
+    ordered.sort((a, b) => a.priority - b.priority || effect(a).localeCompare(effect(b))).map(effect),
+  ]);
 }
 
 /** Whether two rule lists (draft and published) differ in a rule `owns` does not claim. */
 export function foreignRulesDiffer(a, b, owns) {
-  return fingerprint(a, owns) !== fingerprint(b, owns);
+  const fa = fingerprint(a, owns);
+  return fa === undefined || fa !== fingerprint(b, owns);
 }

@@ -78,6 +78,8 @@ export interface Seat {
 export interface Rule {
   id?: string;
   name: string;
+  /** Who made the rule: `custom`, or `equipment` for the gateway's own. */
+  source?: string;
   action: string;
   enabled: boolean;
   requireApproval?: boolean;
