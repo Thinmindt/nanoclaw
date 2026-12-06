@@ -122,14 +122,16 @@ describe('buildSystemPromptAddendum — reading messages', () => {
     expect(prompt).toContain('<dm-history>');
     expect(prompt).toContain('`sender="you"` marks your own');
     expect(prompt).toContain('ask.');
+    expect(prompt).toContain('carries an `about` attribute');
     expect(prompt.indexOf('## Sending messages')).toBeLessThan(prompt.indexOf('## Reading messages'));
   });
 
-  it('leaves the echo and history lines out of task mode, which never receives them', () => {
+  it('leaves the echo, history and `about` lines out of task mode, which never receives them', () => {
     const prompt = buildSystemPromptAddendum('Casa', { kind: 'task', taskId: 'weekly-report' });
 
     expect(prompt).not.toContain('cross-session-context');
     expect(prompt).not.toContain('<dm-history>');
+    expect(prompt).not.toContain('carries an `about` attribute');
   });
 
   // One line, in both modes: a task run carries script output, and a chat
