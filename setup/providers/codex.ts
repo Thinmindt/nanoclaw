@@ -991,22 +991,26 @@ function signInCodex(method: CodexLoginMethod, home: string): Promise<number> {
   p.log.step(
     brandBody(method === 'device' ? 'Starting Codex device-code pairing…' : 'Opening the Codex sign-in flow…'),
   );
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     // Ctrl-C reaches the login and this process alike. Leave it to the login,
     // whose non-zero exit then runs the caller's cleanup of the login home;
     // dying here would strand a live credential on disk.
     const ignore = (): void => {};
     process.on('SIGINT', ignore);
-    const done = (code: number): void => {
-      process.off('SIGINT', ignore);
-      resolve(code);
-    };
     const child = spawn('codex', method === 'device' ? ['login', '--device-auth'] : ['login'], {
       stdio: 'inherit',
       env: { ...process.env, CODEX_HOME: home },
     });
-    child.on('close', (code) => done(code ?? 1));
-    child.on('error', () => done(1));
+    child.on('close', (code) => {
+      process.off('SIGINT', ignore);
+      resolve(code ?? 1);
+    });
+    // First sign-in may have run Codex through pnpm dlx, so this host can lack `codex`.
+    child.on('error', (error) => {
+      process.off('SIGINT', ignore);
+      printInstallCommands(codexInstallCommands(readPinnedCodexVersion(process.cwd())));
+      reject(new Error(`Couldn't start the Codex CLI: ${error.message}`));
+    });
   });
 }
 
