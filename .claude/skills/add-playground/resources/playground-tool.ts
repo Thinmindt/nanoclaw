@@ -145,7 +145,7 @@ export function readProject(roots: ProjectRoot[], requested: unknown): ProjectFi
           // Read at most one byte past the cap, so a file that grows while it is read still stops here.
           const buf = Buffer.alloc(Math.min(fs.fstatSync(fd).size, MAX_PROJECT_FILE_BYTES) + 1);
           let n = 0;
-          for (let r; n < buf.length && (r = fs.readSync(fd, buf, n, buf.length - n, null)) > 0; ) n += r;
+          for (let r; n < buf.length && (r = fs.readSync(fd, buf, n, buf.length - n, null)) > 0;) n += r;
           if (n === buf.length && n <= MAX_PROJECT_FILE_BYTES) throw new Error(`${rel} changed while it was read`);
           if (n > MAX_PROJECT_FILE_BYTES) throw new Error(`${rel} is larger than ${MAX_PROJECT_FILE_BYTES} bytes`);
           total += n;

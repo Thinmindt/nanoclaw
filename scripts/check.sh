@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The local bar before a pull request: CI's test and skill-pins jobs in one
-# command, stopping at the first failing step with that step's exit status.
+# The local bar before a pull request: CI's checks, test, container-test and
+# skill-pins jobs in one command, stopping at the first failing step with that
+# step's exit status.
 #
 #   bash scripts/check.sh
 #

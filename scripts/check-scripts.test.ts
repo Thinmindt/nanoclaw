@@ -26,9 +26,11 @@ describe('package.json :check scripts', () => {
     expect(checks.sort()).toEqual([...RUN_BY_CI, ...Object.keys(COVERED_BY)].sort());
   });
 
-  it.each(RUN_BY_CI)("%s is a step of ci.yml's test or skill-pins job", (name) => {
+  it.each(RUN_BY_CI)("%s is a step of ci.yml's checks or skill-pins job", (name) => {
     const ci = parse(read('.github/workflows/ci.yml'));
-    const runs = ['test', 'skill-pins'].flatMap((job) => ci.jobs[job].steps.map((step: { run?: string }) => step.run));
+    const runs = ['checks', 'skill-pins'].flatMap((job) =>
+      ci.jobs[job].steps.map((step: { run?: string }) => step.run),
+    );
     expect(runs).toContain(`pnpm run ${name}`);
   });
 
