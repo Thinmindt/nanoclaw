@@ -5,15 +5,18 @@ This page belongs to this fork; upstream has no copy. It says how upstream chang
 
 ## How upstream reaches this fork
 
-Upstream commits come in as cherry-picks on a `feature/*` branch and land through a fork pull request,
-like any other change. Upstream's fix #4118 (upstream `0b2f1ff4`) is `f1c0fdaf` here, carried by fork pull
+Upstream commits come in on a `feature/*` branch, as cherry-picks or as a merge of upstream `main` up to a
+chosen commit, and land through a fork pull request like any other change. Upstream's fix #4118 (upstream `0b2f1ff4`) is `f1c0fdaf` here, carried by fork pull
 request #41 (`417236a0`).
 
 The live install moves only by `deploy-live`, the install's deploy script, kept outside this repository.
 It fetches `origin` and fast-forwards the live `main` to `origin/main` with `git merge --ff-only`.
 
-The fork has not merged upstream `main` since `15c6124f` (2026-10-13), which is what
-`git merge-base origin/main upstream/main` returns.
+The fork last merged upstream `main` up to `278e46d5` (2026-10-22), the commit before upstream's move to
+OneCLI 1.45 grants (`04745724`), which is what `git merge-base origin/main upstream/main` returns. That merge
+kept the root `chat` package and every `@chat-adapter/*` pin at 4.29.0, where upstream had moved them to
+4.41.1: an unpatched 4.41.1 Discord adapter drops server messages that @mention anyone, and upstream's patch
+for it comes after `04745724`.
 
 ## What `/update-nanoclaw` runs
 
@@ -47,5 +50,5 @@ upstream `main` (`scripts/update/channel.ts:156`, `:162`).
 
 `/update-nanoclaw` is not run on the live install. The channel stays stable, the default for an absent
 key, so nothing needs setting; `set-channel` can write it explicitly
-(`scripts/update-nanoclaw.ts:86-94`). Upstream changes keep arriving as cherry-picked commits in fork pull
+(`scripts/update-nanoclaw.ts:86-94`). Upstream changes keep arriving as cherry-picks or merges in fork pull
 requests, shipped by `deploy-live`.

@@ -4,16 +4,14 @@ import path from 'path';
 import { TIMEZONE, formatLocalStamp } from '../timezone.js';
 
 /**
- * Per-thread conversation archive for providers with no on-disk transcript.
- * The pure plan is shared by provider writers, so callback wiring cannot
- * change the archive format.
+ * Per-thread conversation archive for providers whose harness keeps no
+ * on-disk transcript. A runtime contract's `history.afterExchange` calls
+ * `archiveProviderExchange`; the plan is pure, so every caller writes the
+ * same format.
  *
  * One file per thread (keyed on the continuation id), named
- * `<date>-<provider>-<thread>.md` and appended to as exchanges complete —
- * mirroring the Claude path's one-file-per-session granularity and its
- * date-prefixed, name-sortable filenames, since the Codex app-server keeps
- * history server-side with no transcript to roll up at a compaction boundary.
- * The date is the thread's creation day and stays stable across later appends.
+ * `<date>-<provider>-<thread>.md` and appended to as exchanges complete. The
+ * date is the thread's creation day and stays stable across later appends.
  */
 
 const DEFAULT_CONVERSATIONS_DIR = '/workspace/agent/conversations';
@@ -47,10 +45,9 @@ export interface ProviderExchangeArchivePlanInput {
 }
 
 /**
- * Append a single prompt/result exchange to its thread's conversation file,
- * writing the thread-level header once when the file is first created. Returns
- * the (thread-stable) filename, or null when there is nothing to archive
- * (empty result).
+ * Append one prompt/result exchange to its thread's file, writing the header
+ * when the file is new. Returns the thread-stable filename, or null when the
+ * result is empty.
  */
 export function archiveProviderExchange(options: ProviderExchangeArchiveOptions): string | null {
   if (!options.result?.trim()) return null;
@@ -81,17 +78,15 @@ export function planProviderExchangeArchive(
 
   const filename = threadArchiveFilename(options.entries, options.provider, options.continuation, options.timestamp);
 
-  // Thread-level metadata (provider, thread id) belongs in the header, written
-  // once. Per-exchange metadata (timestamp, status) rides in each appended
-  // block. Each block leads with a blank line + `---` so the separator renders
-  // as a thematic break, not a setext heading underline on the prior line.
-  // The header is handed back separately: whoever writes the file knows
-  // whether it is creating it, so the plan never has to ask the filesystem.
+  // Thread metadata goes in the header, written once; per-exchange metadata
+  // rides in each block. The leading blank line keeps `---` a thematic break
+  // rather than a setext underline on the previous line.
   const headerIfNew = [
     `# ${titleCase(options.provider)} Conversation`,
     '',
     `Provider: ${options.provider}`,
     `Continuation/thread id: ${options.continuation || '(none)'}`,
+    '',
   ].join('\n');
   const parts: string[] = [];
   parts.push(
@@ -116,14 +111,12 @@ function threadArchiveFilename(
 ): string {
   const thread = sanitizeSlug(continuation || 'no-thread').slice(0, 48) || 'no-thread';
   const suffix = `${sanitizeSlug(provider)}-${thread}.md`;
-  // Reuse this thread's existing file whatever day it was created; only stamp a
-  // new date when none exists. Match on the suffix after the date prefix.
+  // Reuse the thread's file whatever day it was created; match on the part
+  // after the date prefix.
   const dated = /^\d{4}-\d{2}-\d{2}-/;
   const existing = entries.find((file) => dated.test(file) && file.replace(dated, '') === suffix);
   if (existing) return existing;
-  // Local calendar day — the agent navigates conversations/ by these
-  // date-sortable names, and evening sessions west of UTC would otherwise
-  // land under tomorrow's date.
+  // Local calendar day, so evening sessions west of UTC keep today's date.
   return `${formatLocalStamp(timestamp, TIMEZONE).slice(0, 10)}-${suffix}`;
 }
 

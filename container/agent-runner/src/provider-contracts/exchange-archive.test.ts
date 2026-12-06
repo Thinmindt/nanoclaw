@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
+import { TIMEZONE, formatLocalStamp } from '../timezone.js';
 import { archiveProviderExchange, planProviderExchangeArchive } from './exchange-archive.js';
 
 let tmpDir: string | null = null;
@@ -13,6 +14,11 @@ afterEach(() => {
     tmpDir = null;
   }
 });
+
+/** The local calendar day the archive stamps, so expectations hold in any TZ. */
+function day(iso: string): string {
+  return formatLocalStamp(new Date(iso), TIMEZONE).slice(0, 10);
+}
 
 function makeTmpDir(): string {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nanoclaw-archive-'));
@@ -26,7 +32,7 @@ describe('provider exchange archive', () => {
 
     const first = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello',
       result: 'world',
       continuation: 'thread-123',
@@ -35,7 +41,7 @@ describe('provider exchange archive', () => {
     });
     const second = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello again',
       result: 'world again',
       continuation: 'thread-123',
@@ -44,15 +50,15 @@ describe('provider exchange archive', () => {
     });
 
     // Same thread → same date-prefixed, thread-stable file, not one per exchange.
-    expect(first).toBe('2026-06-03-codex-thread-123.md');
+    expect(first).toBe(`${day('2026-06-03T12:34:56.789Z')}-example-thread-123.md`);
     expect(second).toBe(first);
     expect(fs.readdirSync(conversationsDir)).toHaveLength(1);
 
     const content = fs.readFileSync(path.join(conversationsDir, first!), 'utf-8');
     // Header (thread-level metadata) written exactly once.
-    expect(content.match(/# Codex Conversation/g)).toHaveLength(1);
-    expect(content).toContain('Provider: codex');
-    expect(content).toContain('Continuation/thread id: thread-123');
+    expect(content.match(/# Example Conversation/g)).toHaveLength(1);
+    expect(content).toContain('Provider: example');
+    expect(content).toContain('Continuation/thread id: thread-123\n\n---\n');
     // Both exchanges present, each with its own status line.
     expect(content).toContain('**User**: hello');
     expect(content).toContain('**Assistant**: world');
@@ -67,7 +73,7 @@ describe('provider exchange archive', () => {
 
     const a = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'p',
       result: 'r',
       continuation: 'thread-a',
@@ -76,7 +82,7 @@ describe('provider exchange archive', () => {
     });
     const b = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'p',
       result: 'r',
       continuation: 'thread-b',
@@ -84,8 +90,8 @@ describe('provider exchange archive', () => {
       timestamp,
     });
 
-    expect(a).toBe('2026-06-03-codex-thread-a.md');
-    expect(b).toBe('2026-06-03-codex-thread-b.md');
+    expect(a).toBe(`${day('2026-06-03T12:34:56.789Z')}-example-thread-a.md`);
+    expect(b).toBe(`${day('2026-06-03T12:34:56.789Z')}-example-thread-b.md`);
     expect(fs.readdirSync(conversationsDir)).toHaveLength(2);
   });
 
@@ -94,7 +100,7 @@ describe('provider exchange archive', () => {
 
     const first = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'a',
       result: 'b',
       continuation: 'thread-x',
@@ -106,7 +112,7 @@ describe('provider exchange archive', () => {
     // would introduce).
     const second = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'c',
       result: 'd',
       continuation: 'thread-x',
@@ -114,7 +120,7 @@ describe('provider exchange archive', () => {
       timestamp: new Date('2026-06-05T10:00:00.000Z'),
     });
 
-    expect(first).toBe('2026-06-03-codex-thread-x.md');
+    expect(first).toBe(`${day('2026-06-03T10:00:00.000Z')}-example-thread-x.md`);
     expect(second).toBe(first);
     expect(fs.readdirSync(conversationsDir)).toHaveLength(1);
   });
@@ -123,7 +129,7 @@ describe('provider exchange archive', () => {
     const conversationsDir = makeTmpDir();
     const filename = archiveProviderExchange({
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello',
       result: '   ',
       continuation: 'thread-123',
@@ -137,7 +143,7 @@ describe('provider exchange archive', () => {
   it('skips empty results before touching an absent or unreadable conversations path', () => {
     const root = makeTmpDir();
     const empty = {
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello',
       result: '   ',
       continuation: 'thread-123',
@@ -158,7 +164,7 @@ describe('provider exchange archive', () => {
     let timestampReads = 0;
     const options = {
       conversationsDir,
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello',
       result: '   ',
       continuation: 'thread-123',
@@ -175,9 +181,9 @@ describe('provider exchange archive', () => {
   });
 
   it('hands back the thread header separately from the appended exchange', () => {
-    const filename = '2026-06-03-codex-thread-123.md';
+    const filename = '2026-06-03-example-thread-123.md';
     const plan = planProviderExchangeArchive({
-      provider: 'codex',
+      provider: 'example',
       prompt: 'hello',
       result: 'world',
       continuation: 'thread-123',
@@ -189,20 +195,20 @@ describe('provider exchange archive', () => {
     // The plan continues the existing thread file and never asks whether that
     // file is still there: the writer decides whether the header is due.
     expect(plan?.relativePath).toBe(filename);
-    expect(plan?.headerIfNew).toStartWith('# Codex Conversation\n');
-    expect(plan?.content).not.toContain('# Codex Conversation');
+    expect(plan?.headerIfNew).toStartWith('# Example Conversation\n');
+    expect(plan?.content).not.toContain('# Example Conversation');
   });
 
   it('writes the header through a dangling selected-target symlink', () => {
     const conversationsDir = makeTmpDir();
-    const filename = '2026-06-03-codex-thread-123.md';
+    const filename = '2026-06-03-example-thread-123.md';
     const target = path.join(conversationsDir, 'restored.md');
     fs.symlinkSync('restored.md', path.join(conversationsDir, filename));
 
     expect(
       archiveProviderExchange({
         conversationsDir,
-        provider: 'codex',
+        provider: 'example',
         prompt: 'hello',
         result: 'world',
         continuation: 'thread-123',
@@ -210,6 +216,22 @@ describe('provider exchange archive', () => {
         timestamp: new Date('2026-06-05T12:34:56.789Z'),
       }),
     ).toBe(filename);
-    expect(fs.readFileSync(target, 'utf-8')).toStartWith('# Codex Conversation\n');
+    expect(fs.readFileSync(target, 'utf-8')).toStartWith('# Example Conversation\n');
+  });
+
+  it('keeps path characters in the provider or thread id out of the filename', () => {
+    const conversationsDir = makeTmpDir();
+    const filename = archiveProviderExchange({
+      conversationsDir,
+      provider: '../Some Provider',
+      prompt: 'hello',
+      result: 'world',
+      continuation: '../../etc/passwd',
+      status: 'completed',
+      timestamp: new Date('2026-06-03T12:34:56.789Z'),
+    });
+
+    expect(filename).toBe(`${day('2026-06-03T12:34:56.789Z')}-some-provider-etc-passwd.md`);
+    expect(fs.readdirSync(conversationsDir)).toEqual([filename!]);
   });
 });

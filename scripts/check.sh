@@ -15,6 +15,7 @@
 # skip: verify-agent-image workflow (needs ECR and GitHub OIDC)
 # skip: registry-skills workflow (reads the registry branches from local git refs)
 # skip: Node 22/24 matrix (one local Node, whichever is on PATH)
+# skip: f=setup/install-signal-cli.sh (reads signal-cli's release digest from the GitHub API)
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
