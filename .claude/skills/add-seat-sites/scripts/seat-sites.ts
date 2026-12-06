@@ -35,6 +35,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { foreignRulesDiffer } from './draft-guard.mjs';
+
 export const RULE_PREFIX = 'Seat sites: ';
 
 /** The rate-limit windows the gateway accepts. */
@@ -76,6 +78,11 @@ export interface Seat {
 export interface Rule {
   id?: string;
   name: string;
+  /**
+   * Who made the rule. Only `equipment` (the gateway's own) compares as a set in the draft guard; any
+   * other value, or none, keeps its place in the order.
+   */
+  source?: string;
   action: string;
   enabled: boolean;
   requireApproval?: boolean;
@@ -288,31 +295,6 @@ export function tellTheSeat(seat: Seat): string[] {
 
 export const isOwned = (r: Rule): boolean => r.name.startsWith(RULE_PREFIX);
 
-/** A list as a set: OneCLI may return a rule's targets or identities in another order. */
-const unordered = (items: unknown[]): string[] => items.map((i) => JSON.stringify(i)).sort();
-
-/**
- * Everything that defines the effect of the rules this script does not own. Rule order counts;
- * the order of targets and identities inside a rule does not.
- */
-export function foreignFingerprint(rules: Rule[]): string {
-  return JSON.stringify(
-    [...rules]
-      .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
-      .filter((r) => !isOwned(r))
-      .map((r) => [
-        r.name,
-        r.action,
-        r.enabled,
-        r.requireApproval,
-        r.rateLimit,
-        r.rateLimitWindow,
-        unordered(r.identities),
-        unordered(r.targets),
-      ]),
-  );
-}
-
 /** Rule order with the seat rules first (in seat order), every other rule after them in its old order. */
 export function orderWithSeatsFirst(rules: Rule[], seatRuleNames: string[]): string[] {
   const sorted = [...rules].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
@@ -385,19 +367,18 @@ export async function main(argv: string[], root = '.', log: (line: string) => vo
     list<Rule>(await call('GET', `/v1/policy/rules?status=${status}`));
 
   const published = await rules('published');
-  const draftForeign = foreignFingerprint(await rules('draft'));
-  if (!force && draftForeign !== foreignFingerprint(published)) {
+  // What the other rules must look like once published: as they are now, or, with --force, as drafted.
+  const before = await rules('draft');
+  if (!force && foreignRulesDiffer(before, published, isOwned)) {
     throw new Error(
       'The gateway policy has unpublished changes to other rules. Publishing would make them live too.\n' +
         'Publish or discard them in the OneCLI dashboard first, or re-run with --force to publish them as well.',
     );
   }
-  // What the other rules must look like once published: as they are now, or, with --force, as drafted.
-  const before = draftForeign;
 
   const publishAndCheck = async () => {
     await call('POST', '/v1/policy/publish', {});
-    if (foreignFingerprint(await rules('published')) !== before) {
+    if (foreignRulesDiffer(before, await rules('published'), isOwned)) {
       throw new Error('Rules this script does not own changed after publishing. Check the OneCLI dashboard now.');
     }
   };
