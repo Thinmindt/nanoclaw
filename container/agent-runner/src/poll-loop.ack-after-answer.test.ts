@@ -12,13 +12,14 @@ import path from 'path';
 import { afterEach, beforeEach, expect, it, spyOn } from 'bun:test';
 
 import { getUndeliveredMessages, writeMessageOut } from './db/messages-out.js';
+import { GENERIC_FAILURE_NOTICE } from './formatter.js';
 import { getAgentMailbox } from './mailbox/index.js';
 import { closeSessionDb, getInboundDb, getOutboundDb, initTestSessionDb } from './mailbox/sqlite/connection.js';
 import { processQuery, runPollLoop } from './poll-loop.js';
 import type { AgentProvider, AgentQuery, ProviderEvent } from './providers/types.js';
 
 const CONTRACT = { textDelivery: 'mid-turn-complete', commands: { formatting: 'xml' } } as const;
-const NOTICE = 'The agent run failed. Check the logs for details.';
+const NOTICE = GENERIC_FAILURE_NOTICE;
 
 function insertMessage(id: string, text = id, kind = 'chat'): void {
   getInboundDb()

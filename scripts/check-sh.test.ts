@@ -33,8 +33,10 @@ describe('scripts/check.sh', () => {
       for (const { run } of ci.jobs[job].steps) {
         if (!run) continue;
         const local = LOCAL_FORM[run] ?? run;
+        // A multi-line step is named on the skip list by its first line.
+        const name = run.split('\n')[0];
         const covered =
-          steps.some((line) => line.includes(local)) || skips.some((line) => line.startsWith(`# skip: ${run} (`));
+          steps.some((line) => line.includes(local)) || skips.some((line) => line.startsWith(`# skip: ${name} (`));
         expect(covered, `${job}: ${run}`).toBe(true);
       }
     }
