@@ -53,7 +53,9 @@ read) the runner feeds it to ffmpeg, which builds one MP4 as the run goes, and d
 reaches the cap says so. Up to 16 evenly spaced frames are kept as stills, which is what an agent can
 look at; the video is for people. Only `frame-*.png` files are swept: up to 16 other files the
 script leaves in `/out` (a census, a contact sheet, a run summary; plain names, 4 MB each) come back
-as they are. Everything is written to `/workspace/agent/playground/<run>/` in the agent's own folder.
+as they are if they are data, `.png`, `.json`, `.csv` or `.txt`. Anything else is dropped and named in
+the result message, since a `CLAUDE.md` or `AGENTS.md` in the agent's folder would be loaded as
+instructions. Everything is written to `/workspace/agent/playground/<run>/` in the agent's own folder.
 The host trusts nothing the sandbox prints: names, sizes, PNG headers and the MP4 header are
 re-checked.
 

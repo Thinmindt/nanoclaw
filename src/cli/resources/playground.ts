@@ -41,7 +41,8 @@ register({
     'With --stdin-json, pass {"args": ["--seed", "3"]}, since a value starting with -- is read as a flag. ' +
     'The script runs with /out as its working folder; save frames there as frame-0001.png, frame-0002.png ' +
     'and so on, as many as you like: they become one MP4 (about 10 MB at most) and up to 16 evenly spaced ' +
-    'stills. Other files left in /out (a census, a contact sheet) come back too. The command returns at ' +
+    'stills. Other files left in /out (a census, a contact sheet) come back too if they are .png, .json, ' +
+    '.csv or .txt; anything else is dropped and named in the result. The command returns at ' +
     'once; when the run ends you get a message with the exit code, the last 4000 characters of output, ' +
     'and where everything was saved. One run at a time.',
   parseArgs: (raw) => raw,

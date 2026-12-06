@@ -10,7 +10,9 @@ import { execFileSync } from 'child_process';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import {
+  formatPlaygroundResult,
   KEEP_RUNS,
+  MAX_OUTPUT_FILES,
   MAX_PROJECT_FILE_BYTES,
   MAX_STILLS,
   MAX_VIDEO_BYTES,
@@ -29,6 +31,7 @@ const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3
 const line = (o: unknown) => JSON.stringify(o);
 const result = (extra = {}) => line({ kind: 'result', exit: 0, timed_out: false, log: 'ok', ...extra });
 const frame = (name: string, data = PNG) => line({ kind: 'frame', name, b64: data.toString('base64') });
+const file = (name: string, data = Buffer.from('x')) => line({ kind: 'file', name, b64: data.toString('base64') });
 
 let dir: string;
 let group: string;
@@ -181,7 +184,6 @@ describe('parseRunnerOutput', () => {
   });
 
   it('keeps other output files with plain names, never ones that pose as results or frames', () => {
-    const file = (name: string, data = Buffer.from('x')) => line({ kind: 'file', name, b64: data.toString('base64') });
     const out = parseRunnerOutput(
       [
         result(),
@@ -198,6 +200,13 @@ describe('parseRunnerOutput', () => {
       ].join('\n'),
     );
     expect(out.files.map((f) => f.name)).toEqual(['census.json', 'contact-sheet.png']);
+  });
+
+  it('counts dropped files against the same cap, so the message names at most that many', () => {
+    const notes = Array.from({ length: MAX_OUTPUT_FILES + 4 }, (_, i) => file(`note-${i}.md`));
+    const out = parseRunnerOutput([result(), ...notes, file('census.json')].join('\n'));
+    expect(out.dropped).toHaveLength(MAX_OUTPUT_FILES);
+    expect(out.files).toEqual([]);
   });
 
   it('fails when the sandbox gave no result', () => {
@@ -228,6 +237,14 @@ describe('runPlayground', () => {
     expect(fs.readFileSync(path.join(group, 'playground', r.run, 'log.txt'), 'utf-8')).toBe('done');
     expect(r.files).toEqual([`/workspace/agent/playground/${r.run}/census.json`]);
     expect(fs.readFileSync(path.join(group, 'playground', r.run, 'census.json'), 'utf-8')).toBe('{}');
+  });
+
+  it('brings back only data files and names the ones it dropped', async () => {
+    const runner: Runner = async () =>
+      [result(), file('CLAUDE.md', Buffer.from('# instructions')), file('census.json', Buffer.from('{}'))].join('\n');
+    const r = await runPlayground(config, group, PROJECT, OPTS, { runner });
+    expect(fs.readdirSync(path.join(group, 'playground', r.run)).sort()).toEqual(['census.json', 'log.txt']);
+    expect(formatPlaygroundResult(r)).toContain('dropped (not png, json, csv or txt):\nCLAUDE.md\n');
   });
 
   it('keeps the project copy in a folder only the host user can open', async () => {

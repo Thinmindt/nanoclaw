@@ -25,11 +25,16 @@ const MAX_PROJECT_FILES = 500;
 export const MAX_PROJECT_FILE_BYTES = 2_000_000;
 const MAX_PROJECT_BYTES = 20_000_000;
 /** Other files the script leaves in /out (a census, a contact sheet): how many, and how big. */
-const MAX_OUTPUT_FILES = 16;
+export const MAX_OUTPUT_FILES = 16;
 const MAX_OUTPUT_FILE_BYTES = 4_000_000;
 const MAX_OUTPUT_BYTES = 16_000_000;
 const OUTPUT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const RESERVED_OUTPUT = new Set(['log.txt', 'video.mp4']);
+/**
+ * Output files land in the agent's folder, where a CLAUDE.md or AGENTS.md would be loaded as
+ * instructions; only data comes back.
+ */
+const DATA_OUTPUT_RE = /\.(png|json|csv|txt)$/;
 const DEFAULT_FPS = 30;
 const MAX_FPS = 60;
 /** Stills kept from a run, evenly spaced; every frame goes into the video. */
@@ -275,6 +280,8 @@ export interface PlaygroundOutput {
   videoFull: boolean;
   frames: { name: string; data: Buffer }[];
   files: { name: string; data: Buffer }[];
+  /** Output files left out for not being data, by name. */
+  dropped: string[];
   video: Buffer | null;
 }
 
@@ -299,6 +306,7 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
     videoFull: false,
     frames: [],
     files: [],
+    dropped: [],
     video: null,
   };
   let fileBytes = 0;
@@ -324,9 +332,13 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
       const f = named(msg, out.frames);
       if (!f || !FRAME_RE.test(f.name) || f.data.length > MAX_FRAME_BYTES) continue;
       if (f.data.subarray(0, 8).equals(PNG_MAGIC)) out.frames.push(f);
-    } else if (msg.kind === 'file' && out.files.length < MAX_OUTPUT_FILES) {
+    } else if (msg.kind === 'file' && out.files.length + out.dropped.length < MAX_OUTPUT_FILES) {
       const f = named(msg, out.files);
       if (!f || !OUTPUT_NAME_RE.test(f.name) || RESERVED_OUTPUT.has(f.name.toLowerCase())) continue;
+      if (!DATA_OUTPUT_RE.test(f.name)) {
+        out.dropped.push(f.name);
+        continue;
+      }
       if (/^frame-\d+\.png$/i.test(f.name) || f.data.length > MAX_OUTPUT_FILE_BYTES) continue;
       if (fileBytes + f.data.length > MAX_OUTPUT_BYTES) continue;
       fileBytes += f.data.length;
@@ -385,6 +397,7 @@ export function formatPlaygroundResult(r: PlaygroundResult): string {
     (r.video ? `video: ${r.video}\n` : '') +
     (r.frames.length ? `stills:\n${r.frames.join('\n')}\n` : '') +
     (r.files.length ? `files:\n${r.files.join('\n')}\n` : '') +
+    (r.dropped.length ? `dropped (not png, json, csv or txt):\n${r.dropped.join('\n')}\n` : '') +
     (r.log ? `output (tail):\n${r.log}` : 'no output')
   );
 }
@@ -399,6 +412,7 @@ export interface PlaygroundResult {
   video: string | null;
   frames: string[];
   files: string[];
+  dropped: string[];
 }
 
 /**
@@ -490,6 +504,7 @@ export async function runPlayground(
       video: output.video ? `${shown}/video.mp4` : null,
       frames: output.frames.map((f) => `${shown}/${f.name}`),
       files: output.files.map((f) => `${shown}/${f.name}`),
+      dropped: output.dropped,
     };
   } finally {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
