@@ -272,6 +272,8 @@ function formatSingleChat(msg: MessageInRow): string {
  */
 function formatEchoMessage(msg: MessageInRow): string {
   const content = parseContent(msg.content);
+  const block = formatContextBlock(content.block, msg.timestamp);
+  if (block) return block;
   const label = content.echo?.label || 'another conversation';
   // `self` marks the agent's own post; the host sets it in backfill and the outbound fan.
   const sender = content.self ? 'you' : content.sender || 'Unknown';
@@ -286,6 +288,34 @@ function formatEchoMessage(msg: MessageInRow): string {
     return `<${tag} sender="${escapeXml(sender)}" time="${escapeXml(time)}">${escapeXml(content.text || '')}</${tag}>`;
   }
   return `<cross-session-context from="${escapeXml(label)}" sender="${escapeXml(sender)}" time="${escapeXml(time)}">${escapeXml(content.text || '')}</cross-session-context>`;
+}
+
+/** Element names a context block may use: nothing that could close or open other markup. */
+const CONTEXT_BLOCK_TAG = /^[a-z][a-z-]{0,39}$/;
+
+interface ContextBlockContent {
+  tag?: unknown;
+  about?: unknown;
+  lines?: Array<{ sender?: string; time?: string; text?: string; self?: boolean }>;
+}
+
+/**
+ * Render a host-written context block (one row, many lines) as
+ * `<tag about="...">` with one line element per line. The block says what it
+ * holds in `about`, so no block needs its own branch here. Null when the row
+ * carries no valid block.
+ */
+function formatContextBlock(block: ContextBlockContent | undefined, fallbackTime: string): string | null {
+  if (!block || typeof block.tag !== 'string' || !CONTEXT_BLOCK_TAG.test(block.tag) || !Array.isArray(block.lines)) {
+    return null;
+  }
+  const lines = block.lines.map((line) => {
+    const sender = line.self ? 'you' : String(line.sender || 'Unknown');
+    const time = formatLocalStamp(new Date(line.time ?? fallbackTime), TIMEZONE);
+    return `<line sender="${escapeXml(sender)}" time="${escapeXml(time)}">${escapeXml(String(line.text ?? ''))}</line>`;
+  });
+  const about = typeof block.about === 'string' ? block.about : '';
+  return `<${block.tag} about="${escapeXml(about)}">\n${lines.join('\n')}\n</${block.tag}>`;
 }
 
 /**
@@ -315,9 +345,11 @@ function formatTaskMessage(msg: MessageInRow): string {
   if (content.scriptOutput) {
     // Its own element, escaped, so what an API returned cannot pose as the
     // instructions below it. The legend in destinations.ts names the element.
-    parts.push('<script-output>', escapeXmlText(JSON.stringify(content.scriptOutput, null, 2)), '</script-output>', '');
+    parts.push('<script-output>', jsonForBlock(content.scriptOutput, 2), '</script-output>', '');
   }
-  parts.push('Instructions:', stripLegacyTaskContract(content.prompt || ''));
+  // Only '<' can close the block. Prompts often hold shell commands and URLs,
+  // so '&', '>' and '"' must reach the agent unchanged.
+  parts.push('Instructions:', stripLegacyTaskContract(content.prompt || '').replace(/</g, '&lt;'));
   return `<task${from} time="${escapeXml(time)}" current_time="${escapeXml(currentTime)}">${parts.join('\n')}</task>`;
 }
 
@@ -347,14 +379,13 @@ function formatWebhookMessage(msg: MessageInRow): string {
   const source = content.source || 'unknown';
   const event = content.event || 'unknown';
   const from = originAttr(msg);
-  // The payload is escaped so it cannot close the element; see formatTaskMessage.
-  return `<webhook${from} source="${escapeXml(source)}" event="${escapeXml(event)}">${escapeXmlText(JSON.stringify(content.payload || content, null, 2))}</webhook>`;
+  return `<webhook${from} source="${escapeXml(source)}" event="${escapeXml(event)}">${jsonForBlock(content.payload || content, 2)}</webhook>`;
 }
 
 function formatSystemMessage(msg: MessageInRow): string {
   const content = parseContent(msg.content);
   const from = originAttr(msg);
-  return `<system_response${from} action="${escapeXml(content.action || 'unknown')}" status="${escapeXml(content.status || 'unknown')}">${JSON.stringify(content.result || null)}</system_response>`;
+  return `<system_response${from} action="${escapeXml(content.action || 'unknown')}" status="${escapeXml(content.status || 'unknown')}">${jsonForBlock(content.result || null)}</system_response>`;
 }
 
 /**
@@ -411,13 +442,15 @@ function formatAttachments(attachments: any[] | undefined): string {
   if (!Array.isArray(attachments) || attachments.length === 0) return '';
   const parts = attachments.map((a) => {
     const name = a.name || a.filename || 'attachment';
-    const type = a.type || 'file';
+    const type = String(a.type || 'file');
     const localPath = a.localPath ? `/workspace/${a.localPath}` : '';
     const url = a.url || '';
     if (localPath) {
-      return `[${type}: ${escapeXml(name)} — saved to ${escapeXml(localPath)}]`;
+      return `[${escapeXml(type)}: ${escapeXml(name)} — saved to ${escapeXml(localPath)}]`;
     }
-    return url ? `[${type}: ${escapeXml(name)} (${escapeXml(url)})]` : `[${type}: ${escapeXml(name)}]`;
+    return url
+      ? `[${escapeXml(type)}: ${escapeXml(name)} (${escapeXml(url)})]`
+      : `[${escapeXml(type)}: ${escapeXml(name)}]`;
   });
   return '\n' + parts.join('\n');
 }
@@ -435,9 +468,13 @@ function escapeXml(str: string): string {
   return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-/** Element text only: quotes stay as they are, so JSON inside reads as JSON. */
-function escapeXmlText(str: string): string {
-  return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/**
+ * JSON embedded in a prompt block. '<' only ever occurs inside JSON strings,
+ * where `<` is an equivalent escape — so the payload cannot close its
+ * block and stays valid, readable JSON.
+ */
+function jsonForBlock(value: unknown, space?: number): string {
+  return JSON.stringify(value, null, space).replace(/</g, '\\u003c');
 }
 
 /**

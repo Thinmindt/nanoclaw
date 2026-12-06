@@ -11,7 +11,7 @@ metadata:
 
 # Codex agent provider
 
-> Shortcut: `pnpm exec tsx setup/index.ts --step provider-auth codex` performs this whole install (manifest-driven from this skill's payload: files, barrels, CLI manifest entry, image rebuild) plus auth in one command. The steps below are the same operations, for agent-driven or manual application.
+> Shortcut: `pnpm exec tsx setup/index.ts --step provider-auth codex` performs this whole install (manifest-driven from this skill's payload: files, barrels, CLI manifest entry, image rebuild, host rebuild and restart) plus auth in one command. The steps below are the same operations, for agent-driven or manual application.
 
 NanoClaw selects each group's agent backend from `container_configs.provider` (default `claude`). This skill installs the Codex provider: copy this skill's payload, append one import to each of the three provider barrels, add the pinned Codex CLI to the container manifest (`container/cli-tools.json`), rebuild, then run the vault auth walk-through.
 
@@ -130,10 +130,10 @@ import './codex.js';
 The agent's global Node CLIs install from `container/cli-tools.json` (a json-merge seam), not hand-edited Dockerfile layers. Add Codex by appending one entry — idempotent on `name`, so a re-run is a no-op. `@openai/codex` has no native postinstall, so no `onlyBuilt`. The Dockerfile already installs every manifest entry via pinned `pnpm install -g`; no Dockerfile edit is needed.
 
 ```nc:json-merge into:container/cli-tools.json key:name
-{ "name": "@openai/codex", "version": "0.162.1" }
+{ "name": "@openai/codex", "version": "0.169.0" }
 ```
 
-The version (`0.162.1`) is the canonical pin — this SKILL.md is the source of truth.
+The version (`0.169.0`) is the canonical pin — this SKILL.md is the source of truth.
 Codex 0.156.0 and later look up the login's workspace id before any model request, so a ChatGPT login needs the credential gateway skill from the same NanoClaw release, which puts that id in the agent's stand-in login. `/update-nanoclaw` refreshes both together; do not refresh this skill alone on an older gateway.
 
 The memory hook goes into the image as a managed hook, and the requirements file beside it. `/etc/codex` is root-owned, so the agent cannot change either.
@@ -191,21 +191,22 @@ pnpm exec tsx scripts/codex-auth.ts --reauth --method device
 This runs `codex login` in a throwaway `CODEX_HOME`, removes it once the login
 file is read, and replaces the value of the stored `Codex` login through the
 gateway's provider credential connection. The entry keeps its id, so every
-agent granted it keeps its grant. The login's ChatGPT plan is written to
-`CODEX_CHATGPT_PLAN` in `.env`. The host reads the plan at start and writes it,
-with the workspace id, into an agent's login stand-in when its container spawns,
-so a changed plan or workspace reaches an agent at its next container spawn
-after a host restart. The same account and plan need neither restart. Retry the
-failed request.
+agent granted it keeps its grant. The host writes the workspace id into an
+agent's login stand-in when its container spawns, so a changed workspace
+reaches an agent at its next container spawn. Retry the failed request.
 
 It only replaces: with no stored ChatGPT login, or a gateway without provider
 credential connections, it stops and points to the setup step above, which
 signs in for the first time. A duplicate `Codex` entry or one with unexpected
 metadata also stops it; the message names the fields to check in the gateway.
 
+The ChatGPT sign-in needs no Codex CLI on the host: it uses the host's `codex` when one runs, and otherwise runs the exact version pinned in `container/cli-tools.json` through `pnpm dlx`, from pnpm's cache, with no global install. The sign-in runs under a throwaway Codex home in `data/codex-login/`, removed when it ends; the user's own `~/.codex` is never used.
+
 ## Use it
 
-Per group:
+After applying the steps above by hand on a running NanoClaw host, restart it first so it loads the Codex registration: `bash setup/lib/restart.sh`. The provider-auth shortcut already did this. A host still on the old build doesn't know Codex, and Codex groups fail on their first message.
+
+Then, per group:
 
 ```bash
 ncl groups config update --id <group-id> --provider codex

@@ -6,11 +6,11 @@
   },
   {
     "name": "@anthropic-ai/claude-code",
-    "version": "2.1.296",
+    "version": "2.1.321",
     "onlyBuilt": true
   },
   {
     "name": "@openai/codex",
-    "version": "0.162.1"
+    "version": "0.169.0"
   }
 ]
