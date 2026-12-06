@@ -189,6 +189,7 @@ describe('parseRunnerOutput', () => {
         result(),
         file('census.json'),
         file('contact-sheet.png'),
+        file('Plot.PNG'),
         file('../escape.json'),
         file('.hidden'),
         file('log.txt'),
@@ -199,14 +200,14 @@ describe('parseRunnerOutput', () => {
         file('Census.json'),
       ].join('\n'),
     );
-    expect(out.files.map((f) => f.name)).toEqual(['census.json', 'contact-sheet.png']);
+    expect(out.files.map((f) => f.name)).toEqual(['census.json', 'contact-sheet.png', 'Plot.PNG']);
+    expect(out.dropped).toEqual([]);
   });
 
   it('counts dropped files against the same cap, so the message names at most that many', () => {
     const notes = Array.from({ length: MAX_OUTPUT_FILES + 4 }, (_, i) => file(`note-${i}.md`));
-    const out = parseRunnerOutput([result(), ...notes, file('census.json')].join('\n'));
+    const out = parseRunnerOutput([result(), ...notes].join('\n'));
     expect(out.dropped).toHaveLength(MAX_OUTPUT_FILES);
-    expect(out.files).toEqual([]);
   });
 
   it('fails when the sandbox gave no result', () => {

@@ -34,7 +34,7 @@ const RESERVED_OUTPUT = new Set(['log.txt', 'video.mp4']);
  * Output files land in the agent's folder, where a CLAUDE.md or AGENTS.md would be loaded as
  * instructions; only data comes back.
  */
-const DATA_OUTPUT_RE = /\.(png|json|csv|txt)$/;
+const DATA_OUTPUT_RE = /\.(png|json|csv|txt)$/i;
 const DEFAULT_FPS = 30;
 const MAX_FPS = 60;
 /** Stills kept from a run, evenly spaced; every frame goes into the video. */
