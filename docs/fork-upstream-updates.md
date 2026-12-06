@@ -12,11 +12,12 @@ request #41 (`417236a0`).
 The live install moves only by `deploy-live`, the install's deploy script, kept outside this repository.
 It fetches `origin` and fast-forwards the live `main` to `origin/main` with `git merge --ff-only`.
 
-The fork last merged upstream `main` up to `278e46d5` (2026-10-22), the commit before upstream's move to
-OneCLI 1.45 grants (`04745724`), which is what `git merge-base origin/main upstream/main` returns. That merge
-kept the root `chat` package and every `@chat-adapter/*` pin at 4.29.0, where upstream had moved them to
-4.41.1: an unpatched 4.41.1 Discord adapter drops server messages that @mention anyone, and upstream's patch
-for it comes after `04745724`.
+The fork last merged upstream `main` up to `7189cc58` (2026-12-03), by merge commit `2e22bae0`, which is
+what `git merge-base origin/main upstream/main` returns. That merge took upstream's move to OneCLI 1.45
+grants (`04745724`) while the live gateway stayed on 1.42: the grants code attaches nothing on a gateway
+without the grants route. The root `chat` package and every `@chat-adapter/*` pin are at 4.41.1, with
+upstream's patch for the Discord adapter registered in `package.json`. This fork's `channels` branch does
+not carry upstream's `discord-gateway.test.ts`, so trunk keeps that test instead of `add-discord` copying it.
 
 ## What `/update-nanoclaw` runs
 
