@@ -12,8 +12,8 @@ request #41 (`417236a0`).
 The live install moves only by `deploy-live`, the install's deploy script, kept outside this repository.
 It fetches `origin` and fast-forwards the live `main` to `origin/main` with `git merge --ff-only`.
 
-The fork last merged upstream `main` up to `7189cc58` (2026-12-03), by merge commit `2e22bae0`, which is
-what `git merge-base origin/main upstream/main` returns. That merge took upstream's move to OneCLI 1.45
+The fork last merged upstream `main` up to `7189cc58` (2026-12-03), which is what `git merge-base
+origin/main upstream/main` returns, by merge commit `2e22bae0`. That merge took upstream's move to OneCLI 1.45
 grants (`04745724`) while the live gateway stayed on 1.42: the grants code attaches nothing on a gateway
 without the grants route. The root `chat` package and every `@chat-adapter/*` pin are at 4.41.1, with
 upstream's patch for the Discord adapter registered in `package.json`. This fork's `channels` branch does
