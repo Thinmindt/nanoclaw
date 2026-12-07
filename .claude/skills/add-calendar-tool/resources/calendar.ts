@@ -14,7 +14,8 @@ register({
     'Create an event on the operator-designated calendar. No guests or invitations are possible. ' +
     'Use --title, --start (2026-10-20T15:00 local, or with an offset; a date with --all-day), optional --end ' +
     '(for --all-day, the last day, inclusive), --location, --description, ' +
-    '--reminders (comma-separated minutes before, e.g. 60,1440). ' +
+    '--reminders (comma-separated minutes before, e.g. 60,1440), ' +
+    '--recurrence (a repeat rule that ends within a year, quoted, e.g. "FREQ=WEEKLY;BYDAY=WE;COUNT=8"). ' +
     "Local times are in this agent group's time zone.",
   parseArgs: (raw) => raw,
   handler: async (args, ctx) => {
