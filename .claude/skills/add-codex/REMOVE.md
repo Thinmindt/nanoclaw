@@ -43,6 +43,7 @@ rm -f src/providers/codex.ts \
       container/agent-runner/src/providers/codex-registration.test.ts \
       container/agent-runner/src/providers/codex.factory.test.ts \
       container/agent-runner/src/providers/codex.turns.test.ts \
+      container/agent-runner/src/providers/codex.midturn-delivery.test.ts \
       container/agent-runner/src/providers/codex-app-server.test.ts \
       container/agent-runner/src/providers/codex-contract-parity.test.ts \
       container/agent-runner/src/providers/codex.conformance.test.ts \

@@ -246,6 +246,55 @@ describe('CodexProvider active turns', () => {
     expect(events.filter((event) => event.type === 'result')).toEqual([{ type: 'result', text: 'Done.' }]);
   });
 
+  it('yields each completed agent message as a text event, so a reply written before a tool call is not lost', async () => {
+    const fake = createFakeCodexRuntime();
+    const provider = createCodexProvider({}, fake.runtime);
+    const query = provider.query({ prompt: 'check and report', cwd: '/workspace/agent' });
+    const events: ProviderEvent[] = [];
+    const collect = collectEvents(query.events, events);
+
+    await waitFor(() => fake.startCalls.length === 1);
+    const ids = { threadId: 'thread-1', turnId: 'turn-1' };
+    fake.notify('item/completed', {
+      ...ids,
+      item: { type: 'agentMessage', text: '<message to="main">Checking now.</message>' },
+    });
+    fake.notify('item/completed', { ...ids, item: { type: 'commandExecution', command: 'ls' } });
+    fake.notify('item/completed', {
+      ...ids,
+      item: { type: 'agentMessage', text: '<message to="main">All clear.</message>' },
+    });
+    query.end();
+    fake.notify('turn/completed', { turn: {} });
+    await collect;
+
+    expect(events.filter((event) => event.type === 'text')).toEqual([
+      { type: 'text', text: '<message to="main">Checking now.</message>' },
+      { type: 'text', text: '<message to="main">All clear.</message>' },
+    ]);
+  });
+
+  it("does not yield a sub-agent's message as this turn's text", async () => {
+    const fake = createFakeCodexRuntime();
+    const provider = createCodexProvider({}, fake.runtime);
+    const query = provider.query({ prompt: 'delegate', cwd: '/workspace/agent' });
+    const events: ProviderEvent[] = [];
+    const collect = collectEvents(query.events, events);
+
+    await waitFor(() => fake.startCalls.length === 1);
+    // A sub-agent's items arrive on the same app-server connection, under its own thread.
+    fake.notify('item/completed', {
+      threadId: 'child-thread',
+      turnId: 'child-turn',
+      item: { type: 'agentMessage', text: '<message to="main">From the sub-agent.</message>' },
+    });
+    query.end();
+    fake.notify('turn/completed', { turn: {} });
+    await collect;
+
+    expect(events.filter((event) => event.type === 'text')).toEqual([]);
+  });
+
   it('ends the turn immediately with the real cause when the app-server dies mid-turn', async () => {
     const fake = createFakeCodexRuntime();
     const provider = createCodexProvider({}, fake.runtime);

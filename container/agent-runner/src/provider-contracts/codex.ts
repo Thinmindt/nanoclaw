@@ -43,7 +43,7 @@ export const codexRuntimeContract: ProviderRuntimeContract & {
   },
   lifecycle: { beforeQuery: writeCodexRuntimeFiles },
   history: { afterExchange: archiveCodexExchange },
-  textDelivery: 'result',
+  textDelivery: 'mid-turn-complete',
   commands: { formatting: 'xml' },
 };
 

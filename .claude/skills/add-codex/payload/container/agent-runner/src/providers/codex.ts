@@ -328,8 +328,15 @@ async function* runOneTurn(
       }
       case 'item/completed': {
         const item = params.item as { type?: string; text?: string; savedPath?: string } | undefined;
-        if (item?.type === 'agentMessage' && item.text) resultText = item.text;
         const { threadId: itemThread, turnId: itemTurn } = params as { threadId?: string; turnId?: string };
+        // Each completed message is its own segment for the poll loop's
+        // mid-turn door, so one written before a tool call is delivered
+        // even though resultText keeps only one of them. A sub-agent's
+        // messages share this connection under their own thread.
+        if (item?.type === 'agentMessage' && item.text && itemThread === threadId) {
+          resultText = item.text;
+          buffer.push({ type: 'text', text: item.text });
+        }
         if (item?.type === 'imageGeneration' && item.savedPath && itemThread && itemTurn) {
           onImageSaved(item.savedPath, itemThread, itemTurn);
         }
