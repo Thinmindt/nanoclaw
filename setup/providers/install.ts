@@ -87,15 +87,6 @@ export async function applyProviderSkill(
         skipEffects: ['build', 'test', 'external'],
         resolveDependencyCommand: (request) => portableDependencyCommand(projectRoot, bunOnHost, request),
         exec: (cmd) => execSync(cmd, { cwd: projectRoot, stdio: 'pipe', encoding: 'utf8' }),
-        // Fork-aware: reuse the existing resolver (handles upstream/fork remotes and
-        // the auto-add-upstream fallback) instead of assuming `origin` — same call
-        // setup/lib/skill-driver.ts makes for the `channels` branch.
-        resolveRemote: () =>
-          execSync('source setup/lib/channels-remote.sh; resolve_channels_remote', {
-            cwd: projectRoot,
-            shell: '/bin/bash',
-            encoding: 'utf8',
-          }).trim(),
       }),
     warnSetupCommit,
   );

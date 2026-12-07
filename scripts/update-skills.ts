@@ -6,6 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { applySkill, fullyApplied, type DependencyCommandRequest } from './skill-apply.js';
 import { parseDirectives, type Directive } from './skill-directives.js';
 import { pinnedBunVersion } from './provider-contract-verifier.js';
+import { resolveRegistryRemote } from './registry-remote.js';
+
+// scripts/test-registry-skills.ts imports it from here.
+export { resolveRegistryRemote };
 
 export type InstalledSkillKind = 'channel' | 'provider' | 'gateway';
 
@@ -67,14 +71,6 @@ function git(root: string, args: string[]): string {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
-}
-
-function tryGit(root: string, args: string[]): string {
-  try {
-    return git(root, args);
-  } catch {
-    return '';
-  }
 }
 
 function readImports(file: string): string[] {
@@ -200,28 +196,6 @@ export function detectInstalledSkills(root: string): InstalledSkill[] {
       kind: 'provider' as const,
     })),
   ].sort((a, b) => a.skillName.localeCompare(b.skillName));
-}
-
-export function resolveRegistryRemote(root: string, branch: string): string {
-  const override = process.env.NANOCLAW_REGISTRY_REMOTE ?? process.env.NANOCLAW_CHANNELS_REMOTE;
-  if (override) {
-    const remotes = git(root, ['remote']).split('\n').filter(Boolean);
-    if (!remotes.includes(override)) throw new Error(`Registry remote ${override} does not exist`);
-    if (!tryGit(root, ['ls-remote', '--heads', override, branch])) {
-      throw new Error(`Registry remote ${override} has no ${branch} branch`);
-    }
-    return override;
-  }
-
-  const remotes = git(root, ['remote'])
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const ordered = remotes.includes('origin') ? ['origin', ...remotes.filter((remote) => remote !== 'origin')] : remotes;
-  for (const remote of ordered) {
-    if (tryGit(root, ['ls-remote', '--heads', remote, branch])) return remote;
-  }
-  throw new Error(`No configured remote carries the ${branch} registry branch`);
 }
 
 export async function refreshInstalledSkills(

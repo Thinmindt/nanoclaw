@@ -38,6 +38,7 @@ import { pathToFileURL } from 'node:url';
 
 import { gitFetchBranchCommand } from '../../scripts/git-fetch-branch.js';
 import { gitShowToFileCommand } from '../../scripts/git-show-to-file.js';
+import { resolveRegistryRemote } from '../../scripts/registry-remote.js';
 import * as setupLog from '../logs.js';
 import { brightSelect } from '../lib/bright-select.js';
 import { confirmThenOpen } from '../lib/browser.js';
@@ -166,30 +167,6 @@ function hostVersion(root: string): string | undefined {
 }
 
 /**
- * Mirror of the skill engine's remote resolution (defaultResolveRemote in
- * scripts/skill-apply.ts): NANOCLAW_CHANNELS_REMOTE override first, else the
- * first remote (origin preferred) that has the channels branch, else origin.
- */
-function resolveChannelsRemote(exec: (command: string) => string): string {
-  const override = process.env.NANOCLAW_CHANNELS_REMOTE;
-  if (override) return override;
-  const cap = (command: string): string => {
-    try {
-      return exec(command);
-    } catch {
-      return '';
-    }
-  };
-  const remotes = cap('git remote')
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const ordered = remotes.includes('origin') ? ['origin', ...remotes.filter((r) => r !== 'origin')] : remotes;
-  for (const r of ordered) if (cap(`git ls-remote --heads ${r} ${CHANNELS_BRANCH}`).trim()) return r;
-  return 'origin';
-}
-
-/**
  * Ensure the provisioning core is present in the tree, then import it.
  * Already installed (the add-slack payload carries it) → plain import, no
  * fetch. Absent → materialize that one file from the channels branch exactly
@@ -209,7 +186,8 @@ export async function loadProvisioningCore(deps: BootstrapDeps = {}): Promise<Pr
         root,
         'slack provisioning core',
         async () => {
-          const resolved = resolveChannelsRemote(exec);
+          // A miss throws RegistryRemoteError; the catch below logs it as this step's ERROR in the setup log.
+          const resolved = resolveRegistryRemote(root, CHANNELS_BRANCH, exec);
           exec(gitFetchBranchCommand(resolved, CHANNELS_BRANCH));
           fs.mkdirSync(path.dirname(modulePath), { recursive: true });
           exec(

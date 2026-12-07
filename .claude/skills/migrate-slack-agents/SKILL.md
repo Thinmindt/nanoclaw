@@ -122,12 +122,12 @@ structured result to report `success: true` and `refreshed`. That refreshes the
 barrel-registered `/add-slack` payload; it deliberately does not install
 companion skills, credentials, wirings, or restarts.
 
-Resolve the remote that points at `nanocoai/nanoclaw` the same fork-aware way
-`/update-skills` does; do not assume it is `origin`. Fetch, but never merge:
+Use the remote that refresh copied from, `remotes.channels` in its JSON
+result; do not assume it is `origin`. If the result has no `remotes.channels`,
+ask the same rule `/update-skills` uses. Fetch, but never merge:
 
 ```bash
-source setup/lib/channels-remote.sh
-channels_remote="$(resolve_channels_remote)"
+channels_remote="$(pnpm exec tsx scripts/registry-remote.ts)"   # when the JSON has no remotes.channels
 git fetch "$channels_remote" channels
 ```
 

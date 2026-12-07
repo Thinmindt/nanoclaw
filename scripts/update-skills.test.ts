@@ -264,6 +264,25 @@ describe('registry refresh end to end', () => {
     expect(fs.readFileSync(path.join(install, 'src/channels/demo.ts'), 'utf8')).toContain('upstream-current');
   });
 
+  it('fails the refresh, naming the probes it ran, when no remote carries the registry branch', async () => {
+    const origin = temp('nanoclaw-skills-no-registry-origin-');
+    run(origin, 'git', ['init', '-q', '--bare']);
+    const root = temp('nanoclaw-skills-no-registry-');
+    run(root, 'git', ['init', '-q']);
+    run(root, 'git', ['remote', 'add', 'origin', origin]);
+    write(root, 'src/channels/index.ts', "import './cli.js';\nimport './demo.js';\n");
+    write(root, '.claude/skills/add-demo/SKILL.md', '```nc:copy from-branch:channels\nsrc/channels/demo.ts\n```\n');
+
+    const report = await refreshInstalledSkills(root);
+
+    // The engine bounces the copy, and the refresh reports the bounce as the skill's failure.
+    expect(report.success).toBe(false);
+    expect(report.skills[0]).toMatchObject({ name: 'demo', status: 'failed' });
+    expect(report.skills[0].errors.join('\n')).toContain(
+      'engine could not apply (No remote carries the channels branch (ran: git remote; git ls-remote --heads origin channels).',
+    );
+  });
+
   it('refreshes an included gateway skill that detection cannot see, code only', async () => {
     const root = temp('nanoclaw-skills-gateway-');
     write(root, 'src/gateway-providers/installed.ts', '// barrel\n');
