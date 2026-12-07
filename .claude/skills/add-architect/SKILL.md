@@ -72,19 +72,26 @@ ncl groups config get --id <group-id>
 A Fable run is a helper started with model `fable`, by the seat's own rule; a helper started with
 no model runs on the seat's. Use the same model id family the install's other agents show.
 
-### 5. Mount the repositories
+### 5. Mount the repositories and the scratch folder
 
-The agent expects one mount, `/workspace/extra/repos/`, holding one read-only mirror per project
+The agent expects two mounts. `/workspace/extra/repos/` holds one read-only mirror per project
 (a bare mirror or a plain clone, named as the Project Manager's `projects.md` lists them). The
-owner refreshes and scans the mirrors on the host; the Architect sees snapshots. Allow the host
-path once, following `/manage-mounts`, read-only, then attach it:
+owner refreshes and scans the mirrors on the host; the Architect sees snapshots.
+`/workspace/extra/scratch/` is where it clones a mirror for each run; create an empty
+`<scratch root>/<seat folder>` on the host for it.
+
+Allow the repos path once, following `/manage-mounts`, read-only. Allow the scratch root once,
+read-write: any later `--rw` row under that root is then writable with no further allowlist
+change. Then attach both:
 
 ```bash
 ncl groups config add-mount --id <group-id> --host <repos path> --container repos --ro
+ncl groups config add-mount --id <group-id> --host <scratch root>/<seat folder> --container scratch --rw
 ncl groups restart --id <group-id>
 ```
 
-No workbench mount: the Architect never sees the Project Manager's working files. No exports.
+Scratch is the one writable mount. No workbench mount: the Architect never sees the Project
+Manager's working files. No exports.
 
 Then run `/check-new-agent` for this group: CLI scope `group`, a gateway identity with the model
 credential only (no web egress rule of any kind), and the dashboard-port probe.
@@ -141,6 +148,9 @@ the fork's edits listed in the template README; the test says when a web instruc
   `ls templates/engineering/architect/plugin.json` must exist.
 - **The agent says the repository is missing**: the mount in step 5 is not attached, the group
   was not restarted, or the mirror's folder name differs from the one the request used.
+- **The agent has no scratch mount** (it cannot clone a mirror): the scratch line in step 5 was
+  not run, or the group was not restarted; `ncl groups config get --id <group-id>` lists
+  `additional_mounts`.
 - **A run never finishes**: the Scout's answer did not arrive. Check `ncl sessions list` for the
   Scout, and `logs/nanoclaw.log` for an `a2a-gate` refusal; the Architect gets a note on refusal
   and should have rephrased. After three rounds the run finishes with gaps named.

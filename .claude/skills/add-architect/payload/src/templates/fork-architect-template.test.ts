@@ -4,8 +4,9 @@
  * promise: the agent has no web path. It must load through the real
  * `parseTemplate` with nothing skipped, declare no MCP server and no task,
  * link only to files that exist, route all three modes, and tell its Tech
- * lead to ask the Scout rather than search. Installed by the add-architect
- * skill; removed with it.
+ * lead to ask the Scout rather than search. The add-architect skill must
+ * mount `repos` read-only and `scratch`, where the template clones, read-write.
+ * Installed by the add-architect skill; removed with it.
  */
 import fs from 'fs';
 import path from 'path';
@@ -15,6 +16,7 @@ import { parseTemplate } from './parse.js';
 
 const TEMPLATE_DIR = path.resolve(__dirname, '../../templates/engineering/architect');
 const REFS = path.join(TEMPLATE_DIR, 'skills', 'architecture', 'references');
+const INSTALL_SKILL = path.resolve(__dirname, '../../.claude/skills/add-architect/SKILL.md');
 
 describe('fork template: engineering/architect', () => {
   it('loads through the plugin reader with every component accepted', () => {
@@ -69,7 +71,18 @@ describe('fork template: engineering/architect', () => {
     expect(brief).toContain('Scout');
     expect(brief).not.toMatch(/web research/);
   });
+
+  it('is installed with the repositories read-only and scratch read-write', () => {
+    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual({ repos: '--ro', scratch: '--rw' });
+  });
 });
+
+/** Each `add-mount` line's container name and its access flag, if any. */
+function mountFlags(skill: string): Record<string, string | undefined> {
+  return Object.fromEntries(
+    [...skill.matchAll(/add-mount .*--container (\S+)(?: (--r[ow]))?$/gm)].map(([, name, flag]) => [name, flag]),
+  );
+}
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

@@ -76,7 +76,7 @@ Allow the three host paths once, following `/manage-mounts`: the workbench read-
 two read-only. Then attach them to the group:
 
 ```bash
-ncl groups config add-mount --id <group-id> --host <workbench path> --container workbench
+ncl groups config add-mount --id <group-id> --host <workbench path> --container workbench --rw
 ncl groups config add-mount --id <group-id> --host <repos path>     --container repos --ro
 ncl groups config add-mount --id <group-id> --host <exports path>   --container exports --ro
 ncl groups restart --id <group-id>
@@ -140,6 +140,10 @@ task file's `schedule:` line as well.
   templates/engineering/project-manager/plugin.json` must exist.
 - **The agent says the workbench is missing**: the mount in step 5 is not attached or the group
   was not restarted; `ncl groups config get --id <group-id>` lists `additional_mounts`.
+- **The agent says it cannot commit to the workbench**: the workbench row is read-only. Re-run
+  the step 5 workbench line with `--rw`, giving `--host` exactly as `config get` shows it, then
+  restart the group. A re-add replaces the row only when the host path matches the stored one as
+  typed; any other spelling adds a second row.
 - **`send_message` to `architect` drops with "unknown destination"**: step 6 was not run for
   this pair, or the target group id is wrong.
 - **The tasks never fire**: they ship paused; the first iteration resumes them when the owner

@@ -3,7 +3,9 @@
  * against drift in NanoClaw's plugin reader: the template must load through the
  * real `parseTemplate` with nothing skipped, its tasks must pass the real
  * scheduling validation, and its form parser must keep only the fixed fields.
- * Installed by the add-project-manager skill; removed with it.
+ * The add-project-manager skill must mount `workbench` read-write and `repos`
+ * and `exports` read-only. Installed by the add-project-manager skill; removed
+ * with it.
  */
 import { spawnSync } from 'child_process';
 import fs from 'fs';
@@ -14,6 +16,7 @@ import { parseTemplate } from './parse.js';
 import { prepareTemplateTasks } from './tasks.js';
 
 const TEMPLATE_DIR = path.resolve(__dirname, '../../templates/engineering/project-manager');
+const INSTALL_SKILL = path.resolve(__dirname, '../../.claude/skills/add-project-manager/SKILL.md');
 
 describe('fork template: engineering/project-manager', () => {
   it('loads through the plugin reader with every component accepted', () => {
@@ -81,7 +84,22 @@ describe('fork template: engineering/project-manager', () => {
     const notAForm = spawnSync(process.execPath, [script], { input: 'hello\n', encoding: 'utf-8' });
     expect(notAForm.status).toBe(1);
   });
+
+  it('is installed with the workbench read-write and the repositories and exports read-only', () => {
+    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual({
+      workbench: '--rw',
+      repos: '--ro',
+      exports: '--ro',
+    });
+  });
 });
+
+/** Each `add-mount` line's container name and its access flag, if any. */
+function mountFlags(skill: string): Record<string, string | undefined> {
+  return Object.fromEntries(
+    [...skill.matchAll(/add-mount .*--container (\S+)(?: (--r[ow]))?$/gm)].map(([, name, flag]) => [name, flag]),
+  );
+}
 
 function walk(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
