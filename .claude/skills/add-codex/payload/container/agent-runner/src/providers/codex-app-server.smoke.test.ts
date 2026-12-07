@@ -142,6 +142,62 @@ async function startConversation(planted: string, folder: 'working' | 'above') {
   }
 }
 
+/**
+ * The first model request of a new conversation under a ChatGPT login whose id token claims
+ * `plan` (none when undefined), as text. A model provider on localhost that uses the ChatGPT
+ * login receives it; Codex declares the tools it offers inside that request.
+ */
+async function firstModelRequest(plan: string | undefined): Promise<string> {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-plan-'));
+  let received = (_body: string) => {};
+  const body = new Promise<string>((resolve) => (received = resolve));
+  const stub = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: async (req) => {
+      if (req.method === 'POST' && new URL(req.url).pathname === '/v1/responses') received(await req.text());
+      return new Response('{}', { status: 404 });
+    },
+  });
+  const home = process.env.HOME;
+  process.env.HOME = path.join(root, 'home');
+  writeCodexConfigToml({});
+  const codexHome = path.join(process.env.HOME, '.codex');
+  const config = path.join(codexHome, 'config.toml');
+  fs.writeFileSync(
+    config,
+    `chatgpt_base_url = "http://127.0.0.1:${stub.port}/backend-api/"\nmodel_provider = "stub"\n` +
+      `${fs.readFileSync(config, 'utf8')}\n[model_providers.stub]\nname = "stub"\n` +
+      `base_url = "http://127.0.0.1:${stub.port}/v1"\nwire_api = "responses"\nrequires_openai_auth = true\n`,
+  );
+  const claims = { chatgpt_account_id: 'acct', ...(plan ? { chatgpt_plan_type: plan } : {}) };
+  const token = [{ alg: 'none' }, { exp: 4102444800, 'https://api.openai.com/auth': claims }]
+    .map((part) => Buffer.from(JSON.stringify(part)).toString('base64url'))
+    .join('.');
+  fs.writeFileSync(
+    path.join(codexHome, 'auth.json'),
+    JSON.stringify({
+      auth_mode: 'chatgpt',
+      tokens: { id_token: `${token}.x`, access_token: `${token}.x`, refresh_token: 'x', account_id: 'acct' },
+      last_refresh: new Date().toISOString(),
+    }),
+  );
+
+  const server = spawnCodexAppServer();
+  try {
+    await initializeCodexAppServer(server);
+    const workdir = path.join(root, 'work');
+    fs.mkdirSync(workdir);
+    const threadId = await startOrResumeCodexThread(server, undefined, { cwd: workdir });
+    await startCodexTurn(server, { threadId, inputText: 'hello', cwd: workdir });
+    return await body;
+  } finally {
+    killCodexAppServer(server);
+    stub.stop();
+    process.env.HOME = home;
+  }
+}
+
 // Runs the pinned codex binary, so only inside the agent image, with CODEX_SMOKE=1
 // (.github/workflows/codex-smoke.yml). No network or login needed: SessionStart
 // hooks run at the first turn, before its model request.
@@ -242,6 +298,19 @@ async function startConversation(planted: string, folder: 'working' | 'above') {
       image_generation: true,
     });
   });
+
+  // Codex hides its image tool from a "free" plan claim (nanoclaw-84). The gateway's ChatGPT
+  // stand-in made one up; the host now drops it (withoutPlanClaim), so a turn offers the tool.
+  it.each([
+    ['offers its image tool to a login with no plan claim', undefined, true],
+    ['hides it from a login that claims a free plan, the control', 'free', false],
+  ])(
+    '%s',
+    async (_case, plan, offered) => {
+      expect((await firstModelRequest(plan)).includes('image_gen__imagegen')).toBe(offered);
+    },
+    60_000,
+  );
 
   it('refuses the web search the agent asks for', async () => {
     writeCodexConfigToml({});
