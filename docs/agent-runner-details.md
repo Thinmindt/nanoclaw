@@ -588,16 +588,20 @@ written by the host) resolves the name to routing fields.
 }
 ```
 
-Implementation: `resolveRouting(to)` looks up the destination. A channel destination gets its
-`thread_id` from `resolveDestinationThread` (`db/session-routing.ts`): the thread of the message
-being answered (the reply stamp the poll loop publishes in `session_state` at batch start and again at
-every turn boundary, since the query stays open and later messages are pushed into it) when that message came from the destination channel; otherwise the latest
-`messages_in` row from that channel. The poll loop's `<message to>` deliveries use the same resolver with the batch's routing
-context, so all explicit sends thread identically, and a message arriving mid-turn from another
-thread cannot pull the reply away. `session_routing.thread_id` is never consulted — it is null for
-every session that isn't per-thread. An agent destination always gets a null `thread_id`. The tool
-then writes a `messages_out` row with `kind: 'chat'` and content `{ text }`, and returns the new
-`seq` as the message id.
+Implementation: `resolveRouting(to)` looks up the destination, channel or agent, and takes its
+`thread_id` and `in_reply_to` from `resolveDestinationThread` (`db/session-routing.ts`): the thread
+and id of the message being answered (the reply stamp the poll loop publishes in `session_state` at
+batch start and again at every turn boundary, since the query stays open and later messages are
+pushed into it) when that message came from the destination; otherwise the thread and id of the
+latest `messages_in` row from the destination. With nothing from the destination, `in_reply_to` is
+the stamp's id and there is no thread. So when one batch holds messages from two agents, a reply to
+each carries that agent's own message id, and the host routes it to the session that asked. The poll
+loop's `<message to>` deliveries use the same resolver with the batch's routing context, so all
+explicit sends route identically, and a message arriving mid-turn from another thread cannot pull
+the reply away. `session_routing.thread_id` is never consulted — it is null for every session that
+isn't per-thread. Agent rows carry no thread, so an agent destination gets a null `thread_id`. The
+tool then writes a `messages_out` row with `kind: 'chat'` and content `{ text }`, and returns the
+new `seq` as the message id.
 
 #### send_file
 

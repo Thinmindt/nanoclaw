@@ -86,10 +86,12 @@ export interface ReplyRoute {
 /**
  * The reply stamp: the route of the first inbound message in the batch the
  * agent is currently processing. The poll loop publishes it at batch start;
- * MCP tools (`send_message`, `send_file`) read it to thread a reply into the
- * conversation being answered and to stamp `in_reply_to` onto outbound rows so
- * the host's a2a return-path routing can correlate replies back to the
- * originating session.
+ * MCP tools (`send_message`, `send_file`) pass it to `resolveDestinationThread`,
+ * which stamps its thread and id on a send to the destination it came from and
+ * the destination's own latest inbound thread and id on a send anywhere else.
+ * The stamp's id is the fallback when nothing has arrived from the destination.
+ * The `in_reply_to` id lets the host's a2a return-path routing correlate a
+ * reply back to the originating session.
  *
  * This lives in mailbox state because the MCP server runs as a separate stdio
  * subprocess; module state set by the poll loop is invisible to it.

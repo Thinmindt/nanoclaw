@@ -147,9 +147,12 @@ export interface RoutableAgentMessage {
   content: string;
   /**
    * For replies, the id of the inbound message being replied to. The
-   * container's formatter sets this from the first inbound in the batch
-   * (`container/agent-runner/src/formatter.ts`). Used here to route the
-   * reply back to the originating session — see `resolveTargetSession`.
+   * container sets it per destination (`resolveDestinationThread` in
+   * `container/agent-runner/src/db/session-routing.ts`): the batch's first
+   * inbound id (`container/agent-runner/src/formatter.ts`) when that message
+   * came from this agent, else this agent's newest inbound id, else the
+   * batch's. Used here to route the reply back to the originating session —
+   * see `resolveTargetSession`.
    */
   in_reply_to: string | null;
 }
@@ -188,9 +191,8 @@ async function resolveTargetSession(
       origin = srcDb.getInboundSourceSessionId(msg.in_reply_to);
     }
     if (!origin) {
-      // Peer-affinity fallback — covers the case where the container's
-      // outbound write didn't carry in_reply_to (e.g. legacy MCP send_message
-      // path, container running pre-fix code).
+      // Peer-affinity fallback — runs when in_reply_to is null or names a
+      // row with no source session (a channel message, a task run).
       origin = srcDb.getMostRecentPeerSourceSessionId(targetAgentGroupId);
     }
     return origin;
