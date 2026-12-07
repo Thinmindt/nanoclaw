@@ -209,6 +209,29 @@ describe('OneCLI gateway package', () => {
     }
   });
 
+  it('points every TLS client, git included, at the combined CA bundle', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'onecli-ca-'));
+    const readFileSync = fs.readFileSync;
+    const read = vi
+      .spyOn(fs, 'readFileSync')
+      .mockImplementation(((file: fs.PathOrFileDescriptor, options?: never) =>
+        file === '/etc/ssl/cert.pem' ? 'SYSTEM' : readFileSync(file, options)) as typeof fs.readFileSync);
+    try {
+      const contribution = contributionFromConfig(
+        { env: {}, caCertificate: 'CA', caCertificateContainerPath: '/tmp/ca.pem' },
+        'g1',
+        root,
+      );
+      const target = '/tmp/onecli-combined-ca.pem';
+      const combined = contribution.mounts!.find((m) => m.containerPath === target)!;
+      expect(readFileSync(combined.hostPath, 'utf8')).toBe('SYSTEM\nCA\n');
+      expect(contribution.env).toMatchObject({ SSL_CERT_FILE: target, DENO_CERT: target, GIT_SSL_CAINFO: target });
+    } finally {
+      read.mockRestore();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('propagates approval startup failure so core can reconnect', async () => {
     sdk.startApproval.mockImplementationOnce(() => {
       throw new Error('gateway URL unavailable');
