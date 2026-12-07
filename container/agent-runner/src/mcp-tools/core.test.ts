@@ -205,3 +205,45 @@ describe('send_message / send_file — thread for a channel destination', () => 
     expect(await sendBoth()).toEqual([null, null]);
   });
 });
+
+describe('send_message / send_file — in_reply_to for an agent destination', () => {
+  let fsSpies: Array<{ mockRestore(): void }> = [];
+
+  beforeEach(() => {
+    fsSpies = [
+      spyOn(fs, 'existsSync').mockReturnValue(true),
+      spyOn(fs, 'mkdirSync').mockReturnValue(undefined),
+      spyOn(fs, 'copyFileSync').mockReturnValue(undefined),
+    ];
+  });
+
+  afterEach(() => {
+    for (const spy of fsSpies) spy.mockRestore();
+  });
+
+  it('answers each agent of a batch with its own message id', async () => {
+    // One batch holds a message from each of two agents; the stamp is the first's.
+    // A newer message from the first agent arrived mid-turn; the reply still
+    // answers the stamped one.
+    getInboundDb()
+      .prepare(
+        `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
+         VALUES ('other', 'Other', 'agent', NULL, NULL, 'ag-other')`,
+      )
+      .run();
+    seedInbound('from-peer', 'agent', 'ag-peer', null);
+    seedInbound('from-other', 'agent', 'ag-other', null);
+    seedInbound('from-peer-2', 'agent', 'ag-peer', null);
+    publishReplyRoute({ inReplyTo: 'from-peer', channelType: 'agent', platformId: 'ag-peer' });
+
+    await sendMessage.handler({ to: 'other', text: 'hello' });
+    await sendFile.handler({ to: 'other', path: '/tmp/report.txt' });
+    await sendMessage.handler({ to: 'peer', text: 'hello' });
+
+    expect(getUndeliveredMessages().map((m) => [m.platform_id, m.in_reply_to, m.thread_id])).toEqual([
+      ['ag-other', 'from-other', null],
+      ['ag-other', 'from-other', null],
+      ['ag-peer', 'from-peer', null],
+    ]);
+  });
+});

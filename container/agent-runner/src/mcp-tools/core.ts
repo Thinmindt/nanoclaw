@@ -11,7 +11,7 @@ import path from 'path';
 
 import { findByName, getAllDestinations } from '../destinations.js';
 import { getMessageIdBySeq, getRoutingBySeq, writeMessageOut } from '../db/messages-out.js';
-import { getCurrentInReplyTo, getCurrentReplyRoute } from '../db/session-state.js';
+import { getCurrentReplyRoute } from '../db/session-state.js';
 import { resolveDestinationThread } from '../db/session-routing.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
@@ -39,28 +39,36 @@ function destinationList(): string {
 }
 
 /**
- * Resolve a destination name to routing fields.
- *
- * A channel destination is threaded like the poll loop's explicit deliveries:
- * the thread of the message being answered (the published reply stamp) when it
- * came from that channel, else that channel's latest inbound thread. An agent
- * destination never carries a thread.
+ * Resolve a destination name to routing fields, the same way the poll loop's
+ * explicit deliveries do (`sendToDestination`). When the message being answered
+ * (the published reply stamp) came from the destination, the send carries its
+ * thread and id; otherwise the thread and id of the destination's latest
+ * inbound row, so a reply to the second of two agents in one batch answers that
+ * agent's own message. With nothing from the destination, the send carries the
+ * stamp's id and no thread. Agent rows have no thread.
  */
-function resolveRouting(
-  to: string,
-): { channel_type: string; platform_id: string; thread_id: string | null; resolvedName: string } | { error: string } {
+function resolveRouting(to: string):
+  | {
+      channel_type: string;
+      platform_id: string;
+      thread_id: string | null;
+      in_reply_to: string | null;
+      resolvedName: string;
+    }
+  | { error: string } {
   const dest = findByName(to);
   if (!dest) return { error: `Unknown destination "${to}". Known: ${destinationList()}` };
-  if (dest.type === 'channel') {
-    return {
-      channel_type: dest.channelType!,
-      platform_id: dest.platformId!,
-      thread_id:
-        resolveDestinationThread(dest.channelType!, dest.platformId!, getCurrentReplyRoute())?.threadId ?? null,
-      resolvedName: to,
-    };
-  }
-  return { channel_type: 'agent', platform_id: dest.agentGroupId!, thread_id: null, resolvedName: to };
+  const channelType = dest.type === 'channel' ? dest.channelType! : 'agent';
+  const platformId = dest.type === 'channel' ? dest.platformId! : dest.agentGroupId!;
+  const replyRoute = getCurrentReplyRoute();
+  const destRouting = resolveDestinationThread(channelType, platformId, replyRoute);
+  return {
+    channel_type: channelType,
+    platform_id: platformId,
+    thread_id: destRouting?.threadId ?? null,
+    in_reply_to: destRouting?.inReplyTo ?? replyRoute?.inReplyTo ?? null,
+    resolvedName: to,
+  };
 }
 
 export const sendMessage: McpToolDefinition = {
@@ -91,7 +99,7 @@ export const sendMessage: McpToolDefinition = {
     const id = generateId();
     const seq = await writeMessageOut({
       id,
-      in_reply_to: getCurrentInReplyTo(),
+      in_reply_to: routing.in_reply_to,
       kind: 'chat',
       platform_id: routing.platform_id,
       channel_type: routing.channel_type,
@@ -140,7 +148,7 @@ export const sendFile: McpToolDefinition = {
 
     await writeMessageOut({
       id,
-      in_reply_to: getCurrentInReplyTo(),
+      in_reply_to: routing.in_reply_to,
       kind: 'chat',
       platform_id: routing.platform_id,
       channel_type: routing.channel_type,
