@@ -72,6 +72,8 @@ export function contributionFromConfig(
     mount('combined', combined, target);
     env.SSL_CERT_FILE = target;
     env.DENO_CERT = target;
+    // Debian's git uses GnuTLS libcurl, which ignores SSL_CERT_FILE.
+    env.GIT_SSL_CAINFO = target;
   }
   for (const stub of config.credentialStubs ?? []) {
     const content = withoutPlanClaim(stub.content);
