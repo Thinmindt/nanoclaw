@@ -305,7 +305,7 @@ describe('a member named "you"', () => {
     for (const name of [' Y o U ', '(you)', '`you`', 'ｙｏｕ', 'y\u200Dou', 'you\uFE0F', 'you\u3164']) {
       expect(senderName(name)).toBe('member named you');
     }
-    for (const name of ['Young', 'you two', 'Yousef']) expect(senderName(name)).toBe(name);
+    for (const name of ['Young', 'you two', 'Yousef', 'you2']) expect(senderName(name)).toBe(name);
   });
 
   it('renders a <message> with the stand-in', () => {
