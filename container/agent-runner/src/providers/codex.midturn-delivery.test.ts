@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 
-import { getUndeliveredMessages } from './db/messages-out.js';
-import { closeSessionDb, getInboundDb, initTestSessionDb } from './mailbox/sqlite/connection.js';
-import { processQuery } from './poll-loop.js';
-import { codexRuntimeContract } from './provider-contracts/codex.js';
-import type { ProviderEvent } from './providers/types.js';
+import { getUndeliveredMessages } from '../db/messages-out.js';
+import { closeSessionDb, getInboundDb, initTestSessionDb } from '../mailbox/sqlite/connection.js';
+import { processQuery } from '../poll-loop.js';
+import { codexRuntimeContract } from '../provider-contracts/codex.js';
+import type { ProviderEvent } from './types.js';
 
 // A Codex turn as providers/codex.ts yields it: one text event per completed
 // agent message, then a result carrying the last message's text.
