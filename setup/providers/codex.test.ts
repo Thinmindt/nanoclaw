@@ -1890,7 +1890,7 @@ describe('runCodexReauth', () => {
       vi.restoreAllMocks();
     });
 
-    it('leaves Ctrl-C to the login while it runs and takes it back after', async () => {
+    it('runs codex login in a throwaway home with Ctrl-C left to it, and takes both back after', async () => {
       const gw = fakeGateway({ reusable: true });
       const before = process.listenerCount('SIGINT');
       let during = -1;
@@ -1901,6 +1901,10 @@ describe('runCodexReauth', () => {
       await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/did not complete/);
       expect(during).toBe(before + 1);
       expect(process.listenerCount('SIGINT')).toBe(before);
+      const [command, args, options] = mockSpawn.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
+      expect([command, args]).toEqual(['codex', ['login']]);
+      expect(options.env.CODEX_HOME!.startsWith(path.join(os.tmpdir(), 'codex-vault-login-'))).toBe(true);
+      expect(fs.existsSync(options.env.CODEX_HOME!)).toBe(false);
     });
 
     it('names why the Codex CLI would not start and prints the commands to install it', async () => {
