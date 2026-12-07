@@ -11,6 +11,10 @@
  *   2. Else the first remote that carries the branch, origin first.
  *   3. Else a RegistryRemoteError that names the probes it ran and the fix.
  *
+ * A probe that fails (offline, auth, a dead URL) stops it with a
+ * RegistryRemoteError naming that probe: it is never read as "no branch",
+ * which would hand the copy to the next remote.
+ *
  * /update-nanoclaw refreshes skills with upstream's controller, in a staging
  * worktree that has no .env (scripts/update/transaction.ts), so there only the
  * process environment counts.
@@ -32,21 +36,23 @@ export function resolveRegistryRemote(
   root: string,
   branch: string,
   exec: (command: string) => string = (command) =>
-    execSync(command, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString(),
+    execSync(command, { cwd: root, stdio: ['ignore', 'pipe', 'pipe'] }).toString(),
 ): string {
-  const run = (command: string): string => {
-    try {
-      return exec(command);
-    } catch {
-      return '';
-    }
-  };
-  const remotes = run('git remote')
+  const remotes = exec('git remote')
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean);
   const probe = (remote: string) => `git ls-remote --heads ${remote} ${branch}`;
-  const carries = (remote: string) => run(probe(remote)).trim() !== '';
+  // ls-remote prints nothing for a missing branch, so a throw is a failed probe.
+  const carries = (remote: string): boolean => {
+    try {
+      return exec(probe(remote)).trim() !== '';
+    } catch (err) {
+      throw new RegistryRemoteError(
+        `Could not check remote ${remote}: ${probe(remote)} failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  };
 
   const setting =
     process.env.NANOCLAW_REGISTRY_REMOTE ||

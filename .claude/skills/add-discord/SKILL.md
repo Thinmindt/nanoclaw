@@ -33,10 +33,12 @@ it; step 5 runs it.
 Every install path copies from the first remote that carries `channels`,
 origin first, so a fork that carries its own `channels` branch (for example,
 adapter changes not yet upstream) on origin copies its own adapter. To pick
-another remote, set `NANOCLAW_REGISTRY_REMOTE=<remote>` in `.env`; the process
-environment overrides it, and is the only place `/update-nanoclaw`'s refresh
-reads it. A remote it names that does not exist or has no `channels` branch
-stops the copy with an error.
+another remote, set `NANOCLAW_REGISTRY_REMOTE=<remote>` in `.env`.
+`NANOCLAW_REGISTRY_REMOTE`, or the older `NANOCLAW_CHANNELS_REMOTE`, in the
+process environment overrides `.env`, so remove an old export from the login
+profile when the setting moves to `.env`. The environment is the only place
+`/update-nanoclaw`'s refresh reads. A remote named that does not exist or has
+no `channels` branch stops the copy with an error.
 
 ### 2. Register the adapter
 

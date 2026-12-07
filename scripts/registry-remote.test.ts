@@ -137,14 +137,19 @@ describe('resolveRegistryRemote', () => {
     );
   });
 
-  it('moves on to the next remote when a probe fails, as an unreachable origin does', () => {
-    const git = fakeGit(['origin', 'upstream'], ['upstream']);
+  it('stops on a probe that fails, naming it and its error, rather than reading it as no branch', () => {
+    const git = fakeGit(['origin', 'upstream'], ['origin', 'upstream']);
     const exec = (command: string) => {
-      if (command.includes(' origin ')) throw new Error('could not read from remote repository');
+      if (command === 'git ls-remote --heads origin channels') throw new Error('Could not resolve host: github.com');
       return git(command);
     };
+    const failed = 'git ls-remote --heads origin channels failed: Could not resolve host: github.com';
 
-    expect(resolveRegistryRemote(sandbox, 'channels', exec)).toBe('upstream');
+    // An unreachable origin does not hand the copy to upstream.
+    expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(failed);
+    // A named remote that cannot be reached is not reported as lacking the branch.
+    write(sandbox, '.env', 'NANOCLAW_REGISTRY_REMOTE=origin\n');
+    expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(failed);
   });
 
   it('names the probes it ran and the fix when no remote carries the branch', () => {

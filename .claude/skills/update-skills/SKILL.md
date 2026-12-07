@@ -40,7 +40,8 @@ the user's repo and whose official source is `upstream` works without
 special handling.
 `NANOCLAW_REGISTRY_REMOTE=<name>`, in `.env` or the process environment (which
 wins), is an explicit override and is validated before use. When no remote
-carries the branch, the skill fails with an error naming the remotes it checked.
+carries the branch, or a probe of a remote fails, the skill fails with an error
+naming the `git ls-remote` it ran.
 
 ## 2. Treat the JSON result as a gate
 
