@@ -12,8 +12,8 @@ prompt-injected content.
 
 This skill adds a host-side command, `ncl calendar create-event`, as the only way to write events:
 
-- **No guests possible:** it accepts title, start/end (or all-day), location, description and popup
-  reminders only. Guest-like and unknown fields are refused, and the request body never carries attendees
+- **No guests possible:** it accepts title, start/end (or all-day), location, description, popup
+  reminders and a repeat rule only. Guest-like and unknown fields are refused, and the request body never carries attendees
   or conference data. It always posts with `sendUpdates=none`.
 - **One calendar, chosen agents:** it writes only to `CALENDAR_TOOL_CALENDAR_ID`, and only for agent groups
   in `CALENDAR_TOOL_AGENT_GROUPS`.
@@ -23,7 +23,9 @@ This skill adds a host-side command, `ncl calendar create-event`, as the only wa
   be bypassed.
 - **Bounds:** events last at most 14 days, can't start in the past, and start at most a year ahead. Text
   lengths are capped, with at most 5 reminders. For all-day events, `--end` is the last day, inclusive.
-  Events are tagged `createdBy: nanoclaw-calendar-tool`.
+  A repeating event (`--recurrence`, an RRULE such as `FREQ=WEEKLY;BYDAY=WE;COUNT=8`) takes DAILY, WEEKLY,
+  MONTHLY or YEARLY with INTERVAL, BYDAY, BYMONTHDAY and exactly one of COUNT or UNTIL, and must end within
+  366 days of its start; anything else is refused. Events are tagged `createdBy: nanoclaw-calendar-tool`.
 - **Rate limit:** the gateway allows at most `CALENDAR_TOOL_RATE_LIMIT_PER_HOUR` (default 20) event
   creations an hour, enforced outside the agent.
 - **Works under `cli_scope=group`:** the command names no CLI resource, so the group-scope whitelist doesn't
@@ -154,7 +156,8 @@ The event appears on the chosen calendar; delete it afterwards. Then tell the ag
 example in its memory or instructions:
 
 > Create calendar events with `ncl calendar create-event --title … --start 2026-10-20T15:00 [--end …]
-> [--all-day] [--location …] [--description …] [--reminders 60,1440]`. For an all-day event, `--start` and
+[--all-day] [--location …] [--description …] [--reminders 60,1440] [--recurrence FREQ=WEEKLY;BYDAY=WE;COUNT=8]`.
+> A repeat rule must end within a year of the start. For an all-day event, `--start` and
 > `--end` are dates and `--end` is the last day, inclusive. It writes to one calendar and can't
 > add guests or send invitations. It is the only way to add events: never ask the operator to loosen the
 > gateway's Calendar rules. If the tool fails, report the error, and offer a Google Calendar add link

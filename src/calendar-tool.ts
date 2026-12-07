@@ -29,11 +29,21 @@ export const MAX_REMINDERS = 5;
 export const MAX_REMINDER_MINUTES = 40320; // four weeks, Google's own ceiling
 export const MAX_EVENT_DAYS = 14;
 export const MAX_DAYS_AHEAD = 366;
+export const MAX_INTERVAL = 12;
 /** Marker on every event this tool creates, so later edit/delete can be limited to its own events. */
 export const CREATED_BY = 'nanoclaw-calendar-tool';
 
 /** Canonical keys, as CLI dispatch spells them (`--all-day` arrives as `all_day`). */
-const ALLOWED_FIELDS = new Set(['title', 'start', 'end', 'all_day', 'location', 'description', 'reminders']);
+const ALLOWED_FIELDS = new Set([
+  'title',
+  'start',
+  'end',
+  'all_day',
+  'location',
+  'description',
+  'reminders',
+  'recurrence',
+]);
 /**
  * Keys the CLI framework may add that carry no event data. Dispatch auto-fills `agent_group_id` and
  * `group` for group-scoped agents; the caller's group is taken from the authenticated context instead.
@@ -58,6 +68,7 @@ export type CalendarEventBody = {
   location?: string;
   description?: string;
   reminders?: { useDefault: false; overrides: { method: 'popup'; minutes: number }[] };
+  recurrence?: string[];
   guestsCanInviteOthers: false;
   guestsCanSeeOtherGuests: false;
   extendedProperties: { private: { createdBy: string } };
@@ -134,6 +145,90 @@ function dateValue(raw: string, field: string): Date {
   return d;
 }
 
+const RRULE_PART_RE = /^([A-Z]+)=([A-Z0-9,]+)$/;
+const RRULE_KEYS = ['FREQ', 'INTERVAL', 'BYDAY', 'BYMONTHDAY', 'COUNT', 'UNTIL'];
+const FREQS = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'];
+const DAY_CODES = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+/** UNTIL's form must match the start's: a date for an all-day event, a UTC date-time otherwise. */
+const UNTIL_DATE_RE = /^(\d{4})(\d{2})(\d{2})$/;
+const UNTIL_UTC_RE = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/;
+
+function whole(value: string, part: string, max: number): number {
+  if (!/^[1-9]\d*$/.test(value) || Number(value) > max) {
+    throw new Error(`--recurrence ${part} must be a whole number from 1 to ${max}`);
+  }
+  return Number(value);
+}
+
+function untilInstant(value: string, allDay: boolean): Date {
+  const m = (allDay ? UNTIL_DATE_RE : UNTIL_UTC_RE).exec(value);
+  if (!m) {
+    throw new Error(
+      allDay
+        ? '--recurrence UNTIL must be a date like 20270101 for an all-day event'
+        : '--recurrence UNTIL must be a UTC time like 20270101T080000Z',
+    );
+  }
+  const [, y, mo, d, h = '00', mi = '00', s = '00'] = m;
+  const at = new Date(Date.UTC(+y, +mo - 1, +d, +h, +mi, +s));
+  // Date.UTC rolls 20270230 over into March; a value that does not read back the same is not a real time.
+  if (at.toISOString() !== `${y}-${mo}-${d}T${h}:${mi}:${s}.000Z`) {
+    throw new Error('--recurrence UNTIL is not a real time');
+  }
+  return at;
+}
+
+/**
+ * Hold a repeat rule to the one grammar this tool allows. Every series ends within MAX_DAYS_AHEAD of its start:
+ * the tool can only create events, so a series that ran on would be the operator's to delete by hand.
+ */
+function checkRecurrence(rule: string, allDay: boolean, start: Date, end: Date, timeZone: string): void {
+  const parts: Record<string, string> = Object.create(null);
+  for (const part of rule.split(';')) {
+    const m = RRULE_PART_RE.exec(part);
+    if (!m) throw new Error('--recurrence must look like FREQ=WEEKLY;BYDAY=WE;COUNT=8');
+    const [, key, value] = m;
+    if (!RRULE_KEYS.includes(key)) throw new Error(`--recurrence cannot use ${key}; allowed: ${RRULE_KEYS.join(', ')}`);
+    if (key in parts) throw new Error(`--recurrence names ${key} more than once`);
+    parts[key] = value;
+  }
+  const { FREQ: freq, INTERVAL, BYDAY, BYMONTHDAY, COUNT, UNTIL } = parts;
+  if (!FREQS.includes(freq)) throw new Error(`--recurrence FREQ must be one of ${FREQS.join(', ')}`);
+  const interval = INTERVAL === undefined ? 1 : whole(INTERVAL, 'INTERVAL', MAX_INTERVAL);
+
+  if (BYDAY !== undefined) {
+    if (freq !== 'WEEKLY') throw new Error('--recurrence BYDAY goes with FREQ=WEEKLY only');
+    const days = BYDAY.split(',');
+    if (!days.every((day) => DAY_CODES.includes(day))) {
+      throw new Error('--recurrence BYDAY takes day codes MO to SU, comma-separated');
+    }
+    const weekday = new Intl.DateTimeFormat('en-US', { timeZone: allDay ? 'UTC' : timeZone, weekday: 'short' })
+      .format(start)
+      .slice(0, 2)
+      .toUpperCase();
+    if (!days.includes(weekday)) throw new Error(`--start falls on ${weekday}, which --recurrence BYDAY leaves out`);
+  }
+  if (BYMONTHDAY !== undefined) {
+    if (freq !== 'MONTHLY') throw new Error('--recurrence BYMONTHDAY goes with FREQ=MONTHLY only');
+    for (const day of BYMONTHDAY.split(',')) whole(day, 'BYMONTHDAY', 31);
+  }
+  // A daily event longer than a day would overlap its own next instance.
+  if (freq === 'DAILY' && end.getTime() - start.getTime() > DAY_MS) {
+    throw new Error('--recurrence FREQ=DAILY needs an event of one day or less');
+  }
+
+  if ((COUNT === undefined) === (UNTIL === undefined)) {
+    throw new Error('--recurrence needs exactly one of COUNT or UNTIL, so the series ends');
+  }
+  if (COUNT !== undefined) {
+    // How far COUNT reaches in a monthly or yearly rule depends on the rule (BYMONTHDAY=31 skips months).
+    if (freq !== 'DAILY' && freq !== 'WEEKLY') throw new Error(`--recurrence FREQ=${freq} takes UNTIL, not COUNT`);
+    whole(COUNT, 'COUNT', Math.floor((freq === 'DAILY' ? MAX_DAYS_AHEAD : 52) / interval));
+  } else if (untilInstant(UNTIL, allDay).getTime() > start.getTime() + MAX_DAYS_AHEAD * DAY_MS) {
+    throw new Error(`--recurrence UNTIL is more than ${MAX_DAYS_AHEAD} days after --start`);
+  }
+}
+
 /**
  * Decide whether an event may be created and build its exact request body.
  * Pure: the clock and time zone come in as arguments.
@@ -159,6 +254,7 @@ export function planCalendarEvent(raw: Record<string, unknown>, now: Date, timeZ
     const allDay = input.all_day === true || input.all_day === 'true';
     const startRaw = text(input.start, 'start', 40, true)!;
     const endRaw = text(input.end, 'end', 40, false);
+    const recurrence = text(input.recurrence, 'recurrence', 200, false);
 
     let start: EventTime;
     let end: EventTime;
@@ -195,6 +291,7 @@ export function planCalendarEvent(raw: Record<string, unknown>, now: Date, timeZ
     if (startInstant.getTime() > now.getTime() + MAX_DAYS_AHEAD * DAY_MS) {
       throw new Error(`--start is more than ${MAX_DAYS_AHEAD} days ahead`);
     }
+    if (recurrence) checkRecurrence(recurrence, allDay, startInstant, endInstant, timeZone);
 
     const body: CalendarEventBody = {
       summary,
@@ -208,6 +305,7 @@ export function planCalendarEvent(raw: Record<string, unknown>, now: Date, timeZ
     if (description) body.description = description;
     if (reminders)
       body.reminders = { useDefault: false, overrides: reminders.map((minutes) => ({ method: 'popup', minutes })) };
+    if (recurrence) body.recurrence = [`RRULE:${recurrence}`];
     return { ok: true, body };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };

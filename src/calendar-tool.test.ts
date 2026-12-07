@@ -154,6 +154,82 @@ describe('planCalendarEvent', () => {
   });
 });
 
+describe('planCalendarEvent --recurrence', () => {
+  it('adds the rule to the body and changes nothing else', () => {
+    // 2026-12-09 is a Wednesday.
+    const input = { title: 'Game night', start: '2026-12-09T19:00' };
+    const single = {
+      summary: 'Game night',
+      start: { dateTime: '2026-12-09T19:00:00', timeZone: TZ },
+      end: { dateTime: '2026-12-10T04:00:00.000Z', timeZone: TZ },
+      guestsCanInviteOthers: false,
+      guestsCanSeeOtherGuests: false,
+      extendedProperties: { private: { createdBy: CREATED_BY } },
+    };
+    expect(plan(input)).toEqual({ ok: true, body: single });
+    expect(plan({ ...input, recurrence: 'FREQ=WEEKLY;BYDAY=WE;COUNT=8' })).toEqual({
+      ok: true,
+      body: { ...single, recurrence: ['RRULE:FREQ=WEEKLY;BYDAY=WE;COUNT=8'] },
+    });
+  });
+
+  it.each([
+    ['DAILY, COUNT at its cap', { start: '2026-12-09T19:00', recurrence: 'FREQ=DAILY;INTERVAL=2;COUNT=183' }],
+    ['WEEKLY on two days', { start: '2026-12-09T19:00', recurrence: 'FREQ=WEEKLY;INTERVAL=12;BYDAY=WE,FR;COUNT=4' }],
+    [
+      'MONTHLY by day of month',
+      { start: '2026-12-09T19:00', recurrence: 'FREQ=MONTHLY;BYMONTHDAY=9;UNTIL=20271209T000000Z' },
+    ],
+    // An all-day start's weekday is its date's, whatever the time zone (midnight UTC is Tuesday in Los Angeles).
+    ['all-day WEEKLY on BYDAY', { start: '2026-12-09', all_day: true, recurrence: 'FREQ=WEEKLY;BYDAY=WE;COUNT=8' }],
+    ['YEARLY, UNTIL at the horizon', { start: '2026-12-09', all_day: true, recurrence: 'FREQ=YEARLY;UNTIL=20271210' }],
+  ])('accepts %s', (_name, input) => {
+    expect(plan({ title: 'x', ...input }).ok).toBe(true);
+  });
+
+  it.each([
+    ['no COUNT or UNTIL', 'FREQ=WEEKLY', /exactly one of COUNT or UNTIL/],
+    ['both COUNT and UNTIL', 'FREQ=WEEKLY;COUNT=2;UNTIL=20270101T000000Z', /exactly one of COUNT or UNTIL/],
+    ['HOURLY', 'FREQ=HOURLY;COUNT=2', /FREQ must be one of/],
+    ['an unknown key', 'FREQ=WEEKLY;BYSETPOS=1;COUNT=2', /cannot use BYSETPOS/],
+    ['a repeated key', 'FREQ=WEEKLY;COUNT=2;COUNT=3', /names COUNT more than once/],
+    ['a malformed part', 'freq=weekly;count=2', /must look like/],
+    ['INTERVAL over 12', 'FREQ=WEEKLY;INTERVAL=13;COUNT=2', /INTERVAL must be a whole number from 1 to 12/],
+    ['an ordinal BYDAY', 'FREQ=WEEKLY;BYDAY=1WE;COUNT=2', /BYDAY takes day codes/],
+    ['BYDAY off WEEKLY', 'FREQ=DAILY;BYDAY=WE;COUNT=2', /BYDAY goes with FREQ=WEEKLY only/],
+    ['a BYMONTHDAY of 0', 'FREQ=MONTHLY;BYMONTHDAY=0;UNTIL=20270101T000000Z', /BYMONTHDAY must be/],
+    ['BYMONTHDAY off MONTHLY', 'FREQ=YEARLY;BYMONTHDAY=9;UNTIL=20270101T000000Z', /BYMONTHDAY goes with FREQ=MONTHLY/],
+    ['COUNT on MONTHLY', 'FREQ=MONTHLY;COUNT=2', /FREQ=MONTHLY takes UNTIL, not COUNT/],
+    ['a DAILY COUNT past the horizon', 'FREQ=DAILY;INTERVAL=2;COUNT=184', /COUNT must be a whole number from 1 to 183/],
+    ['a WEEKLY COUNT past the horizon', 'FREQ=WEEKLY;COUNT=53', /COUNT must be a whole number from 1 to 52/],
+    ['an UNTIL past the horizon', 'FREQ=WEEKLY;UNTIL=20271211T040000Z', /UNTIL is more than 366 days after --start/],
+    ['a date UNTIL on a timed event', 'FREQ=WEEKLY;UNTIL=20270101', /UNTIL must be a UTC time/],
+    ['an UNTIL that is not a real time', 'FREQ=WEEKLY;UNTIL=20270230T000000Z', /UNTIL is not a real time/],
+    ['a start off BYDAY', 'FREQ=WEEKLY;BYDAY=TH;COUNT=2', /--start falls on WE, which --recurrence BYDAY leaves out/],
+    ['an overlong rule', `FREQ=WEEKLY;BYDAY=${'WE,'.repeat(70)}WE;COUNT=2`, /--recurrence is longer than 200/],
+  ])('refuses %s before building a body', (_name, recurrence, error) => {
+    expect(plan({ title: 'x', start: '2026-12-09T19:00', recurrence })).toEqual({
+      ok: false,
+      error: expect.stringMatching(error),
+    });
+  });
+
+  it('refuses a timed UNTIL on an all-day event', () => {
+    expect(
+      plan({ title: 'x', start: '2026-12-09', all_day: true, recurrence: 'FREQ=WEEKLY;UNTIL=20270101T000000Z' }),
+    ).toEqual({
+      ok: false,
+      error: expect.stringMatching(/UNTIL must be a date like 20270101 for an all-day event/),
+    });
+  });
+
+  it('refuses a DAILY rule on an event longer than a day', () => {
+    expect(
+      plan({ title: 'x', start: '2026-12-09', end: '2026-12-10', all_day: true, recurrence: 'FREQ=DAILY;COUNT=2' }),
+    ).toEqual({ ok: false, error: expect.stringMatching(/FREQ=DAILY needs an event of one day or less/) });
+  });
+});
+
 describe('readCalendarToolConfig', () => {
   const full = {
     CALENDAR_TOOL_CALENDAR_ID: 'abc@group.calendar.google.com',
