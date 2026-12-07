@@ -152,8 +152,12 @@ Consecutive failed runs delay the next recurring run by 2, 4, 8, 16, 32, then
 60 minutes. Further failures stay at the 60-minute delay.
 
 After eight consecutive failed runs, NanoClaw pauses the series and writes the
-reason to its run log. `ncl tasks get <task-id>` shows the failed-run count
-and the run log; find the cause there, fix it, then resume the task:
+reason to its run log. `ncl tasks get <task-id>` shows the task's script and
+the end of its run log, where an agent run that ended in an error logged that
+error. A script error, or a run that crashed, leaves no line there: run the
+script by hand to see its error; a crash is in the host's log. Its
+`failed_runs` is the series' total, not the run of eight. Fix the cause, then
+resume the task:
 
 ```bash
 ncl tasks resume <task-id> --group <agent-group-id>

@@ -82,7 +82,7 @@ export async function handleRecurrence(inDb: InboundMailbox, session: Session): 
         await appendHostTaskNote(
           session.agent_group_id,
           msg.seriesId,
-          `auto-paused after ${scriptFails} consecutive failed runs (host; a pre-task script error or a failed agent run); see \`ncl tasks get ${msg.seriesId}\` for the cause, then \`ncl tasks resume ${msg.seriesId}\``,
+          `auto-paused after ${scriptFails} consecutive failed runs (host; a run fails on a pre-task script error or a failed agent run). \`ncl tasks get ${msg.seriesId}\` shows the script and this log, where an agent run's error is logged; a script error or a crashed run leaves no line, so run the script by hand. Then \`ncl tasks resume ${msg.seriesId}\``,
         );
         log.warn('Task series auto-paused: consecutive failed runs', {
           seriesId: msg.seriesId,
