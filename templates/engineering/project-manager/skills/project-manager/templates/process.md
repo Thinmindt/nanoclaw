@@ -11,8 +11,8 @@ that has not helped in a while is a candidate for dropping.
 
 - **Iteration length:** one week.
 - **Iteration post:** Sunday 10:00, on the `iteration-post` scheduled task.
-- **Nightly pass:** 01:00 daily, on the `nightly-pass` scheduled task. Writes the workbench only;
-  nothing is posted at night.
+- **Nightly pass:** 01:00 daily, on the `nightly-pass` scheduled task. Writes the workbench only
+  and posts nothing but the upgrade-marker line (step 6 of the skill's `nightly-pass` reference).
 
 The two times live in the scheduled tasks, so changing a time here is only half the change: the
 owner also changes the task (`ncl tasks update <id> --recurrence "<cron>"`, or the schedule in the
