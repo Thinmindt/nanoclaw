@@ -144,18 +144,23 @@ For an intentionally frequent task that has no script, see the explicit
 override in `ncl tasks create --help` and confirm the token and quota cost
 before using it.
 
-## Script failures
+## Failed runs
 
-A timeout, nonzero exit, missing decision, or invalid JSON counts as a failed
-run. Consecutive failures delay the next recurring run by 2, 4, 8, 16, 32,
-then 60 minutes. Further failures stay at the 60-minute delay.
+A run fails when its script errors (a timeout, nonzero exit, missing decision,
+or invalid JSON) or when the agent's run fails. Either cause counts.
+Consecutive failed runs delay the next recurring run by 2, 4, 8, 16, 32, then
+60 minutes. Further failures stay at the 60-minute delay.
 
-After eight consecutive failures, NanoClaw pauses the series and writes the
-reason to its run log. Fix the script, test it, then resume the task:
+After eight consecutive failed runs, NanoClaw pauses the series and writes the
+reason to its run log. `ncl tasks get <task-id>` shows the failed-run count
+and the run log; find the cause there, fix it, then resume the task:
 
 ```bash
 ncl tasks resume <task-id> --group <agent-group-id>
 ```
+
+An agent running the command from its own container leaves `--group` off; its
+own group is filled in.
 
 A valid `wakeAgent: false` decision is a successful run. It does not trigger
 failure backoff.
