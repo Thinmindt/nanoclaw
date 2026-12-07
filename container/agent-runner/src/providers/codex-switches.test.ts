@@ -21,17 +21,19 @@ describe('compareSwitches', () => {
   });
 });
 
-// Reading the two files at all shows neither holds a name twice: TOML refuses it.
 describe('the switch lists beside the runner', () => {
-  const pinned = readPinnedSwitches();
-  const allowed = readAllowedSwitches();
+  it('hold no name twice', () => {
+    expect(() => readPinnedSwitches()).not.toThrow();
+    expect(() => readAllowedSwitches()).not.toThrow();
+  });
 
   it('allow no switch that is pinned', () => {
-    expect(Object.keys(allowed).filter((name) => pinned.includes(name))).toEqual([]);
+    const pinned = readPinnedSwitches();
+    expect(Object.keys(readAllowedSwitches()).filter((name) => pinned.includes(name))).toEqual([]);
   });
 
   it('give every allowed switch a reason', () => {
-    const without = Object.entries(allowed).filter(([, reason]) => typeof reason !== 'string' || !reason.trim());
+    const without = Object.entries(readAllowedSwitches()).filter(([, reason]) => !(reason as string).trim());
     expect(without.map(([name]) => name)).toEqual([]);
   });
 
