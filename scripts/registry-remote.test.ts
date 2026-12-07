@@ -147,9 +147,14 @@ describe('resolveRegistryRemote', () => {
 
     // An unreachable origin does not hand the copy to upstream.
     expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(failed);
-    // A named remote that cannot be reached is not reported as lacking the branch.
+    // A named remote that cannot be reached is not reported as lacking the branch,
+    // and the way out is the setting, which the process environment outranks.
     write(sandbox, '.env', 'NANOCLAW_REGISTRY_REMOTE=origin\n');
     expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(failed);
+    expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(
+      'or change the setting that named origin: NANOCLAW_REGISTRY_REMOTE or NANOCLAW_CHANNELS_REMOTE in the ' +
+        'process environment, which outrank NANOCLAW_REGISTRY_REMOTE in .env.',
+    );
   });
 
   it('names the git error and the way out when an unreachable remote stops the walk', () => {

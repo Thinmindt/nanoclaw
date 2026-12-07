@@ -43,15 +43,14 @@ export function resolveRegistryRemote(
     .map((s) => s.trim())
     .filter(Boolean);
   const probe = (remote: string) => `git ls-remote --heads ${remote} ${branch}`;
-  // ls-remote prints nothing for a missing branch, so a throw is a failed probe.
-  const carries = (remote: string): boolean => {
+  // ls-remote prints nothing for a missing branch, so a throw is a failed probe; `wayOut` fits the caller's path.
+  const carries = (remote: string, wayOut: string): boolean => {
     try {
       return exec(probe(remote)).trim() !== '';
     } catch (err) {
       throw new RegistryRemoteError(
         `Could not check remote ${remote}: ${probe(remote)} failed: ${(err instanceof Error ? err.message : String(err)).trim()}\n` +
-          `Retry if the outage is temporary. If ${remote} is not where ${branch} comes from, name the remote that ` +
-          `carries ${branch} in NANOCLAW_REGISTRY_REMOTE (then no other remote is probed), or remove ${remote}.`,
+          `Retry if the outage is temporary, ${wayOut}`,
       );
     }
   };
@@ -63,12 +62,21 @@ export function resolveRegistryRemote(
   if (setting) {
     // Checked against the list first, so a value from .env reaches no shell command unless it is a remote's name.
     if (!remotes.includes(setting)) throw new RegistryRemoteError(`Registry remote ${setting} does not exist`);
-    if (!carries(setting)) throw new RegistryRemoteError(`Registry remote ${setting} has no ${branch} branch`);
+    const fix =
+      `or change the setting that named ${setting}: NANOCLAW_REGISTRY_REMOTE or NANOCLAW_CHANNELS_REMOTE in the ` +
+      `process environment, which outrank NANOCLAW_REGISTRY_REMOTE in .env.`;
+    if (!carries(setting, fix)) throw new RegistryRemoteError(`Registry remote ${setting} has no ${branch} branch`);
     return setting;
   }
 
   const ordered = remotes.includes('origin') ? ['origin', ...remotes.filter((r) => r !== 'origin')] : remotes;
-  const found = ordered.find(carries);
+  const found = ordered.find((r) =>
+    carries(
+      r,
+      `or, if ${r} is not where ${branch} comes from, name the remote that carries ${branch} in ` +
+        `NANOCLAW_REGISTRY_REMOTE (then no other remote is probed), or remove ${r}.`,
+    ),
+  );
   if (found) return found;
   throw new RegistryRemoteError(
     `No remote carries the ${branch} branch (ran: ${['git remote', ...ordered.map(probe)].join('; ')}). ` +
