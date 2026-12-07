@@ -1,6 +1,6 @@
 /**
  * scripts/check.sh, the local bar. The drift test: every run step of ci.yml's
- * test and skill-pins jobs is either run by check.sh (in the form below where
+ * checks, test, container-test and skill-pins jobs is either run by check.sh (in the form below where
  * the local step differs) or on its "skip:" list with its reason.
  * One-directional: check.sh may run more than CI does. Then the image check,
  * which must fail rather than let a missing or stale image pass the Bun suite.
@@ -17,6 +17,8 @@ const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
 
 // CI steps that check.sh runs in another form.
 const LOCAL_FORM: Record<string, string> = {
+  // One local run of the whole host suite stands in for CI's shards.
+  'pnpm exec vitest run --shard=${{ matrix.shard }}/${{ env.HOST_TEST_SHARDS }}': 'pnpm exec vitest run',
   // The image's baked node_modules stand in, checked against the lock label build.sh writes and the image's package.json.
   'bun install --frozen-lockfile': 'dev.nanoclaw.agent-runner-lock-sha256',
   // The same typecheck, inside the agent image.
@@ -24,12 +26,12 @@ const LOCAL_FORM: Record<string, string> = {
 };
 
 describe('scripts/check.sh', () => {
-  it("runs or skip-lists every run step of ci.yml's test and skill-pins jobs", () => {
+  it("runs or skip-lists every run step of ci.yml's checks, test, container-test and skill-pins jobs", () => {
     const ci = parse(read('.github/workflows/ci.yml'));
     const lines = read('scripts/check.sh').split('\n');
     const steps = lines.filter((line) => !line.trimStart().startsWith('#'));
     const skips = lines.filter((line) => line.startsWith('# skip: '));
-    for (const job of ['test', 'skill-pins']) {
+    for (const job of ['checks', 'test', 'container-test', 'skill-pins']) {
       for (const { run } of ci.jobs[job].steps) {
         if (!run) continue;
         const local = LOCAL_FORM[run] ?? run;

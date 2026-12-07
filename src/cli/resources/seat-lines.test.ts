@@ -119,7 +119,7 @@ describe('ncl seat-lines agrees with the a2a.send guard', () => {
       created_at: now(),
     });
     await line(ARCHITECT, PM, 'pm');
-    await line(ARCHITECT, PM, 'plumb');
+    await line(ARCHITECT, PM, 'planner');
     await line(PM, 'ag-pm-2');
     await createDestination({
       agent_group_id: ARCHITECT,
