@@ -169,13 +169,6 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-// The readonly-rollback message reads like a permissions fault; name the state instead.
-function readError(err: unknown): string {
-  return (err as { code?: unknown }).code === 'SQLITE_READONLY_ROLLBACK'
-    ? 'a hot journal beside it (a write still in progress, or one cut off); the next read-write open rolls it back'
-    : errorText(err);
-}
-
 function seconds(value: unknown): number | null {
   return typeof value === 'number' ? Math.round(value) : null;
 }
@@ -230,11 +223,19 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
     };
     sessions.push(block);
 
+    // Files left with a hot journal after the retry window.
+    const hot = new Set<string>();
     const read = <T>(file: string, fn: (db: Database.Database) => T): T | undefined => {
       try {
         return readDb(file, fn);
       } catch (err) {
-        note(`${path.basename(file)}: error: ${readError(err)}`, PROTECTS.unreadable);
+        // The readonly-rollback message reads like a permissions fault; name the state instead.
+        const hotJournal = (err as { code?: unknown }).code === 'SQLITE_READONLY_ROLLBACK';
+        if (hotJournal) hot.add(file);
+        const text = hotJournal
+          ? 'a hot journal beside it (a write still in progress, or one cut off); the next read-write open rolls it back'
+          : errorText(err);
+        note(`${path.basename(file)}: error: ${text}`, PROTECTS.unreadable);
         return undefined;
       }
     };
@@ -242,8 +243,8 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       const fileBlock = statFile(file);
       block.files.push(fileBlock);
       if ('-wal' in fileBlock.sidecars) {
-        // Even a read-only open of a file with a -wal beside it creates a -shm.
-        note(`${fileBlock.file}: a -wal file beside it; not read, since opening it would create a -shm`, PROTECTS.wal);
+        // A read-only open beside a non-empty -wal creates a -shm.
+        note(`${fileBlock.file}: a -wal file beside it; not read, since opening it can create a -shm`, PROTECTS.wal);
         return fileBlock;
       }
       const facts = read(file, (db) => ({ shape: shapeOf(db), rows: countRows(db) }));
@@ -313,12 +314,13 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       if (remain.length > 0) {
         spent += 1;
         const remains = [...remain, 'central row'].join(', ');
-        // `tasks delete` reaches a closed session through its task row, and opens a mailbox only when both files are there.
+        // `tasks delete` reaches a closed session through its task row, and opens a mailbox only when both files
+        // are there; its read-write open of inbound.db rolls a hot journal back before the lookup.
         const fix =
-          taskRow === undefined
-            ? 'inbound.db not read, see its own line'
-            : taskRow && fs.existsSync(outbound)
-              ? `fix: ncl tasks delete ${series} --session ${s}`
+          series && fs.existsSync(outbound) && (taskRow || hot.has(inbound))
+            ? `fix: ncl tasks delete ${series} --session ${s}`
+            : taskRow === undefined
+              ? 'inbound.db not read, see its own line'
               : 'no verb removes this session yet; see nanoclaw-54';
         note(`spent task session; remain: ${remains}; ${fix}`, PROTECTS.spent);
       }

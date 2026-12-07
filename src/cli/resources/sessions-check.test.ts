@@ -26,7 +26,7 @@ const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-sessions-check`;
 const ROOT = `${TEST_DIR}/v2-sessions`;
 
 import { closeDb, createAgentGroup, getDb, initTestDb, runMigrations } from '../../db/index.js';
-import { createSession, taskThreadId } from '../../db/sessions.js';
+import { createSession, taskThreadId, TASKS_SYSTEM_THREAD_ID } from '../../db/sessions.js';
 import {
   inboundDbPath,
   inboundMailboxDir,
@@ -203,6 +203,14 @@ describe('ncl sessions check', () => {
       "INSERT INTO messages_in (id, seq, kind, timestamp, content, status, trigger, process_after) VALUES (?, ?, 'chat', ?, '{}', ?, ?, ?)";
     write(inboundDbPath('ag-1', 's-1'), inRow, 'in-done', 4, hoursAgo(5), 'completed', 1, null);
     write(inboundDbPath('ag-1', 's-1'), inRow, 'in-context', 6, hoursAgo(4), 'pending', 0, null);
+    // Waiting, but only since it fell due: its wait counts from process_after / deliver_after.
+    write(inboundDbPath('ag-1', 's-1'), inRow, 'in-due-later', 8, hoursAgo(6), 'pending', 1, hoursAgo(0.5));
+    write(
+      outboundDbPath('ag-1', 's-1'),
+      "INSERT INTO messages_out (id, seq, timestamp, deliver_after, kind, content) VALUES ('out-due-later', 5, ?, ?, 'chat', '{}')",
+      hoursAgo(6),
+      hoursAgo(0.5),
+    );
     await addSession('ag-1', 's-2');
     write(inboundDbPath('ag-1', 's-2'), inRow, 'in-later', 2, hoursAgo(1), 'pending', 1, hoursAgo(-1));
     write(
@@ -223,17 +231,17 @@ describe('ncl sessions check', () => {
       path: inboundDbPath('ag-1', 's-1'),
       bytes: fs.statSync(inboundDbPath('ag-1', 's-1')).size,
       sidecars: {},
-      rows: { messages_in: 3, delivered: 1, destinations: 0, session_routing: 0 },
+      rows: { messages_in: 4, delivered: 1, destinations: 0, session_routing: 0 },
     });
     expect(inbound.oldest_undelivered_s).toBeCloseTo(7200, -2);
-    expect(outbound.rows).toMatchObject({ messages_out: 2, 'odd"name\n  ag-1/s-9 forged': 0 });
+    expect(outbound.rows).toMatchObject({ messages_out: 3, 'odd"name\n  ag-1/s-9 forged': 0 });
     expect(outbound.oldest_undelivered_s).toBeCloseTo(10800, -2);
     expect(data.sessions[1].files.map((f) => f.oldest_undelivered_s)).toEqual([null, null]);
     expect(data.sessions[2].files[1]).toMatchObject({ file: 'outbound.db', sidecars: { '-wal': 0 } });
     expect(texts(data)).toEqual([
       'ag-1/s-1 inbound.db: oldest undelivered row has waited 2h',
       'ag-1/s-1 outbound.db: oldest undelivered row has waited 3h',
-      'ag-1/s-3 outbound.db: a -wal file beside it; not read, since opening it would create a -shm',
+      'ag-1/s-3 outbound.db: a -wal file beside it; not read, since opening it can create a -shm',
     ]);
     expect(human).not.toMatch(/^ {2}ag-1\/s-9/m);
   });
@@ -332,6 +340,9 @@ describe('ncl sessions check', () => {
     // A newer task session in the same group whose inbound.db is broken.
     const broken = await closedTask();
     fs.writeFileSync(inboundDbPath('ag-1', broken.session_id), 'not a database');
+    // The legacy shared task thread names no series for delete to take, hot journal or not.
+    await addSession('ag-1', 'legacy', { thread: TASKS_SYSTEM_THREAD_ID, status: 'closed' });
+    hotJournal(inboundDbPath('ag-1', 'legacy'));
 
     const { data } = await report();
     // The printed command works from the host on the closed session, past the broken one.
@@ -349,31 +360,38 @@ describe('ncl sessions check', () => {
         `ag-1/${session_id} ${remain} fix: ncl tasks delete ${series_id} --session ${session_id}`,
         `ag-1/${broken.session_id} inbound.db: error: file is not a database`,
         `ag-1/${broken.session_id} ${remain} inbound.db not read, see its own line`,
+        `ag-1/legacy inbound.db: ${HOT_JOURNAL}`,
+        'ag-1/legacy spent task session; remain: folder, .inbound, central row; inbound.db not read, see its own line',
       ].sort(),
     );
-    expect(data.spent_task_sessions).toBe(4);
-    expect((await report()).data.spent_task_sessions).toBe(3);
+    expect(data.spent_task_sessions).toBe(5);
+    expect((await report()).data.spent_task_sessions).toBe(4);
   });
 
-  it("says a spent session's inbound.db was not read, after one retry window", async () => {
+  it('a spent session with a hot journal on inbound.db: one retry window, then the delete that rolls it back', async () => {
     const created = await dispatch(
       { id: 'c', command: 'tasks-create', args: { group: 'ag-1', prompt: 'x', process_after: '2999-01-01T00:00:00Z' } },
       HOST,
     );
     if (!created.ok) throw new Error(created.error.message);
-    const { session_id } = created.data as { session_id: string };
+    const { series_id, session_id } = created.data as { series_id: string; session_id: string };
     await getDb().run("UPDATE sessions SET status = 'closed' WHERE id = ?", session_id);
-    hotJournal(inboundDbPath('ag-1', session_id)); // a host killed mid-write; delete's read-write open would roll it back
+    hotJournal(inboundDbPath('ag-1', session_id)); // a host killed mid-write, after the close
 
     const started = Date.now();
     const { data } = await report();
-    expect.soft(Date.now() - started).toBeLessThan(1900);
-    expect
-      .soft(texts(data))
-      .toEqual([
-        `ag-1/${session_id} inbound.db: ${HOT_JOURNAL}`,
-        `ag-1/${session_id} spent task session; remain: folder, .inbound, central row; inbound.db not read, see its own line`,
-      ]);
+    expect(Date.now() - started).toBeLessThan(1900);
+    expect(texts(data)).toEqual([
+      `ag-1/${session_id} inbound.db: ${HOT_JOURNAL}`,
+      `ag-1/${session_id} spent task session; remain: folder, .inbound, central row; ` +
+        `fix: ncl tasks delete ${series_id} --session ${session_id}`,
+    ]);
+    const deleted = await dispatch(
+      { id: 'd', command: 'tasks-delete', args: { id: series_id, session: session_id } },
+      HOST,
+    );
+    expect(deleted.ok).toBe(true);
+    expect((await report()).data.spent_task_sessions).toBe(0);
   });
 
   it('names orphans both ways and a legacy inbound.db, and skips dot entries', async () => {
@@ -411,13 +429,12 @@ describe('ncl sessions check', () => {
     // A writer that died mid-transaction: a read-write open would roll its journal back.
     await addSession('ag-1', 'hot');
     hotJournal(outboundDbPath('ag-1', 'hot'));
-    // A -wal beside a DELETE-mode file: even a read-only open of it creates a -shm.
+    // A -wal beside a DELETE-mode file: a read-only open beside a non-empty -wal creates a -shm.
     strayWal(outboundDbPath('ag-1', 's-1'));
     const before = tree(ROOT);
 
-    const { data, human } = await report();
+    const { human } = await report();
     expect(tree(ROOT)).toEqual(before);
-    expect(texts(data)).toContain(`ag-1/hot outbound.db: ${HOT_JOURNAL}`);
     expect(human).toMatch(/^ {2}outbound\.db \d+ B, -journal \d+ B; rows unread$/m);
   });
 
