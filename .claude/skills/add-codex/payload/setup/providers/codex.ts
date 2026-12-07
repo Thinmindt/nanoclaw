@@ -219,14 +219,49 @@ export function resolveCodexCli(root: string, home: string): CodexCli {
   };
 }
 
+type CodexCliMissing = Extract<CodexCli, { error: string }>;
+
 export async function runCodexLoginAuth(
   method: 'browser' | 'device',
   store?: ProviderCredentialStore,
   // setup.sh runs from the repo root, where the CLI manifest lives.
   root = process.cwd(),
 ): Promise<void> {
-  store ??= await getCredentialStore();
+  const vault = store ?? (await getCredentialStore());
+  await runLoginSession(method, root, {
+    noCli: (cli) => {
+      p.log.error(brandBody(cli.message));
+      printInstallCommands(cli.install);
+      setupLog.step('auth', 'failed', 0, { PROVIDER: 'codex', METHOD: method, ERROR: cli.error });
+      process.exit(1);
+    },
+    withHome: (run) => vaultLogin(method, vault, run),
+  });
+}
 
+/** A login that has ended, handed to its caller while its home still exists. */
+interface LoginRun {
+  home: string;
+  pinned?: string;
+  code: number;
+  error?: Error;
+  // Stopped as a login that ended without signing in.
+  failed: boolean;
+  durationMs: number;
+}
+
+/**
+ * One Codex login, for both sign-ins: its home, its process tree, the exit
+ * and signal hooks, the resolver, the spawn and the settle. A signal stops the
+ * tree, removes the home and ends the process by that signal. `noCli` runs
+ * when no Codex CLI can run; `withHome` gets the login once it has ended,
+ * while its home still exists.
+ */
+async function runLoginSession<T>(
+  method: CodexLoginMethod,
+  root: string,
+  caller: { noCli: (cli: CodexCliMissing) => never; withHome: (run: LoginRun) => T | Promise<T> },
+): Promise<T> {
   // Session-isolation invariant: the login runs under a
   // throwaway CODEX_HOME so the vaulted session is dedicated to the gateway
   // and never shared with the user's personal ~/.codex.
@@ -350,19 +385,25 @@ export async function runCodexLoginAuth(
   process.on('exit', release);
   for (const signal of LOGIN_SIGNALS) process.on(signal, onSignal);
   try {
-    await signIn(method, store, root, loginHome, {
-      id: loginId,
-      onSpawn,
-      stop: onSignal,
-      settled: async () => {
-        if (!stopping) return false;
-        await stopping;
-        // A stop for a signal ends setup with nothing printed; the exit backs
-        // up the re-raised signal.
-        if (raise) process.exit(1);
-        return true;
+    return await runLogin(
+      method,
+      root,
+      loginHome,
+      {
+        id: loginId,
+        onSpawn,
+        stop: onSignal,
+        settled: async () => {
+          if (!stopping) return false;
+          await stopping;
+          // A stop for a signal ends setup with nothing printed; the exit backs
+          // up the re-raised signal.
+          if (raise) process.exit(1);
+          return true;
+        },
       },
-    });
+      caller,
+    );
   } finally {
     detach();
     release();
@@ -727,9 +768,8 @@ function startTicks(pid: number | 'self'): number | undefined {
   }
 }
 
-async function signIn(
-  method: 'browser' | 'device',
-  store: ProviderCredentialStore,
+async function runLogin<T>(
+  method: CodexLoginMethod,
   root: string,
   loginHome: string,
   login: {
@@ -739,7 +779,8 @@ async function signIn(
     // Whether the login was stopped as one that failed.
     settled: () => Promise<boolean>;
   },
-): Promise<void> {
+  caller: { noCli: (cli: CodexCliMissing) => never; withHome: (run: LoginRun) => T | Promise<T> },
+): Promise<T> {
   const cli = resolveCodexCli(root, loginHome);
   if (!cli.ok && 'stoppedBy' in cli) {
     // Stop as the queued signal would, with no error. The exit is a backstop
@@ -747,12 +788,7 @@ async function signIn(
     login.stop(cli.stoppedBy);
     process.exit(1);
   }
-  if (!cli.ok) {
-    p.log.error(brandBody(cli.message));
-    printInstallCommands(cli.install);
-    setupLog.step('auth', 'failed', 0, { PROVIDER: 'codex', METHOD: method, ERROR: cli.error });
-    process.exit(1);
-  }
+  if (!cli.ok) return caller.noCli(cli);
   if (cli.pinned) {
     p.log.step(brandBody(`Preparing the pinned Codex CLI (${cli.pinned}) for sign-in…`));
     console.log(k.dim('   (no Codex CLI on this machine: pnpm fetches it once into its cache, no global install)'));
@@ -777,16 +813,24 @@ async function signIn(
   const failed = await login.settled();
   const durationMs = Date.now() - start;
   console.log();
+  return caller.withHome({ home: loginHome, pinned: cli.pinned, code, error, failed, durationMs });
+}
 
+/** Setup's end of the first sign-in: reports a login that failed, or vaults its login file. */
+async function vaultLogin(
+  method: CodexLoginMethod,
+  store: ProviderCredentialStore,
+  { home: loginHome, pinned, code, error, failed, durationMs }: LoginRun,
+): Promise<void> {
   if (code !== 0) {
     setupLog.step('auth', 'failed', durationMs, {
       PROVIDER: 'codex',
       METHOD: method,
       ...(error ? { ERROR: 'codex_spawn_failed', MESSAGE: error.message } : { EXIT_CODE: String(code) }),
-      ...(cli.pinned ? { CLI: `pnpm dlx @openai/codex@${cli.pinned}` } : {}),
+      ...(pinned ? { CLI: `pnpm dlx @openai/codex@${pinned}` } : {}),
     });
     if (error) console.log(k.dim(`   ${error.message}`));
-    if (!cli.pinned) {
+    if (!pinned) {
       p.log.error(
         brandBody(
           "Couldn't complete the Codex sign-in. Re-run setup and try again, or choose the API key option instead.",
@@ -796,10 +840,10 @@ async function signIn(
     }
     p.log.error(
       brandBody(
-        `Couldn't complete the Codex sign-in with the pinned Codex CLI ${cli.pinned}. If pnpm couldn't start or fetch it (see above), check that this machine can reach the npm registry, or install the Codex CLI (below), then re-run setup in a new terminal — or choose the API key option instead.`,
+        `Couldn't complete the Codex sign-in with the pinned Codex CLI ${pinned}. If pnpm couldn't start or fetch it (see above), check that this machine can reach the npm registry, or install the Codex CLI (below), then re-run setup in a new terminal — or choose the API key option instead.`,
       ),
     );
-    printInstallCommands(codexInstallCommands(cli.pinned));
+    printInstallCommands(codexInstallCommands(pinned));
     process.exit(1);
   }
 
