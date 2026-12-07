@@ -254,7 +254,9 @@ describe('CodexProvider active turns', () => {
     const collect = collectEvents(query.events, events);
 
     await waitFor(() => fake.startCalls.length === 1);
-    fake.notify('item/completed', { item: { type: 'agentMessage', text: '<message to="main">Checking now.</message>' } });
+    fake.notify('item/completed', {
+      item: { type: 'agentMessage', text: '<message to="main">Checking now.</message>' },
+    });
     fake.notify('item/completed', { item: { type: 'commandExecution', command: 'ls' } });
     fake.notify('item/completed', { item: { type: 'agentMessage', text: '<message to="main">All clear.</message>' } });
     query.end();

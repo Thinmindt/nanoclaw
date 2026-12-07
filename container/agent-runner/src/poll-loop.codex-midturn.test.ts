@@ -9,7 +9,7 @@ import type { ProviderEvent } from './providers/types.js';
 // A Codex turn as providers/codex.ts yields it: one text event per completed
 // agent message, then a result carrying the last message's text.
 const CODEX_MID_TURN = codexRuntimeContract.textDelivery === 'mid-turn-complete';
-const ROUTING = { platformId: 'chan-1', channelType: 'discord', threadId: null, inReplyTo: 'm1', taskRun: false };
+const ROUTING = { platformId: 'chan-1', channelType: 'discord', threadId: null, inReplyTo: 'm1' };
 const FIRST = '<message to="main">Checking now.</message>';
 const SECOND = '<message to="main">All clear.</message>';
 
