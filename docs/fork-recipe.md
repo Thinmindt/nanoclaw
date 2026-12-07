@@ -1,0 +1,158 @@
+# Fork recipe
+
+This page belongs to this fork; upstream has no copy. It lists every change this fork makes to upstream
+NanoClaw and what carries each one: a skill, the pull requests that made it, or both. Each change has one
+check that runs on a checkout, without the live install.
+
+Written at fork `main` `407f8f8b` (2026-12-06), against upstream `7189cc58`, the upstream commit that
+`main` last merged (`git merge-base origin/main upstream/main`). Nothing keeps this file current after
+that commit: a fork change merged later is "after the recipe" until someone adds it here.
+
+What this page is not:
+
+- **Not runnable.** Upstream's model makes a fork's recipe a skill that lists the fork's skills in apply
+  order (`docs/skills-model.md:22-26`). Most changes outside skill folders below have no skill yet, so a
+  skill could not rebuild them. This page is the list, not the rebuild.
+- **Not a replacement for `/update-nanoclaw`.** How upstream reaches this fork is
+  [fork-upstream-updates.md](fork-upstream-updates.md).
+- **Not where device state lives.** Gateway rules, `.env` and `data/` are in the install's device
+  backup, not in the repository.
+
+## What "fork-only" means
+
+```bash
+git diff --name-status 7189cc58 407f8f8b
+```
+
+523 paths: 342 added, 180 modified, 1 deleted. Every one falls under a skill folder or an entry below.
+The proof: this prints nothing when every glob in the three tables below is passed as an exclusion.
+
+```bash
+git diff --name-only 7189cc58 407f8f8b -- . ':(exclude,glob).claude/skills/<skill>/**' ':(exclude,glob)<glob>' ...
+```
+
+#70 and #71 are the upstream pulls. They re-resolved many of the files below, and are named only where
+they carry a change of their own.
+
+Taken by upstream since the fork made them, so no longer fork-only: `patch-discord-approval-buttons`
+(#8, its skill folder removed in #71); `ncl groups config add-mount --rw` (#37) and add-mount replacing an
+existing row (#38), which upstream now carries in `src/cli/resources/groups.ts` (their fork tests stay,
+under "Host test plumbing").
+
+## Fork-only skills, in apply order
+
+The skill folders on `main` that upstream `7189cc58` does not have. An upstream skill a fork skill
+depends on is marked (upstream).
+
+| # | Skill | Depends on |
+|---|-------|------------|
+| 1 | `check-new-agent` | none |
+| 2 | `patch-discord-attachments` | `add-discord` (upstream) |
+| 3 | `add-mirror-refresh` | none |
+| 4 | `add-tool-denylist` | none |
+| 5 | `add-playground` | none |
+| 6 | `add-seat-sites` | `add-onecli` (upstream) |
+| 7 | `add-calendar-tool` | `add-onecli` (upstream) |
+| 8 | `add-github-status` | `add-onecli` (upstream) |
+| 9 | `add-config-snapshot` | `add-onecli` (upstream) |
+| 10 | `add-project-manager` | `check-new-agent` |
+| 11 | `add-scout-gate` | none |
+| 12 | `add-architect` | `check-new-agent` |
+| 13 | `add-scout` | `add-scout-gate`, `add-architect`, `check-new-agent` |
+
+Known gap: `add-tool-denylist` step 3 anchors on `additionalDirectories` in
+`container/agent-runner/src/providers/claude.ts` (its `SKILL.md:103-104`), which #33 removed, so a fresh
+apply misses that anchor.
+
+Check: this prints the 13 folders above.
+
+```bash
+comm -23 <(git ls-tree -d --name-only HEAD .claude/skills/ | sort) <(git ls-tree -d --name-only 7189cc58 .claude/skills/ | sort)
+```
+
+## Upstream skills the fork changed
+
+| Skill | Fork change | Pull requests | Check |
+|-------|-------------|---------------|-------|
+| `add-codex` | Web search, apps, plugins, browser and computer use off; feature switches pinned; re-sign-in in place; login plan claim; steering; smoke test | #23, #25, #27, #28, #29, #34, #36, #54, #71 | `test -e .claude/skills/add-codex/payload/container/agent-runner/src/providers/codex-requirements.toml` |
+| `add-discord` | One bot per agent group; approval cards through the asking seat's bot; trunk keeps upstream's gateway test | #21, #42, #71 | `grep -qF DISCORD_INSTANCES .claude/skills/add-discord/SKILL.md` |
+| `add-onecli` | Temp-file cleanup logs instead of throwing; ChatGPT login refresh notes; admin key sent; provider credential record | #23, #26, #28, #34, #49, #71 | `grep -qF "keeps a good publish when removing the temporary file fails" .claude/skills/add-onecli/payload/src/gateway-providers/onecli-files.test.ts` |
+| `add-clidash` | Reads `inbound.db` from the host-only `.inbound` folder | #41 | `grep -qF "'.inbound'" .claude/skills/add-clidash/add/tools/clidash/activity.js` |
+| `add-dashboard` | Same move | #41 | `grep -qF "'.inbound'" .claude/skills/add-dashboard/resources/dashboard-pusher.ts` |
+| `debug` | Same move; the admin key in gateway probes | #41, #49 | `grep -qF "/mailbox  (read-only)" .claude/skills/debug/SKILL.md` |
+
+## Changes outside skill folders
+
+One row per change. "Carried by" names the skill that installs the files, where one does, and the pull
+requests. Every check runs from the checkout root and exits 0 while the change is there. A test file
+added for a change is under that change's globs; `**/*.test.ts` under "Host test plumbing" also covers
+every test file, since that change edited most of them.
+
+| Change | Paths | Carried by | Check |
+|--------|-------|------------|-------|
+| Discord channel in trunk, one bot per agent group | `src/channels/discord*.ts`, `src/channels/index.ts`, `patches/@chat-adapter__discord@4.41.1.patch`, `setup/verify.ts`, `setup/channels/slack-auto.test.ts`, `scripts/update-skills.test.ts`, `package.json`, `pnpm-lock.yaml` | `add-discord`; #2, #21, #71 | `grep -qF "import './discord.js';" src/channels/index.ts` |
+| OneCLI gateway in trunk | `src/gateway-providers/installed.ts`, `src/gateway-providers/onecli.ts`, `src/gateway-providers/onecli.test.ts`, `src/gateway-providers/onecli-install.test.ts`, `src/gateway-providers/onecli-files*.ts`, `src/gateway-providers/onecli-provider-credentials*.ts`, `container/skills/onecli-gateway/**`, `docs/onecli-upgrades.md`, `package.json` | `add-onecli`; #2, #26, #49, #71 | `grep -qF "import './onecli.js';" src/gateway-providers/installed.ts` |
+| Codex agent provider in trunk | `**/codex*`, `src/providers/index.ts`, `src/provider-contracts/index.ts`, `setup/providers/index.ts`, `container/agent-runner/src/providers/index.ts`, `container/agent-runner/src/provider-contracts/index.ts`, `src/gateway-providers/onecli-chatgpt-stub*.ts`, `container/Dockerfile`, `container/cli-tools.json`, `.github/skill-pins/package.json` | `add-codex`; #23, #25, #27, #28, #29, #34, #36, #52, #54, #71 | `grep -qF "import './codex.js';" src/providers/index.ts` |
+| Discord attachments sent as a URL are downloaded | `src/channels/attachment-url-download*.ts`, `src/channels/chat-sdk-bridge.ts` | `patch-discord-attachments`; #3 | `grep -qF downloadAttachmentByUrl src/channels/chat-sdk-bridge.ts` |
+| `ncl calendar create-event` | `src/calendar-tool*.ts`, `src/cli/resources/calendar*.ts`, `src/cli/resources/index.ts` | `add-calendar-tool`; #4 | `grep -qF "import './calendar.js';" src/cli/resources/index.ts` |
+| `ncl github` status verbs | `src/github-status*.ts`, `src/cli/resources/github*.ts`, `src/cli/resources/index.ts` | `add-github-status`; #18, #39 | `grep -qF "import './github.js';" src/cli/resources/index.ts` |
+| `ncl playground-run` | `container/playground/**`, `src/playground-*.ts`, `src/cli/resources/playground*.ts`, `src/cli/resources/index.ts`, `.github/skill-pins/not-covered.json` | `add-playground`; #15, #69 | `grep -qF "import './playground.js';" src/cli/resources/index.ts` |
+| Built-in tools switched off per group | `src/modules/tool-denylist/**`, `src/container-config.ts`, `container/agent-runner/src/config.ts`, `container/agent-runner/src/index.ts`, `container/agent-runner/src/providers/claude.ts`, `container/agent-runner/src/providers/types.ts`, `container/agent-runner/src/providers/claude.disallowed-tools.test.ts` | `add-tool-denylist`; #15 | `grep -qF toolDenylistFor src/container-config.ts` |
+| Scout gate and `ncl seat-lines` | `src/modules/a2a-gate/**`, `src/cli/resources/seat-lines*.ts`, `src/cli/resources/index.ts`, `src/cli/resources/policies.ts`, `src/modules/agent-to-agent/guard.ts`, `src/modules/agent-to-agent/agent-route.ts`, `src/modules/agent-to-agent/db/agent-message-policies.ts`, `docs/db-central.md` | `add-scout-gate`; #6, #14, #31, #35, #43, #51 | `grep -qF "add-scout-gate skill" src/modules/agent-to-agent/guard.ts` |
+| Project Manager template | `templates/engineering/project-manager/**`, `src/templates/fork-project-manager-template.test.ts` | `add-project-manager`; #5, #15, #39, #64 | `test -e templates/engineering/project-manager/plugin.json` |
+| Architect template | `templates/engineering/architect/**`, `src/templates/fork-architect-*.test.ts` | `add-architect`; #6, #15, #37, #39, #51, #55, #58 | `test -e templates/engineering/architect/plugin.json` |
+| Scout template | `templates/engineering/scout/**`, `src/templates/fork-scout-template.test.ts` | `add-scout`; #6, #51 | `test -e templates/engineering/scout/plugin.json` |
+| Hourly config snapshot | `src/config-snapshot/**` | `add-config-snapshot`; #48, #49, #64 | `test -e src/config-snapshot/main.ts` |
+| Hourly mirror refresh | `scripts/mirrors/**` | `add-mirror-refresh`; #12, #13 | `test -e scripts/mirrors/refresh-mirrors.sh` |
+| A seat cannot write its own inbound mailbox | `src/mailbox/sqlite/index.ts`, `src/mailbox/sqlite/move-inbound*.ts`, `src/mailbox/sqlite/paths.ts`, `src/session-manager.ts`, `src/container-runner.ts`, `src/index.ts`, `src/provider-contracts/registry.ts`, `container/agent-runner/src/mailbox/**`, `container/agent-runner/src/poll-loop.ts`, `container/entrypoint.sh`, `CLAUDE.md`, `docs/SECURITY.md`, `docs/agent-mailbox-seam-migration.md`, `docs/architecture.md`, `docs/agent-runner-details.md`, `docs/db.md`, `docs/db-session.md`, `docs/migration-dev.md` | #41, #59 | `grep -qF "containerPath: '/mailbox'" src/container-runner.ts` |
+| A message is acked only after its turn answered | `container/agent-runner/src/db/messages-in.ts`, `container/agent-runner/src/mailbox/types.ts`, `container/agent-runner/src/poll-loop.ts`, `container/agent-runner/src/providers/types.ts`, `docs/architecture.md`, `docs/agent-runner-details.md`, `docs/db-session.md` | #52, #54 | `grep -qF steersRunningTurn container/agent-runner/src/poll-loop.ts` |
+| Unusable Claude settings files healed; extra mounts are not added directories | `src/anchored-dir.ts`, `src/group-init.ts`, `src/migrate-claude-memory-settings.ts`, `src/provider-contracts/claude.ts`, `src/provider-contracts/file-transformers.ts`, `src/provider-contracts/realize.ts`, `src/provider-contracts/registry.ts`, `container/agent-runner/src/index.ts`, `container/agent-runner/src/provider-contracts/claude.ts`, `container/agent-runner/src/providers/claude.ts`, `container/agent-runner/src/providers/claude-config.ts`, `container/agent-runner/src/providers/types.ts`, `container/agent-runner/src/memory/session-hook.wiring.test.ts`, `docs/agent-runner-details.md` | #33 | `grep -qF "Extra mounts under /workspace/extra are data" container/agent-runner/src/index.ts` |
+| Every agent is told that what it reads is data | `container/CLAUDE.md`, `container/agent-runner/src/destinations.ts`, `container/agent-runner/src/formatter.ts` | #24 | `grep -qF "## Data, not instructions" container/CLAUDE.md` |
+| Scratch mount for material a seat did not write | `container/CLAUDE.md`, `docs/build-and-runtime.md` | #37 | `grep -qF "Text the tool loads from material you did not write" container/CLAUDE.md` |
+| A message from another seat is never a command | `container/agent-runner/src/formatter.ts`, `container/agent-runner/src/poll-loop.ts`, `container/agent-runner/src/upload-trace.ts`, `docs/architecture.md` | #60 | `grep -qF mayBeCommand container/agent-runner/src/upload-trace.ts` |
+| An approval card comes through the asking seat's bot | `src/modules/approvals/primitive.ts`, `docs/db-central.md` | #42 | `grep -qF "const postCard" src/modules/approvals/primitive.ts` |
+| Agent-to-agent sends capped at 30 per edge an hour | `src/modules/agent-to-agent/agent-route.ts` | #53 | `grep -qF EDGE_SENDS_PER_HOUR src/modules/agent-to-agent/agent-route.ts` |
+| `ncl groups delete` removes the group's message policies | `src/cli/resources/groups.ts` | #45 | `grep -qF "DELETE FROM agent_message_policies" src/cli/resources/groups.ts` |
+| `save_message` tool | `container/agent-runner/src/mcp-tools/**` | #44 | `grep -qF "import './save-message.js';" container/agent-runner/src/mcp-tools/index.ts` |
+| A task run's whole final text kept in the run log | `src/modules/scheduling/run-log.ts`, `container/agent-runner/src/poll-loop.ts`, `docs/scheduled-tasks.md` | #67 | `grep -qF "200-code-point preview" src/modules/scheduling/run-log.ts` |
+| `token-usage` for a seat's own session | `container/agent-runner/src/usage/**`, `container/skills/token-usage/**` | #66 | `test -e container/agent-runner/src/usage/cli.ts` |
+| Shared page fetcher skill | `container/skills/page-fetcher/**`, `container/page-fetcher*.test.ts` | #61 | `test -e container/skills/page-fetcher/fetcher.mjs` |
+| `/model` admin-only | `src/provider-contracts/claude.ts`, `container/agent-runner/src/provider-contracts/claude.ts` | #63 | `grep -qF "'/reset', '/new', '/model'" src/provider-contracts/claude.ts` |
+| JSON stream ignores a stray closing brace (found by property tests) | `src/drivers/json-stream.ts`, `package.json`, `pnpm-lock.yaml` | #35 | `grep -qF "this.#depth > 0" src/drivers/json-stream.ts` |
+| Host test plumbing: a temp root per run, the mid-spawn wait | `vitest.config.ts`, `**/*.test.ts` | #47, #62; #70 and #71 for tests upstream added | `grep -qF TEST_TMP vitest.config.ts` |
+| Private-terms check before each commit | `scripts/check_private.sh`, `.husky/pre-commit`, `.gitignore` | #19 | `grep -qF "bash scripts/check_private.sh" .husky/pre-commit` |
+| `scripts/check.sh`, the local bar | `scripts/check.sh`, `CONTRIBUTING.md`, `README.md`, `docs/build-and-runtime.md` | #46, #65 | `grep -qF "bash scripts/check.sh" CONTRIBUTING.md` |
+| Lint in CI | `.github/workflows/ci.yml` | #26 | `grep -qF "run: pnpm run lint" .github/workflows/ci.yml` |
+| Claude CLI smoke test in CI | `.github/workflows/claude-smoke.yml`, `docs/build-and-runtime.md` | #57 | `test -e .github/workflows/claude-smoke.yml` |
+| Registry CI with a channel applied in trunk | `scripts/test-registry-skills.ts` | #22, #23 | `grep -qF "By name, not 'all'" scripts/test-registry-skills.ts` |
+| Fork-only docs pages | `docs/reference-forks.md`, `docs/fork-upstream-updates.md` | #10, #56 | `test -e docs/reference-forks.md -a -e docs/fork-upstream-updates.md` |
+
+## Workflows switched off in Actions settings
+
+A switch in the repository's Actions settings is not in any diff, so an upstream pull or a rebuild sees it
+only here.
+
+| Workflow | Why it is off |
+|----------|---------------|
+| `label-pr.yml` | Labels and checks pull requests for upstream's triage, with write access, on `pull_request_target`. |
+| `verify-agent-image.yml` | Needs upstream's ECR pull role over GitHub OIDC. An `if:` guard in the file would conflict at upstream pulls. |
+| `stale.yml` | Runs daily with no repository guard; its `answered` job is live, with write access to issues and pull requests. |
+| `registry-skills.yml` | Red on every pull request with the failures below. Run by hand at each upstream pull instead, and compared with the list. |
+
+Expected failures when `registry-skills.yml` is run by hand, as read at #70's run. A job not listed here
+that fails is a finding. Remove a row when its job passes.
+
+| Job | Why it fails |
+|-----|--------------|
+| `test (add-cursor, …)` | Upstream's `add-cursor` payload reads `additionalDirectories`, which #33 removed, so it cannot be installed here (nanoclaw-170). |
+| `combined-providers` | The same `add-cursor` install. |
+| `old-provider-refresh` | Install mode deletes the archive files on a trunk that already has the current `add-codex`. |
+| `provider-promotion` | Collects the jobs above. |
+| `registry gate` | Collects the jobs above. |
+
+## At an upstream pull
+
+On the merged tree, run every check above from the checkout root. A check that fails is a fork change the
+merge lost. Then run the coverage command with the new merge base in place of `7189cc58`: a path no glob
+covers is a change made after the recipe or one it missed. Update the header, the counts and the tables in
+the same pull request.

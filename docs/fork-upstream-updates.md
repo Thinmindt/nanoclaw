@@ -2,6 +2,7 @@
 
 This page belongs to this fork; upstream has no copy. It says how upstream changes reach the fork and why
 `/update-nanoclaw` is not run on the live install. Line numbers are as of fork `main` at `1e85ae90`.
+Every fork-only change, and what carries it, is listed in [fork-recipe.md](fork-recipe.md).
 
 ## How upstream reaches this fork
 
