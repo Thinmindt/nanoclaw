@@ -223,6 +223,8 @@ describe('send_message / send_file — in_reply_to for an agent destination', ()
 
   it('answers each agent of a batch with its own message id', async () => {
     // One batch holds a message from each of two agents; the stamp is the first's.
+    // A newer message from the first agent arrived mid-turn; the reply still
+    // answers the stamped one.
     getInboundDb()
       .prepare(
         `INSERT INTO destinations (name, display_name, type, channel_type, platform_id, agent_group_id)
@@ -231,6 +233,7 @@ describe('send_message / send_file — in_reply_to for an agent destination', ()
       .run();
     seedInbound('from-peer', 'agent', 'ag-peer', null);
     seedInbound('from-other', 'agent', 'ag-other', null);
+    seedInbound('from-peer-2', 'agent', 'ag-peer', null);
     publishReplyRoute({ inReplyTo: 'from-peer', channelType: 'agent', platformId: 'ag-peer' });
 
     await sendMessage.handler({ to: 'other', text: 'hello' });
