@@ -5,6 +5,7 @@ import {
   type HistoryRow,
 } from '../../modules/cross-session-context/index.js';
 import { registerResource } from '../crud.js';
+import { checkSessions, formatCheck } from './sessions-check.js';
 
 registerResource({
   name: 'session',
@@ -74,6 +75,17 @@ registerResource({
       // (the dispatcher's sessions pre-handler check covers this verb too).
       handler: async (args, ctx) => await sessionHistory(args, ctx),
       formatHuman: (data) => formatHistoryLines(data as HistoryRow[]),
+    },
+    check: {
+      access: 'hidden',
+      hostOnly: true,
+      description:
+        'Read-only report on every session mailbox file: schema shape against the code, sizes and row counts, ' +
+        'how long the oldest undelivered row has waited, and closed task sessions that still hold files.\n\n' +
+        'Writes nothing. `--json` returns the same fields and an `anomalies` count.',
+      args: [{ name: 'group', type: 'string', description: 'Only this agent group.' }],
+      handler: async (args) => await checkSessions(args),
+      formatHuman: formatCheck,
     },
   },
 });
