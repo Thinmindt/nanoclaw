@@ -1009,7 +1009,11 @@ function signInCodex(method: CodexLoginMethod, home: string): Promise<number> {
     child.on('error', (error) => {
       process.off('SIGINT', ignore);
       printInstallCommands(codexInstallCommands(readPinnedCodexVersion(process.cwd())));
-      reject(new Error(`Couldn't start the Codex CLI: ${error.message}`));
+      reject(
+        new Error(
+          `Couldn't start the Codex CLI: ${error.message}. Install it (above), then run this command again in a new terminal.`,
+        ),
+      );
     });
   });
 }

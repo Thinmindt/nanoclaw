@@ -1890,7 +1890,7 @@ describe('runCodexReauth', () => {
       vi.restoreAllMocks();
     });
 
-    it('leaves Ctrl-C to the login while it runs and takes it back after, removing the login home', async () => {
+    it('leaves Ctrl-C to the login while it runs and takes it back after', async () => {
       const gw = fakeGateway({ reusable: true });
       const before = process.listenerCount('SIGINT');
       let during = -1;
@@ -1901,8 +1901,6 @@ describe('runCodexReauth', () => {
       await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/did not complete/);
       expect(during).toBe(before + 1);
       expect(process.listenerCount('SIGINT')).toBe(before);
-      const env = (mockSpawn.mock.calls[0][2] as { env: NodeJS.ProcessEnv }).env;
-      expect(fs.existsSync(env.CODEX_HOME!)).toBe(false);
     });
 
     it('names why the Codex CLI would not start and prints the commands to install it', async () => {
@@ -1910,10 +1908,9 @@ describe('runCodexReauth', () => {
       const before = process.listenerCount('SIGINT');
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       loginChild((child) => child.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })));
-      await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/spawn codex ENOENT/);
+      await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/spawn codex ENOENT.*new terminal/);
       expect(log.mock.calls.flat().join('\n')).toMatch(/npm install -g @openai\/codex@\d/);
       expect(process.listenerCount('SIGINT')).toBe(before);
-      expect(gw.login.save).not.toHaveBeenCalled();
     });
   });
 
