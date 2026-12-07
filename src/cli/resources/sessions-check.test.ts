@@ -345,6 +345,8 @@ describe('ncl sessions check', () => {
     hotJournal(inboundDbPath('ag-1', 'legacy'));
 
     const { data } = await report();
+    const status = (id: string) => data.sessions.find((b) => b.session === `ag-1/${id}`)!.status;
+    expect([status(session_id), status('chat-closed')]).toEqual(['closed task', 'closed']);
     // The printed command works from the host on the closed session, past the broken one.
     const fix = data.findings.find((f) => f.session === `ag-1/${session_id}`)!.text;
     const [, id, flag, value] = fix.match(/fix: ncl tasks delete (\S+) --(group|session) (\S+)$/)!;
