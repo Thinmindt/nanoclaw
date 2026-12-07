@@ -2,7 +2,7 @@
 
 Reference for the two SQLite files each session owns: `inbound.db` (host writes, container reads) and `outbound.db` (container writes, host reads). Start with [db.md](db.md) for the three-DB overview, the single-writer rule, and the cross-mount visibility constraints.
 
-Schemas live in `src/db/schema.ts` as the `INBOUND_SCHEMA` and `OUTBOUND_SCHEMA` constants. Both files are created by `ensureSchema()` in `src/session-manager.ts` when a new session folder is provisioned.
+Schemas live in `src/mailbox/sqlite/schema.ts` as the `INBOUND_SCHEMA` and `OUTBOUND_SCHEMA` constants. Both files are created by `ensureSchema()` in `src/mailbox/sqlite/session-db.ts` when a new session folder is provisioned.
 
 ---
 
@@ -30,7 +30,7 @@ Installs from before this layout had `inbound.db` inside the session folder. The
 
 ## 2. Inbound DB (`inbound.db`)
 
-Host-owned, container-read-only. Schema constant: `INBOUND_SCHEMA` in `src/db/schema.ts`.
+Host-owned, container-read-only. Schema constant: `INBOUND_SCHEMA` in `src/mailbox/sqlite/schema.ts`.
 
 ### 2.1 `messages_in`
 
@@ -131,7 +131,7 @@ If you add a code path that writes to either table, preserve parity — the inva
 
 ## 4. Outbound DB (`outbound.db`)
 
-Container-owned, host reads only. Schema constant: `OUTBOUND_SCHEMA` in `src/db/schema.ts`.
+Container-owned, host reads only. Schema constant: `OUTBOUND_SCHEMA` in `src/mailbox/sqlite/schema.ts`.
 
 ### 4.1 `messages_out`
 
