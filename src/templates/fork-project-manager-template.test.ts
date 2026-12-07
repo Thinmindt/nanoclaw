@@ -94,10 +94,10 @@ describe('fork template: engineering/project-manager', () => {
   });
 });
 
-/** Each `add-mount` line's container name and its access flag, if any. */
-function mountFlags(skill: string): Record<string, string | undefined> {
+/** Each `add-mount` line's container name and its access flag. */
+function mountFlags(skill: string): Record<string, string> {
   return Object.fromEntries(
-    [...skill.matchAll(/add-mount .*--container (\S+)(?: (--r[ow]))?$/gm)].map(([, name, flag]) => [name, flag]),
+    [...skill.matchAll(/add-mount .*--container (\S+) (--r[ow])$/gm)].map(([, name, flag]) => [name, flag]),
   );
 }
 
