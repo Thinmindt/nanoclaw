@@ -26,6 +26,7 @@ import {
   sessionsRootDir,
 } from '../../mailbox/sqlite/paths.js';
 import { INBOUND_SCHEMA, OUTBOUND_SCHEMA } from '../../mailbox/sqlite/schema.js';
+import { getDeliveredIds, getDueOutboundMessages } from '../../mailbox/sqlite/session-db.js';
 import { sessionContextPath } from '../../session-manager.js';
 
 /** A row that has waited this long to be handled or delivered is named as a finding. */
@@ -159,15 +160,20 @@ const OLDEST_PENDING_IN = `
    WHERE status = 'pending' AND trigger = 1
      AND (process_after IS NULL OR julianday(process_after) <= julianday('now'))`;
 
-// Undelivered outbound: a due row with no `delivered` row (delivered or failed) in inbound.db.
-const DUE_OUT = `
-  SELECT id, (julianday('now') - julianday(COALESCE(deliver_after, timestamp))) * 86400 AS age
-    FROM messages_out
-   WHERE deliver_after IS NULL OR julianday(deliver_after) <= julianday('now')
-   ORDER BY age DESC`;
+// Seconds since the earliest of a JSON array of times, in SQLite's own date terms.
+const SINCE_EARLIEST = "SELECT (julianday('now') - MIN(julianday(value))) * 86400 FROM json_each(?)";
+
+const TASK_ROW = "SELECT 1 FROM messages_in WHERE kind = 'task' AND (id = ? OR series_id = ?)";
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+// The readonly-rollback message reads like a permissions fault; name the state instead.
+function readError(err: unknown): string {
+  return (err as { code?: unknown }).code === 'SQLITE_READONLY_ROLLBACK'
+    ? 'a hot journal beside it (a write still in progress, or one cut off); the next read-write open rolls it back'
+    : errorText(err);
 }
 
 function seconds(value: unknown): number | null {
@@ -177,7 +183,9 @@ function seconds(value: unknown): number | null {
 function statFile(file: string): FileBlock {
   const sidecars: Record<string, number> = {};
   for (const suffix of ['-journal', '-wal', '-shm']) {
-    if (fs.existsSync(file + suffix)) sidecars[suffix] = fs.statSync(file + suffix).size;
+    // One look: a writer's commit can delete its -journal at any moment.
+    const stat = fs.statSync(file + suffix, { throwIfNoEntry: false });
+    if (stat) sidecars[suffix] = stat.size;
   }
   return { file: path.basename(file), path: file, bytes: fs.statSync(file).size, sidecars };
 }
@@ -226,14 +234,18 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       try {
         return readDb(file, fn);
       } catch (err) {
-        note(`${path.basename(file)}: error: ${errorText(err)}`, PROTECTS.unreadable);
+        note(`${path.basename(file)}: error: ${readError(err)}`, PROTECTS.unreadable);
         return undefined;
       }
     };
     const inspect = (file: string, shape: Shape): FileBlock => {
       const fileBlock = statFile(file);
       block.files.push(fileBlock);
-      if ('-wal' in fileBlock.sidecars) note(`${fileBlock.file}: a -wal file beside it`, PROTECTS.wal);
+      if ('-wal' in fileBlock.sidecars) {
+        // Even a read-only open of a file with a -wal beside it creates a -shm.
+        note(`${fileBlock.file}: a -wal file beside it; not read, since opening it would create a -shm`, PROTECTS.wal);
+        return fileBlock;
+      }
       const facts = read(file, (db) => ({ shape: shapeOf(db), rows: countRows(db) }));
       if (facts) {
         fileBlock.rows = facts.rows;
@@ -248,9 +260,13 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       }
     };
 
+    // The legacy shared thread `system:tasks` gives '', which no task row matches.
+    const series = task ? row!.thread_id!.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length) : '';
     const inbound = inboundDbPath(g, s);
     const outbound = outboundDbPath(g, s);
     let delivered: Set<string> | undefined;
+    // Whether inbound.db holds the task row `tasks delete` looks up; undefined when it was not read.
+    let taskRow: boolean | undefined = false;
     if (fs.existsSync(inbound)) {
       const fileBlock = inspect(inbound, expected.inbound);
       // A file that would not open has its error line already.
@@ -258,8 +274,10 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         fileBlock.rows &&
         read(inbound, (db) => ({
           waited: seconds(db.prepare(OLDEST_PENDING_IN).pluck().get()),
-          delivered: new Set(db.prepare('SELECT message_out_id FROM delivered').pluck().all() as string[]),
+          delivered: getDeliveredIds(db),
+          taskRow: Boolean(db.prepare(TASK_ROW).get(series, series)),
         }));
+      taskRow = facts ? facts.taskRow : undefined;
       if (facts) {
         age(fileBlock, facts.waited);
         delivered = facts.delivered;
@@ -269,8 +287,14 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       const fileBlock = inspect(outbound, expected.outbound);
       // Without inbound.db's delivered rows, every outbound row would read as undelivered.
       if (fileBlock.rows && delivered) {
-        const due = read(outbound, (db) => db.prepare(DUE_OUT).all() as Array<{ id: string; age: number }>);
-        if (due) age(fileBlock, seconds(due.find((r) => !delivered.has(r.id))?.age));
+        const waited = read(outbound, (db) => {
+          const waiting = getDueOutboundMessages(db).filter((m) => !delivered.has(m.id));
+          return db
+            .prepare(SINCE_EARLIEST)
+            .pluck()
+            .get(JSON.stringify(waiting.map((m) => m.deliver_after ?? m.timestamp)));
+        });
+        if (waited !== undefined) age(fileBlock, seconds(waited));
       }
     }
     if (fs.existsSync(legacyInboundDbPath({ agentGroupId: g, sessionId: s }))) {
@@ -289,31 +313,19 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       if (remain.length > 0) {
         spent += 1;
         const remains = [...remain, 'central row'].join(', ');
-        note(`spent task session; remain: ${remains}; ${spentFix(g, s, row.thread_id!)}`, PROTECTS.spent);
+        // `tasks delete` reaches a closed session through its task row, and opens a mailbox only when both files are there.
+        const fix =
+          taskRow === undefined
+            ? 'inbound.db not read, see its own line'
+            : taskRow && fs.existsSync(outbound)
+              ? `fix: ncl tasks delete ${series} --session ${s}`
+              : 'no verb removes this session yet; see nanoclaw-54';
+        note(`spent task session; remain: ${remains}; ${fix}`, PROTECTS.spent);
       }
     }
   }
 
   return { root, sessions, findings, spent_task_sessions: spent, anomalies: findings.length };
-}
-
-/** `tasks delete` reaches a closed session only through its task row, and removes a per-series task session whole. */
-function spentFix(g: string, s: string, thread: string): string {
-  // The legacy shared thread `system:tasks` gives '', which no task row matches.
-  const series = thread.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length);
-  let found = false;
-  try {
-    found =
-      fs.existsSync(outboundDbPath(g, s)) &&
-      readDb(inboundDbPath(g, s), (db) =>
-        Boolean(
-          db.prepare("SELECT 1 FROM messages_in WHERE kind = 'task' AND (id = ? OR series_id = ?)").get(series, series),
-        ),
-      );
-  } catch {
-    // No readable inbound.db, so no task row for delete to find.
-  }
-  return found ? `fix: ncl tasks delete ${series} --group ${g}` : 'no verb removes this session yet; see nanoclaw-54';
 }
 
 function formatAge(s: number): string {
@@ -336,6 +348,12 @@ function formatFile(f: FileBlock): string {
   return `  ${f.file} ${f.bytes} B${sidecars.join('')}; ${rows}${waited}`;
 }
 
+// outbound.db's table and column names are the agent's to choose: control characters print escaped,
+// so a name cannot start a line of its own in the report.
+function printable(line: string): string {
+  return line.replace(/\p{Cc}/gu, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, '0')}`);
+}
+
 export function formatCheck(data: unknown): string {
   const report = data as CheckReport;
   return [
@@ -344,5 +362,7 @@ export function formatCheck(data: unknown): string {
     `findings: ${report.anomalies}`,
     ...report.findings.map((f) => `  ${f.session} ${f.text} [${f.protects}]`),
     `spent task sessions: ${report.spent_task_sessions}`,
-  ].join('\n');
+  ]
+    .map(printable)
+    .join('\n');
 }

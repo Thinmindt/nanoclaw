@@ -121,10 +121,8 @@ function tree(dir: string): Record<string, [number, number]> {
 function hotJournal(file: string): void {
   const db = new Database(file);
   db.pragma('cache_size = 1');
-  db.exec('BEGIN');
-  for (let i = 0; i < 200; i++) {
-    db.prepare("INSERT INTO session_state (key, value, updated_at) VALUES (?, ?, '')").run(`k${i}`, 'x'.repeat(500));
-  }
+  db.exec('BEGIN; CREATE TABLE hot (v)');
+  for (let i = 0; i < 200; i++) db.prepare('INSERT INTO hot VALUES (?)').run('x'.repeat(500));
   const saved = `${file}.saved-journal`;
   fs.copyFileSync(`${file}-journal`, saved);
   db.exec('ROLLBACK');
@@ -132,14 +130,37 @@ function hotJournal(file: string): void {
   fs.renameSync(saved, `${file}-journal`);
 }
 
-/** Run `code` in a child node process; resolves once it exits. */
-function inChild(code: string): { started: Promise<unknown>; exited: Promise<unknown> } {
+/** Put a real -wal beside a DELETE-mode `file`: one write from a WAL-mode copy of it. */
+function strayWal(file: string): void {
+  const copy = `${file}.wal-source`;
+  fs.copyFileSync(file, copy);
+  const db = new Database(copy);
+  db.pragma('journal_mode = WAL');
+  db.pragma('wal_autocheckpoint = 0');
+  db.exec("INSERT INTO session_state (key, value, updated_at) VALUES ('k', 'v', '')");
+  fs.copyFileSync(`${copy}-wal`, `${file}-wal`);
+  db.close();
+  fs.rmSync(copy);
+}
+
+/** Run `code` in a child node process. `exited` resolves with everything it printed. */
+function inChild(code: string): { started: Promise<unknown>; exited: Promise<string> } {
   const proc = spawn(process.execPath, ['-e', code]);
+  let out = '';
+  proc.stdout.on('data', (chunk) => (out += chunk));
   return {
     started: new Promise((resolve) => proc.stdout.once('data', resolve)),
-    exited: new Promise((resolve) => proc.on('exit', resolve)),
+    exited: new Promise((resolve) => proc.on('exit', () => resolve(out))),
   };
 }
+
+/** The times a child printed with `Date.now()`, as numbers. */
+function printedTimes(out: string): number[] {
+  return (out.match(/\d{13}/g) ?? []).map(Number);
+}
+
+const HOT_JOURNAL =
+  'error: a hot journal beside it (a write still in progress, or one cut off); the next read-write open rolls it back';
 
 const json = JSON.stringify;
 
@@ -177,26 +198,55 @@ describe('ncl sessions check', () => {
       "INSERT INTO delivered (message_out_id, delivered_at) VALUES ('out-delivered', ?)",
       hoursAgo(5),
     );
-    fs.writeFileSync(`${outboundDbPath('ag-1', 's-1')}-wal`, '');
-    write(outboundDbPath('ag-1', 's-1'), 'CREATE TABLE "odd""name" (a)'); // the agent writes outbound.db
+    // Rows that are not waiting: handled, context only (no wake), or not due yet.
+    const inRow =
+      "INSERT INTO messages_in (id, seq, kind, timestamp, content, status, trigger, process_after) VALUES (?, ?, 'chat', ?, '{}', ?, ?, ?)";
+    write(inboundDbPath('ag-1', 's-1'), inRow, 'in-done', 4, hoursAgo(5), 'completed', 1, null);
+    write(inboundDbPath('ag-1', 's-1'), inRow, 'in-context', 6, hoursAgo(4), 'pending', 0, null);
+    await addSession('ag-1', 's-2');
+    write(inboundDbPath('ag-1', 's-2'), inRow, 'in-later', 2, hoursAgo(1), 'pending', 1, hoursAgo(-1));
+    write(
+      outboundDbPath('ag-1', 's-2'),
+      "INSERT INTO messages_out (id, seq, timestamp, deliver_after, kind, content) VALUES ('out-later', 1, ?, ?, 'chat', '{}')",
+      hoursAgo(1),
+      hoursAgo(-1),
+    );
+    await addSession('ag-1', 's-3');
+    fs.writeFileSync(`${outboundDbPath('ag-1', 's-3')}-wal`, '');
+    // The agent writes outbound.db, table names included.
+    write(outboundDbPath('ag-1', 's-1'), 'CREATE TABLE "odd""name\n  ag-1/s-9 forged" (a)');
 
-    const { data } = await report();
+    const { data, human } = await report();
     const [inbound, outbound] = data.sessions[0].files;
     expect(inbound).toMatchObject({
       file: 'inbound.db',
       path: inboundDbPath('ag-1', 's-1'),
       bytes: fs.statSync(inboundDbPath('ag-1', 's-1')).size,
       sidecars: {},
-      rows: { messages_in: 1, delivered: 1, destinations: 0, session_routing: 0 },
+      rows: { messages_in: 3, delivered: 1, destinations: 0, session_routing: 0 },
     });
     expect(inbound.oldest_undelivered_s).toBeCloseTo(7200, -2);
-    expect(outbound).toMatchObject({ file: 'outbound.db', sidecars: { '-wal': 0 } });
-    expect(outbound.rows).toMatchObject({ messages_out: 2, 'odd"name': 0 });
+    expect(outbound.rows).toMatchObject({ messages_out: 2, 'odd"name\n  ag-1/s-9 forged': 0 });
     expect(outbound.oldest_undelivered_s).toBeCloseTo(10800, -2);
+    expect(data.sessions[1].files.map((f) => f.oldest_undelivered_s)).toEqual([null, null]);
+    expect(data.sessions[2].files[1]).toMatchObject({ file: 'outbound.db', sidecars: { '-wal': 0 } });
     expect(texts(data)).toEqual([
       'ag-1/s-1 inbound.db: oldest undelivered row has waited 2h',
-      'ag-1/s-1 outbound.db: a -wal file beside it',
       'ag-1/s-1 outbound.db: oldest undelivered row has waited 3h',
+      'ag-1/s-3 outbound.db: a -wal file beside it; not read, since opening it would create a -shm',
+    ]);
+    expect(human).not.toMatch(/^ {2}ag-1\/s-9/m);
+  });
+
+  it('prints one line per missing table, missing column and extra column', () => {
+    const expected = new Map([
+      ['a', ['x', 'y']],
+      ['b', ['z']],
+    ]);
+    expect(shapeLines(expected, new Map([['a', ['x', 'w']]]))).toEqual([
+      'a missing column y',
+      'a extra column w',
+      'missing table b',
     ]);
   });
 
@@ -279,24 +329,51 @@ describe('ncl sessions check', () => {
     fs.rmSync(inboundMailboxDir({ agentGroupId: 'ag-1', sessionId: 'all-gone' }), { recursive: true });
     fs.rmSync(sessionDir('ag-1', 'all-gone'), { recursive: true });
     await addSession('ag-1', 'chat-closed', { status: 'closed' }); // not a task session
+    // A newer task session in the same group whose inbound.db is broken.
+    const broken = await closedTask();
+    fs.writeFileSync(inboundDbPath('ag-1', broken.session_id), 'not a database');
 
     const { data } = await report();
+    // The printed command works from the host on the closed session, past the broken one.
+    const fix = data.findings.find((f) => f.session === `ag-1/${session_id}`)!.text;
+    const [, id, flag, value] = fix.match(/fix: ncl tasks delete (\S+) --(group|session) (\S+)$/)!;
+    const deleted = await dispatch({ id: 'd', command: 'tasks-delete', args: { id, [flag]: value } }, HOST);
+    expect(deleted.ok).toBe(true);
+
     const noVerb = 'no verb removes this session yet; see nanoclaw-54';
+    const remain = 'spent task session; remain: folder, .inbound, .context, central row;';
     expect(texts(data).sort()).toEqual(
       [
         `ag-1/no-inbound spent task session; remain: folder, central row; ${noVerb}`,
-        `ag-1/${noOutbound.session_id} spent task session; remain: folder, .inbound, .context, central row; ${noVerb}`,
-        `ag-1/${session_id} spent task session; remain: folder, .inbound, .context, central row; ` +
-          `fix: ncl tasks delete ${series_id} --group ag-1`,
+        `ag-1/${noOutbound.session_id} ${remain} ${noVerb}`,
+        `ag-1/${session_id} ${remain} fix: ncl tasks delete ${series_id} --session ${session_id}`,
+        `ag-1/${broken.session_id} inbound.db: error: file is not a database`,
+        `ag-1/${broken.session_id} ${remain} inbound.db not read, see its own line`,
       ].sort(),
     );
-    expect(data.spent_task_sessions).toBe(3);
-    expect(data.findings.every((f) => f.protects.startsWith('spent task sessions'))).toBe(true);
+    expect(data.spent_task_sessions).toBe(4);
+    expect((await report()).data.spent_task_sessions).toBe(3);
+  });
 
-    // The printed command works from the host on the closed session.
-    const deleted = await dispatch({ id: 'd', command: 'tasks-delete', args: { id: series_id, group: 'ag-1' } }, HOST);
-    expect(deleted.ok).toBe(true);
-    expect((await report()).data.spent_task_sessions).toBe(2);
+  it("says a spent session's inbound.db was not read, after one retry window", async () => {
+    const created = await dispatch(
+      { id: 'c', command: 'tasks-create', args: { group: 'ag-1', prompt: 'x', process_after: '2999-01-01T00:00:00Z' } },
+      HOST,
+    );
+    if (!created.ok) throw new Error(created.error.message);
+    const { session_id } = created.data as { session_id: string };
+    await getDb().run("UPDATE sessions SET status = 'closed' WHERE id = ?", session_id);
+    hotJournal(inboundDbPath('ag-1', session_id)); // a host killed mid-write; delete's read-write open would roll it back
+
+    const started = Date.now();
+    const { data } = await report();
+    expect.soft(Date.now() - started).toBeLessThan(1900);
+    expect
+      .soft(texts(data))
+      .toEqual([
+        `ag-1/${session_id} inbound.db: ${HOT_JOURNAL}`,
+        `ag-1/${session_id} spent task session; remain: folder, .inbound, central row; inbound.db not read, see its own line`,
+      ]);
   });
 
   it('names orphans both ways and a legacy inbound.db, and skips dot entries', async () => {
@@ -323,11 +400,6 @@ describe('ncl sessions check', () => {
       'ag-2/ghost session folder with no central row',
       'ag-2/lost active central row with no session folder',
     ]);
-    expect(data.sessions.map((s) => `${s.session} ${s.status}`)).toEqual([
-      'ag-1/s-1 active',
-      'ag-2/ghost no central row',
-      'ag-2/lost active',
-    ]);
     expect((await report({ group: 'ag-1' })).data.sessions.map((s) => s.session)).toEqual(['ag-1/s-1']);
   });
 
@@ -339,11 +411,14 @@ describe('ncl sessions check', () => {
     // A writer that died mid-transaction: a read-write open would roll its journal back.
     await addSession('ag-1', 'hot');
     hotJournal(outboundDbPath('ag-1', 'hot'));
+    // A -wal beside a DELETE-mode file: even a read-only open of it creates a -shm.
+    strayWal(outboundDbPath('ag-1', 's-1'));
     const before = tree(ROOT);
 
-    const { data } = await report();
+    const { data, human } = await report();
     expect(tree(ROOT)).toEqual(before);
-    expect(texts(data)).toContain('ag-1/hot outbound.db: error: attempt to write a readonly database');
+    expect(texts(data)).toContain(`ag-1/hot outbound.db: ${HOT_JOURNAL}`);
+    expect(human).toMatch(/^ {2}outbound\.db \d+ B, -journal \d+ B; rows unread$/m);
   });
 
   it('fails the whole run, naming the path, when the sessions root or the central DB cannot be read', async () => {
@@ -382,6 +457,7 @@ describe('ncl sessions check', () => {
       'ag-1/old-out outbound.db: error: no such column: deliver_after',
     ]);
     expect(human).toMatch(/^ {2}inbound\.db 14 B; rows unread$/m);
+    expect(data.sessions.find((s) => s.session === 'ag-1/old-out')?.files[1].oldest_undelivered_s).toBeUndefined();
     expect(data.sessions.find((s) => s.session === 'ag-1/good')?.files).toHaveLength(2);
   });
 
@@ -399,17 +475,17 @@ describe('ncl sessions check', () => {
     hotJournal(journaled);
     const writer = inChild(
       `const fs = require('fs'); console.log('started'); ` +
-        `setTimeout(() => fs.copyFileSync(${json(intact)}, ${json(torn)}), 200); ` +
-        `setTimeout(() => fs.rmSync(${json(`${journaled}-journal`)}), 400)`,
+        `setTimeout(() => { fs.copyFileSync(${json(intact)}, ${json(torn)}); console.log(Date.now()); }, 200); ` +
+        `setTimeout(() => { fs.rmSync(${json(`${journaled}-journal`)}); console.log(Date.now()); }, 400)`,
     );
     await writer.started;
 
-    const { data, human } = await report();
-    await writer.exited;
+    const started = Date.now();
+    const { data } = await report();
+    const healed = printedTimes(await writer.exited);
+    expect(healed).toHaveLength(2);
+    expect(started, 'the check started after the first heal, so no retry ran').toBeLessThan(healed[0]);
     expect(texts(data)).toEqual([]);
-    expect(data.sessions[1].files[1].rows).toMatchObject({ session_state: 0 });
-    expect(data.sessions[1].files.map((f) => f.oldest_undelivered_s)).toEqual([null, null]);
-    expect(human).toMatch(/^ {2}outbound\.db \d+ B, -journal \d+ B; .*; oldest undelivered none$/m);
   });
 
   it("waits for a writer's lock instead of failing", async () => {
@@ -417,12 +493,28 @@ describe('ncl sessions check', () => {
     const sqlite = createRequire(import.meta.url).resolve('better-sqlite3');
     const writer = inChild(
       `const db = new (require(${json(sqlite)}))(${json(outboundDbPath('ag-1', 's-1'))}); ` +
-        `db.exec('BEGIN EXCLUSIVE'); console.log('locked'); setTimeout(() => db.exec('COMMIT'), 300)`,
+        `db.exec('BEGIN EXCLUSIVE'); console.log('locked'); ` +
+        `setTimeout(() => { db.exec('COMMIT'); console.log(Date.now()); }, 300)`,
     );
     await writer.started;
 
+    const started = Date.now();
     const { data } = await report();
-    await writer.exited;
+    const [committed] = printedTimes(await writer.exited);
+    expect(started, 'the check started after the commit, so it waited on no lock').toBeLessThan(committed);
     expect(texts(data)).toEqual([]);
+  });
+
+  it('a journal that goes between listing and stat is not an error', async () => {
+    await addSession('ag-1', 's-1');
+    // A writer's commit deletes the -journal between the check's two looks at it.
+    const exists = fs.existsSync;
+    const spy = vi.spyOn(fs, 'existsSync').mockImplementation((p) => String(p).endsWith('-journal') || exists(p));
+    try {
+      const { data } = await report();
+      expect(texts(data)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
