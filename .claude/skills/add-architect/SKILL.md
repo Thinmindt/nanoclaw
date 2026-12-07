@@ -156,10 +156,10 @@ the fork's edits listed in the template README; the test says when a web instruc
   was not restarted, or the mirror's folder name differs from the one the request used.
 - **The agent cannot clone a mirror** (no scratch mount, or a read-only one): the scratch line in
   step 5 was not run, or the group was not restarted; `ncl groups config get --id <group-id>`
-  lists `additional_mounts`. If the row is there, `logs/nanoclaw.log` says why at spawn:
-  `Additional mount REJECTED` (the host folder is missing, or it is under no allowed root) or
-  `Mount forced to read-only` (the scratch root's allowlist entry does not allow read-write; fix
-  it with `/manage-mounts`).
+  lists `additional_mounts`. If the row is there, the logs say why at spawn:
+  `logs/nanoclaw.error.log` has `Additional mount REJECTED` (the host folder is missing, or it is
+  under no allowed root), or `logs/nanoclaw.log` has `Mount forced to read-only` (the scratch
+  root's allowlist entry does not allow read-write; fix it with `/manage-mounts`).
 - **A run never finishes**: the Scout's answer did not arrive. Check `ncl sessions list` for the
   Scout, and `logs/nanoclaw.log` for an `a2a-gate` refusal; the Architect gets a note on refusal
   and should have rephrased. After three rounds the run finishes with gaps named.
