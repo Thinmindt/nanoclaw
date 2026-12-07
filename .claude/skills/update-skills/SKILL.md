@@ -38,8 +38,9 @@ rewritten from the payload the same way. For channel skills it resolves the
 registry branch by checking configured remotes, so a fork whose `origin` is
 the user's repo and whose official source is `upstream` works without
 special handling.
-`NANOCLAW_REGISTRY_REMOTE=<name>`, in `.env` or the process environment (which
-wins), is an explicit override and is validated before use. When no remote
+`NANOCLAW_REGISTRY_REMOTE=<name>` in `.env`, or `NANOCLAW_REGISTRY_REMOTE` or
+the older `NANOCLAW_CHANNELS_REMOTE` in the process environment (which wins), is
+an explicit override and is validated before use. When no remote
 carries the branch, or a probe of a remote fails, the skill fails with an error
 naming the `git ls-remote` it ran.
 

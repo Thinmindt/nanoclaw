@@ -35,10 +35,12 @@ origin first, so a fork that carries its own `channels` branch (for example,
 adapter changes not yet upstream) on origin copies its own adapter. To pick
 another remote, set `NANOCLAW_REGISTRY_REMOTE=<remote>` in `.env`.
 `NANOCLAW_REGISTRY_REMOTE`, or the older `NANOCLAW_CHANNELS_REMOTE`, in the
-process environment overrides `.env`, so remove an old export from the login
-profile when the setting moves to `.env`. The environment is the only place
-`/update-nanoclaw`'s refresh reads. A remote named that does not exist or has
-no `channels` branch stops the copy with an error.
+process environment overrides `.env`. `/update-nanoclaw`'s refresh reads only
+the environment, so when the remote you name is not the one origin first would
+pick, export the same name in the login profile too. Otherwise remove an old
+export once the setting is in `.env`. A named remote that does not exist or has
+no `channels` branch stops the copy with an error, and so does a probe of a
+remote that cannot be reached. A named remote is the only one probed.
 
 ### 2. Register the adapter
 

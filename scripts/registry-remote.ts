@@ -49,7 +49,9 @@ export function resolveRegistryRemote(
       return exec(probe(remote)).trim() !== '';
     } catch (err) {
       throw new RegistryRemoteError(
-        `Could not check remote ${remote}: ${probe(remote)} failed: ${err instanceof Error ? err.message : String(err)}`,
+        `Could not check remote ${remote}: ${probe(remote)} failed: ${(err instanceof Error ? err.message : String(err)).trim()}\n` +
+          `Retry if the outage is temporary. If ${remote} is not where ${branch} comes from, name the remote that ` +
+          `carries ${branch} in NANOCLAW_REGISTRY_REMOTE (then no other remote is probed), or remove ${remote}.`,
       );
     }
   };

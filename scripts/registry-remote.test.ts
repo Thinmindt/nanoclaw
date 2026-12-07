@@ -152,6 +152,19 @@ describe('resolveRegistryRemote', () => {
     expect(() => resolveRegistryRemote(sandbox, 'channels', exec)).toThrow(failed);
   });
 
+  it('names the git error and the way out when an unreachable remote stops the walk', () => {
+    const root = install(['upstream']);
+    git(root, 'remote', 'add', 'backup', path.join(sandbox, 'missing'));
+
+    // origin lacks the branch, and backup, probed before upstream, cannot be read.
+    expect(() => resolveRegistryRemote(root, 'channels')).toThrow(
+      /git ls-remote --heads backup channels failed: [\s\S]*fatal:[\s\S]*name the remote that carries channels in NANOCLAW_REGISTRY_REMOTE/,
+    );
+    // Named, the carrier is the only remote probed.
+    write(root, '.env', 'NANOCLAW_REGISTRY_REMOTE=upstream\n');
+    expect(resolveRegistryRemote(root, 'channels')).toBe('upstream');
+  });
+
   it('names the probes it ran and the fix when no remote carries the branch', () => {
     const resolve = () => resolveRegistryRemote(sandbox, 'channels', fakeGit(['upstream', 'origin'], []));
 
