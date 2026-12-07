@@ -25,7 +25,7 @@ git diff --name-status 7189cc58 407f8f8b
 ```
 
 523 paths: 342 added, 180 modified, 1 deleted. Every one falls under a skill folder or an entry below:
-run from the checkout root at `407f8f8b`, the block under "Checking a tree" prints nothing.
+run on the commit that adds this page, the block under "Checking a tree" prints nothing.
 
 #70 and #71 are the upstream pulls. They re-resolved many of the files below, and are named only where
 they carry a change of their own.
@@ -81,7 +81,7 @@ One row per change. "Carried by" names the skill that installs the files, where 
 requests. Every check runs from the checkout root and exits 0 while the change is there. A test file a
 change added or edited is under that change's globs. `**/*.test.ts` under "Host test plumbing" also covers
 every test file, since #47 edited most of them, so the coverage step cannot see a later fork change that
-touches only tests: `git log <recipe commit>.. -- '*.test.ts'` lists those.
+touches only tests: step 4 of the block lists those commits to read.
 
 | Change | Paths | Carried by | Check |
 |--------|-------|------------|-------|
@@ -148,14 +148,16 @@ that fails is a finding. Remove a row when its job passes.
 ## Checking a tree
 
 Run this in bash from the checkout root. It prints nothing while the tree matches this page: it lists
-fork-only paths no row covers, the fork-only skill folders that differ from the apply-order table, and
-each check that fails on the working tree.
+fork-only paths no row covers, the fork-only skill folders that differ from the apply-order table,
+each check that fails on the working tree, and fork commits since this page that touch a test file.
 
 ```bash
 base=7189cc58 tip=407f8f8b  # at an upstream pull: the new merge base, and the merged commit
+seen=407f8f8b  # the main this page was checked against; move it when the page is updated
 # One line per table row: the skill folder or path globs, a tab, then the row's check.
 rows() {
   awk -F' [|] ' '
+    { sub(/\r$/, "") }
     /^## / { s = substr($0, 4) }
     function strip(c) { gsub(/^\| |`| \|$/, "", c); return c }
     s ~ /^Fork-only skills/ && $2 ~ /`/ { print ".claude/skills/" strip($2) "/**" }
@@ -165,13 +167,16 @@ rows() {
 }
 set -f
 # 1. Fork-only paths no row covers.
-git diff --name-only "$base" "$tip" -- . $(rows | cut -f1 | tr ' ' '\n' | sed 's/^/:(exclude,glob)/')
+git diff --name-only "$base" "$tip" -- . $(rows | cut -f1 | tr ' ' '\n' | sed -n 's/^./:(exclude,glob)&/p')
+set +f
 # 2. Fork-only skill folders that differ from the apply-order table.
 diff <(comm -23 <(git ls-tree -d --name-only "$tip" .claude/skills/ | sort) \
                 <(git ls-tree -d --name-only "$base" .claude/skills/ | sort)) \
      <(rows | grep -v $'\t' | sed 's#/\*\*$##' | sort)
 # 3. Checks that fail on the working tree.
 rows | cut -s -f2 | while IFS= read -r check; do bash -c "$check" || echo "lost: $check"; done
+# 4. Fork commits since this page that touch a test file, which step 1 cannot see: read each.
+git log --oneline "$tip" ^"$seen" ^"$base" -- '*.test.ts'
 ```
 
 At an upstream pull, set `base` to the new merge base and `tip` to the merged commit, and run it on the
