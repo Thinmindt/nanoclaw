@@ -19,11 +19,14 @@ line in step 6. Keep it small: on a quiet night this is a few reads and one comm
 5. **Portfolio.** Refresh `PORTFOLIO.md` from the item files: states, new and shelved items, what
    waits on the owner. Keep the order the owner last agreed. Check the limits; if one is over, note
    it for the iteration post.
-6. **Upgrade marker.** Every night, whether or not the exports changed: if the config snapshot
-   (`/workspace/extra/exports/nanoclaw-config/latest.json`) is there, read its `written` and
-   `upgradeMarker`. `written` is UTC; compare it with `date -u`. Post to the owner the one line that
-   applies, or nothing:
-   - `written` more than 2 hours old: "The config snapshot is <hours> hours old, so the upgrade
+6. **Upgrade marker.** Every night, whether or not the exports changed: read the config snapshot
+   (`/workspace/extra/exports/nanoclaw-config/latest.json`), its `written` and `upgradeMarker`.
+   `written` is UTC; compare it with `date -u`. Post to the owner the one line that applies, or
+   nothing:
+   - no file at that path: "No config snapshot was found at
+     `/workspace/extra/exports/nanoclaw-config/latest.json`, so the upgrade marker's state is not
+     known."
+   - else `written` more than 2 hours old: "The config snapshot is <hours> hours old, so the upgrade
      marker's state is not known." (The snapshot is being refused or not running.)
    - else `current` is `no`: "The upgrade marker (<markerCommit>) does not match the checkout
      (<checkoutCommit>): the host will refuse its next start, a restart, crash or reboot."
