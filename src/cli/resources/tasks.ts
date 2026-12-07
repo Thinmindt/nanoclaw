@@ -492,7 +492,7 @@ registerResource({
         `carries a --script gate (the script decides whether each fire needs you — a gated fire that\n` +
         `finds nothing costs zero tokens) or you pass --dangerously-override-recurrence-limit after\n` +
         `the user explicitly confirmed they want an ungated frequent task.\n\n` +
-        `Failure backoff: a script that ERRORS repeatedly backs the series off (2,4,8,…60 min between fires; each errored fire counts as a failed run); after 8 consecutive failures the series is auto-paused with a note in its run log — fix the script, then \`ncl tasks resume <id>\`. A deliberate wakeAgent=false is a normal run and never backs off. \`ncl tasks get <id>\` shows failed_runs and the run log.`,
+        `Failure backoff: a fire FAILS when its script errors or the agent's run fails; failed runs in a row back the series off (2,4,8,…60 min between fires), and after 8 consecutive failed runs the series is auto-paused with a note in its run log. \`ncl tasks get <id>\` shows the script, failed_runs (the series' total) and the run log, which holds an agent run's error result. A script error or a crashed run leaves no line there: test the script with bash -c; a crash's cause is in the operator's logs. Fix the cause, then \`ncl tasks resume <id>\`. A deliberate wakeAgent=false is a normal run and never backs off.`,
       args: [
         {
           name: 'name',

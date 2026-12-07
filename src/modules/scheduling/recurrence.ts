@@ -21,9 +21,10 @@ import type { Session } from '../../types.js';
 import type { InboundMailbox } from '../../mailbox/index.js';
 import { appendRunLog } from './run-log.js';
 
-// Consecutive pre-task-script failures (the series' trailing FAILED runs —
-// derived from occurrence rows, no stored counter) throttle a broken monitor
-// script instead of letting it wake a container at raw cron cadence forever.
+// Consecutive failed runs (the series' trailing FAILED runs — derived from
+// occurrence rows, no stored counter; a run fails on a pre-task script error
+// or a failed agent run) throttle a broken series instead of letting it wake
+// a container at raw cron cadence forever.
 // A deliberate wakeAgent=false gate is a normal completed run and never backs
 // off. Mirrors the stuck-message retry in host-sweep.ts (BACKOFF_BASE_MS
 // doubling, MAX_TRIES → failed): fail loud, don't spin.
@@ -78,12 +79,15 @@ export async function handleRecurrence(inDb: InboundMailbox, session: Session): 
           content: msg.content,
           status: 'paused',
         });
+        // Short enough that `ncl tasks get` (each line clipped to 200 code points)
+        // shows it whole for any task id; where each cause shows is in
+        // docs/scheduled-tasks.md and the `ncl tasks create` help.
         await appendHostTaskNote(
           session.agent_group_id,
           msg.seriesId,
-          `auto-paused after ${scriptFails} consecutive script failures (host); fix the script, then \`ncl tasks resume ${msg.seriesId}\``,
+          `auto-paused after ${scriptFails} consecutive failed runs (script error or failed agent run); \`ncl tasks get ${msg.seriesId}\`, then \`ncl tasks resume ${msg.seriesId}\``,
         );
-        log.warn('Task series auto-paused: script keeps failing', {
+        log.warn('Task series auto-paused: consecutive failed runs', {
           seriesId: msg.seriesId,
           scriptFails,
           sessionId: session.id,
