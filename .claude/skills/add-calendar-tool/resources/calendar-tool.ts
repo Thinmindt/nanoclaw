@@ -186,7 +186,7 @@ function checkRecurrence(rule: string, allDay: boolean, start: Date, end: Date, 
   const parts: Record<string, string> = Object.create(null);
   for (const part of rule.split(';')) {
     const m = RRULE_PART_RE.exec(part);
-    if (!m) throw new Error('--recurrence must look like FREQ=WEEKLY;BYDAY=WE;COUNT=8');
+    if (!m) throw new Error('--recurrence must look like "FREQ=WEEKLY;BYDAY=WE;COUNT=8"');
     const [, key, value] = m;
     if (!RRULE_KEYS.includes(key)) throw new Error(`--recurrence cannot use ${key}; allowed: ${RRULE_KEYS.join(', ')}`);
     if (key in parts) throw new Error(`--recurrence names ${key} more than once`);

@@ -183,6 +183,8 @@ describe('planCalendarEvent --recurrence', () => {
     // An all-day start's weekday is its date's, whatever the time zone (midnight UTC is Tuesday in Los Angeles).
     ['all-day WEEKLY on BYDAY', { start: '2026-12-09', all_day: true, recurrence: 'FREQ=WEEKLY;BYDAY=WE;COUNT=8' }],
     ['YEARLY, UNTIL at the horizon', { start: '2026-12-09', all_day: true, recurrence: 'FREQ=YEARLY;UNTIL=20271210' }],
+    // A one-day all-day event lasts exactly 24 hours, the most a DAILY rule allows.
+    ['DAILY on a one-day all-day event', { start: '2026-12-09', all_day: true, recurrence: 'FREQ=DAILY;COUNT=7' }],
   ])('accepts %s', (_name, input) => {
     expect(plan({ title: 'x', ...input }).ok).toBe(true);
   });
@@ -193,13 +195,15 @@ describe('planCalendarEvent --recurrence', () => {
     ['HOURLY', 'FREQ=HOURLY;COUNT=2', /FREQ must be one of/],
     ['an unknown key', 'FREQ=WEEKLY;BYSETPOS=1;COUNT=2', /cannot use BYSETPOS/],
     ['a repeated key', 'FREQ=WEEKLY;COUNT=2;COUNT=3', /names COUNT more than once/],
-    ['a malformed part', 'freq=weekly;count=2', /must look like/],
+    // The example is quoted: a shell would end the command at the first unquoted `;`.
+    ['a malformed part', 'freq=weekly;count=2', /must look like "FREQ=WEEKLY;BYDAY=WE;COUNT=8"/],
     ['INTERVAL over 12', 'FREQ=WEEKLY;INTERVAL=13;COUNT=2', /INTERVAL must be a whole number from 1 to 12/],
     ['an ordinal BYDAY', 'FREQ=WEEKLY;BYDAY=1WE;COUNT=2', /BYDAY takes day codes/],
     ['BYDAY off WEEKLY', 'FREQ=DAILY;BYDAY=WE;COUNT=2', /BYDAY goes with FREQ=WEEKLY only/],
     ['a BYMONTHDAY of 0', 'FREQ=MONTHLY;BYMONTHDAY=0;UNTIL=20270101T000000Z', /BYMONTHDAY must be/],
     ['BYMONTHDAY off MONTHLY', 'FREQ=YEARLY;BYMONTHDAY=9;UNTIL=20270101T000000Z', /BYMONTHDAY goes with FREQ=MONTHLY/],
     ['COUNT on MONTHLY', 'FREQ=MONTHLY;COUNT=2', /FREQ=MONTHLY takes UNTIL, not COUNT/],
+    ['COUNT on YEARLY', 'FREQ=YEARLY;COUNT=5', /FREQ=YEARLY takes UNTIL, not COUNT/],
     ['a DAILY COUNT past the horizon', 'FREQ=DAILY;INTERVAL=2;COUNT=184', /COUNT must be a whole number from 1 to 183/],
     ['a WEEKLY COUNT past the horizon', 'FREQ=WEEKLY;COUNT=53', /COUNT must be a whole number from 1 to 52/],
     ['an UNTIL past the horizon', 'FREQ=WEEKLY;UNTIL=20271211T040000Z', /UNTIL is more than 366 days after --start/],
