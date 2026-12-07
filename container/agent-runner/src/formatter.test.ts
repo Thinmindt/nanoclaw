@@ -33,15 +33,23 @@ function insertMessage(
   id: string,
   kind: string,
   content: object,
-  opts?: { timestamp?: string; processAfter?: string },
+  opts?: { timestamp?: string; processAfter?: string; channelType?: string },
 ) {
   const timestamp = opts?.timestamp ?? new Date().toISOString();
   getInboundDb()
     .prepare(
-      `INSERT INTO messages_in (id, kind, timestamp, status, process_after, content, seq)
-       VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
+      `INSERT INTO messages_in (id, kind, timestamp, status, process_after, content, seq, channel_type)
+       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
     )
-    .run(id, kind, timestamp, opts?.processAfter ?? null, JSON.stringify(content), nextSeq++);
+    .run(
+      id,
+      kind,
+      timestamp,
+      opts?.processAfter ?? null,
+      JSON.stringify(content),
+      nextSeq++,
+      opts?.channelType ?? null,
+    );
 }
 
 describe('context timezone header', () => {
@@ -287,6 +295,56 @@ describe('reply_to + quoted_message rendering', () => {
     expect(result).toContain('from="A &amp; B"');
     expect(result).toContain('&lt;script&gt;');
     expect(result).toContain('&quot;xss&quot;');
+  });
+});
+
+// `sender="you"` marks the seat's own post; only the host-set `self` flag may produce it.
+describe('a member named "you"', () => {
+  it('renders <message> with a stand-in for any spelling of "you", and other names unchanged', () => {
+    // One spelling per normalizing step: spacing and case, punctuation, width, an invisible joiner.
+    // Few rows: a batch renders at most getMaxMessagesPerPrompt() of them.
+    const spellings = [' YOU ', '(you)', 'ｙｏｕ', 'y\u200Dou'];
+    const others = ['Young', 'you two', 'Yousef'];
+    for (const sender of [...spellings, ...others]) insertMessage(sender, 'chat', { sender, text: 'hi' });
+
+    const result = formatMessages(getPendingMessages());
+
+    expect(result.split('sender="member named you"').length - 1).toBe(spellings.length);
+    for (const name of others) expect(result).toContain(`sender="${name}"`);
+  });
+
+  it.each([
+    ['room', 'cross-session-context'],
+    ['dm-timeline', 'dm-history'],
+    ['channel-timeline', 'channel-history'],
+  ])('renders a %s copy as <%s> with the stand-in', (surface, tag) => {
+    insertMessage(
+      'e1',
+      'chat',
+      { sender: 'You', text: 'hi', echo: { surface, label: '#room' } },
+      { channelType: 'session-echo' },
+    );
+
+    expect(formatMessages(getPendingMessages())).toMatch(
+      new RegExp(`<${tag}( from="#room")? sender="member named you"`),
+    );
+  });
+
+  it('renders a context block <line> with the stand-in', () => {
+    insertMessage(
+      'cb1',
+      'chat',
+      { block: { tag: 'notes', about: 'notes', lines: [{ sender: 'you', text: 'hi' }] } },
+      { channelType: 'session-echo' },
+    );
+
+    expect(formatMessages(getPendingMessages())).toContain('<line sender="member named you"');
+  });
+
+  it('renders a <quoted_message> with the stand-in', () => {
+    insertMessage('m1', 'chat', { sender: 'Alice', text: 'reply', replyTo: { id: '1', sender: 'you', text: 'hi' } });
+
+    expect(formatMessages(getPendingMessages())).toContain('<quoted_message from="member named you">');
   });
 });
 

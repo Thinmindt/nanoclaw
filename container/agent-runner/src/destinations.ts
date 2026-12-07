@@ -84,7 +84,8 @@ function buildReadingSection(mode: SessionMode): string {
   if (mode.kind === 'chat') {
     lines.push(
       '- `<message>` — the message you are answering. `<dm-history>` and `<channel-history>` are this thread\'s own earlier timeline.',
-      '- `<cross-session-context>` — a copy of something from elsewhere in this conversation: another thread, or a message you or a scheduled task posted here. Its `from` says where; `sender="you"` marks your own. If you can\'t tell whether the current message refers to it or to this thread, ask.',
+      '- `<cross-session-context>` — a copy of something from elsewhere in this conversation: another thread, or a message you or a scheduled task posted here. Its `from` says where. If you can\'t tell whether the current message refers to it or to this thread, ask.',
+      '- `sender="you"` marks your own post, on `<cross-session-context>`, the history tags and a block\'s `<line>` alike; no other sender can carry it.',
     );
   }
   lines.push(

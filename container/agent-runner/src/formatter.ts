@@ -246,10 +246,24 @@ function formatChatMessages(messages: MessageInRow[]): string {
   return messages.map(formatSingleChat).join('\n');
 }
 
+/**
+ * A sender's name as a seat reads it. `sender="you"` marks the seat's own post and
+ * comes only from the host-set `self` flag, so a name that reads as "you" once width,
+ * invisible characters, spacing, punctuation and case are set aside gets a stand-in.
+ * Cross-script lookalikes (Cyrillic "уоu") pass: catching them takes a confusables table.
+ */
+export function senderName(name: string): string {
+  const bare = name
+    .normalize('NFKC')
+    .replace(/[\p{Cf}\s\p{P}]/gu, '')
+    .toLowerCase();
+  return bare === 'you' ? 'member named you' : name;
+}
+
 function formatSingleChat(msg: MessageInRow): string {
   if (isSessionEcho(msg)) return formatEchoMessage(msg);
   const content = parseContent(msg.content);
-  const sender = content.sender || content.author?.fullName || content.author?.userName || 'Unknown';
+  const sender = senderName(content.sender || content.author?.fullName || content.author?.userName || 'Unknown');
   const time = formatLocalTime(msg.timestamp, TIMEZONE);
   const text = content.text || '';
   const idAttr = msg.seq != null ? ` id="${msg.seq}"` : '';
@@ -276,7 +290,7 @@ function formatEchoMessage(msg: MessageInRow): string {
   if (block) return block;
   const label = content.echo?.label || 'another conversation';
   // `self` marks the agent's own post; the host sets it in backfill and the outbound fan.
-  const sender = content.self ? 'you' : content.sender || 'Unknown';
+  const sender = content.self ? 'you' : senderName(content.sender || 'Unknown');
   const time = formatLocalStamp(new Date(msg.timestamp), TIMEZONE);
   // Timeline rows are the conversation's own preceding history — FIRST-CLASS
   // context this thread continues from, unlike cross-session-context ambient
@@ -310,7 +324,7 @@ function formatContextBlock(block: ContextBlockContent | undefined, fallbackTime
     return null;
   }
   const lines = block.lines.map((line) => {
-    const sender = line.self ? 'you' : String(line.sender || 'Unknown');
+    const sender = line.self ? 'you' : senderName(String(line.sender || 'Unknown'));
     const time = formatLocalStamp(new Date(line.time ?? fallbackTime), TIMEZONE);
     return `<line sender="${escapeXml(sender)}" time="${escapeXml(time)}">${escapeXml(String(line.text ?? ''))}</line>`;
   });
@@ -403,7 +417,7 @@ function formatReplyContext(replyTo: any): string {
   const sender = replyTo.sender;
   const text = replyTo.text;
   if (!sender || !text) return '';
-  return `\n  <quoted_message from="${escapeXml(sender)}">${escapeXml(text)}</quoted_message>\n`;
+  return `\n  <quoted_message from="${escapeXml(senderName(sender))}">${escapeXml(text)}</quoted_message>\n`;
 }
 
 /**
