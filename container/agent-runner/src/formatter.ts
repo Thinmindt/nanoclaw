@@ -248,14 +248,14 @@ function formatChatMessages(messages: MessageInRow[]): string {
 
 /**
  * A sender's name as a seat reads it. `sender="you"` marks the seat's own post and
- * comes only from the host-set `self` flag, so a name that reads as "you" once width,
- * invisible characters, spacing, punctuation and case are set aside gets a stand-in.
+ * comes only from the host-set `self` flag, so a name whose letters and digits read
+ * "you" once width, invisible characters and case are set aside gets a stand-in.
  * Cross-script lookalikes (Cyrillic "уоu") pass: catching them takes a confusables table.
  */
 export function senderName(name: string): string {
   const bare = name
     .normalize('NFKC')
-    .replace(/[\p{Cf}\s\p{P}]/gu, '')
+    .replace(/[^\p{L}\p{N}]|\p{Default_Ignorable_Code_Point}/gu, '')
     .toLowerCase();
   return bare === 'you' ? 'member named you' : name;
 }

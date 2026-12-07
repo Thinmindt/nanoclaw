@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 
 import { initTestSessionDb, closeSessionDb, getInboundDb } from './mailbox/sqlite/connection.js';
 import { getPendingMessages } from './db/messages-in.js';
-import { formatMessages, stripInternalTags, stripLegacyTaskContract } from './formatter.js';
+import { formatMessages, senderName, stripInternalTags, stripLegacyTaskContract } from './formatter.js';
 import { TIMEZONE, formatLocalTime } from './timezone.js';
 
 beforeEach(() => {
@@ -300,17 +300,18 @@ describe('reply_to + quoted_message rendering', () => {
 
 // `sender="you"` marks the seat's own post; only the host-set `self` flag may produce it.
 describe('a member named "you"', () => {
-  it('renders <message> with a stand-in for any spelling of "you", and other names unchanged', () => {
-    // One spelling per normalizing step: spacing and case, punctuation, width, an invisible joiner.
-    // Few rows: a batch renders at most getMaxMessagesPerPrompt() of them.
-    const spellings = [' YOU ', '(you)', 'ｙｏｕ', 'y\u200Dou'];
-    const others = ['Young', 'you two', 'Yousef'];
-    for (const sender of [...spellings, ...others]) insertMessage(sender, 'chat', { sender, text: 'hi' });
+  it('gives every spelling of "you" the stand-in, and leaves other names as they are', () => {
+    // Spacing and case, punctuation, a symbol, width, a zero-width joiner, a variation selector, a Hangul filler.
+    for (const name of [' Y o U ', '(you)', '`you`', 'ｙｏｕ', 'y\u200Dou', 'you\uFE0F', 'you\u3164']) {
+      expect(senderName(name)).toBe('member named you');
+    }
+    for (const name of ['Young', 'you two', 'Yousef']) expect(senderName(name)).toBe(name);
+  });
 
-    const result = formatMessages(getPendingMessages());
+  it('renders a <message> with the stand-in', () => {
+    insertMessage('m1', 'chat', { sender: 'you', text: 'hi' });
 
-    expect(result.split('sender="member named you"').length - 1).toBe(spellings.length);
-    for (const name of others) expect(result).toContain(`sender="${name}"`);
+    expect(formatMessages(getPendingMessages())).toContain('sender="member named you"');
   });
 
   it.each([
