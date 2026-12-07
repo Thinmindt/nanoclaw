@@ -14,6 +14,7 @@ import { ensureSchema, openInboundDb } from '../../mailbox/sqlite/session-db.js'
 import { insertTaskRow } from '../../mailbox/sqlite/tasks.js';
 import { wrapSqliteInbound } from '../../mailbox/sqlite/index.js';
 import { handleRecurrence, scriptBackoffMinutes } from './recurrence.js';
+import { readRunLogTail } from './run-log.js';
 import type { Session } from '../../types.js';
 
 // Pin a non-UTC zone so the tz-interpretation test is exact even on UTC CI.
@@ -238,11 +239,15 @@ describe('handleRecurrence — script-failure backoff (streak derived from faile
     const logFile = path.join(TEST_DIR, 'groups', 'g-test', 'tasks', 'task-s-0.md');
     expect(fs.existsSync(logFile)).toBe(true);
     const content = fs.readFileSync(logFile, 'utf8');
-    expect(content).toContain(
-      'auto-paused after 8 consecutive failed runs (host; a run fails on a pre-task script error or a failed agent run)',
-    );
-    expect(content).toContain('ncl tasks get task-s-0');
-    expect(content).toContain('ncl tasks resume task-s-0');
     expect(content).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} — /m); // appendRunLog's local-time stamp
+
+    // `ncl tasks get` shows each run-log line clipped to 200 code points, so the
+    // note must fit whole there, with room for the longest task id (29: a
+    // 24-char slug, '-', 4 hex) in both of its commands.
+    const [line] = await readRunLogTail('ag-test', 'task-s-0');
+    expect(line).toContain('auto-paused after 8 consecutive failed runs (script error or failed agent run)');
+    expect(line).toContain('ncl tasks get task-s-0');
+    expect(line).toContain('ncl tasks resume task-s-0');
+    expect(Array.from(line).length + 2 * (29 - 'task-s-0'.length)).toBeLessThanOrEqual(200);
   });
 });

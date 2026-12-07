@@ -155,7 +155,8 @@ After eight consecutive failed runs, NanoClaw pauses the series and writes the
 reason to its run log. `ncl tasks get <task-id>` shows the task's script and
 the end of its run log, where an agent run that ended in an error logged that
 error. A script error, or a run that crashed, leaves no line there: run the
-script by hand to see its error; a crash is in the host's log. Its
+script by hand to see its error; a crashed run's cause is only in the
+operator's logs. Its
 `failed_runs` is the series' total, not the run of eight. Fix the cause, then
 resume the task:
 
