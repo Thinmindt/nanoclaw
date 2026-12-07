@@ -189,8 +189,8 @@ pnpm exec tsx scripts/codex-auth.ts --reauth
 pnpm exec tsx scripts/codex-auth.ts --reauth --method device
 ```
 
-This runs `codex login` in a throwaway `CODEX_HOME`, removes it once the login
-file is read, and replaces the value of the stored `Codex` login through the
+This runs `codex login` the way the first sign-in does (below), reads the login
+file into memory before its folder is removed, and replaces the value of the stored `Codex` login through the
 gateway's provider credential connection. The entry keeps its id, so every
 agent granted it keeps its grant. The host writes the workspace id into an
 agent's login stand-in when its container spawns, so a changed workspace
@@ -201,7 +201,7 @@ credential connections, it stops and points to the setup step above, which
 signs in for the first time. A duplicate `Codex` entry or one with unexpected
 metadata also stops it; the message names the fields to check in the gateway.
 
-The ChatGPT sign-in needs no Codex CLI on the host: it uses the host's `codex` when one runs, and otherwise runs the exact version pinned in `container/cli-tools.json` through `pnpm dlx`, from pnpm's cache, with no global install. The sign-in runs under a throwaway Codex home in `data/codex-login/`, removed when it ends; the user's own `~/.codex` is never used.
+The ChatGPT sign-in, first or again, needs no Codex CLI on the host: it uses the host's `codex` when one runs, and otherwise runs the exact version pinned in `container/cli-tools.json` through `pnpm dlx`, from pnpm's cache, with no global install. Each sign-in runs under a private Codex home in `data/codex-login/`, removed when it ends, on Ctrl-C, a hangup or SIGTERM too; the user's own `~/.codex` is never used. If part of a stopped sign-in can't be seen to end, its folder stays and the command says where; a sign-in an hour or more later removes it once no Codex process uses it.
 
 ## Use it
 

@@ -53,6 +53,7 @@ import {
   offerCodexFailureAssist,
   parseCodexAuthArgs,
   readCodexLogin,
+  REAUTH_COMMAND,
   resolveCodexCli,
   runCodexApiKeyAuth,
   runCodexInstallCheck,
@@ -1791,140 +1792,284 @@ describe('readCodexLogin', () => {
 });
 
 describe('runCodexReauth', () => {
+  const DLX = ['--config.ignore-scripts=true', '--package=@openai/codex@0.169.0', 'dlx', 'codex'];
+  const hostCodex = { status: 0, signal: null, stdout: 'codex-cli 0.169.0', stderr: '' };
+  const noHostCodex = {
+    status: null,
+    signal: null,
+    stdout: '',
+    stderr: '',
+    error: Object.assign(new Error('spawnSync codex ENOENT'), { code: 'ENOENT' }),
+  };
+
+  let root: string;
+  let log: ReturnType<typeof vi.spyOn>;
+  let stdout: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-reauth-root-'));
+    fs.mkdirSync(path.join(root, 'container'));
+    fs.writeFileSync(
+      path.join(root, 'container', 'cli-tools.json'),
+      JSON.stringify([{ name: '@openai/codex', version: '0.169.0' }]),
+    );
+    mockSpawnSync.mockReturnValue(hostCodex);
+    // The command runs from the repo root: the CLI manifest and data/codex-login.
+    vi.spyOn(process, 'cwd').mockReturnValue(root);
+    log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+  });
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true });
+    mockSpawn.mockReset();
+    mockSpawnSync.mockReset();
+    mockPs.run = undefined;
+    vi.restoreAllMocks();
+    vi.mocked(setupLog.step).mockClear();
+  });
+
+  const homes = (): string[] => fs.readdirSync(path.join(root, 'data', 'codex-login'));
+  const listeners = () => LOGIN_EVENTS.map((event) => process.listeners(event as NodeJS.Signals));
+  /** The CODEX_HOME every probe ran under. */
+  const probeHomes = (): Array<string | undefined> =>
+    mockSpawnSync.mock.calls.map((call: unknown[]) => (call[2] as { env?: NodeJS.ProcessEnv }).env?.CODEX_HOME);
+
   function fakeGateway(stored: { reusable: boolean } | null) {
-    let home: string | undefined;
     const login = {
       find: vi.fn(async () => stored),
       keep: vi.fn(async () => {}),
       save: vi.fn<GatewayCredentialConnection['save']>(async () => {
         // The live login file is gone before the gateway wait begins.
-        expect(fs.existsSync(home!)).toBe(false);
+        expect(homes()).toEqual([]);
       }),
     };
     const connection = vi.fn(() => login);
     const store: ProviderCredentialStore = { has: vi.fn(), save: vi.fn(), connection };
-    const signIn = vi.fn(async (_method: string, loginHome: string, authJson: unknown = codexAuthJson()) => {
-      home = loginHome;
-      fs.writeFileSync(path.join(loginHome, 'auth.json'), JSON.stringify(authJson));
-      return 0;
-    });
-    return { store, login, connection, signIn, home: () => home };
+    return { store, login, connection };
   }
 
-  afterEach(() => {
-    vi.mocked(setupLog.step).mockClear();
-  });
-
-  it('replaces the stored Codex login through the connection', async () => {
-    const gw = fakeGateway({ reusable: true });
-    await runCodexReauth('device', { store: gw.store, signIn: gw.signIn });
-
-    expect(gw.connection).toHaveBeenCalledWith(codexChatGptTarget());
-    expect(codexChatGptTarget()).toMatchObject({ name: 'Codex', kind: 'oauth', host: 'chatgpt.com' });
-    expect(gw.signIn).toHaveBeenCalledWith('device', expect.any(String));
-    expect(gw.home()).not.toBe(path.join(os.homedir(), '.codex'));
-    expect(gw.login.save).toHaveBeenCalledWith({
-      profile: 'chatgpt',
-      accessToken: 'access-fixture',
-      refreshToken: 'refresh-fixture',
-      accountId: 'ws-fixture',
+  /** Plays `codex login`: writes `authJson` into its CODEX_HOME unless `file` is false, then closes with `code`. */
+  function playLogin({ code = 0, authJson = codexAuthJson() as unknown, file = true } = {}): {
+    env: () => NodeJS.ProcessEnv | undefined;
+  } {
+    let env: NodeJS.ProcessEnv | undefined;
+    mockSpawn.mockImplementation((...args: unknown[]) => {
+      env = (args[2] as { env: NodeJS.ProcessEnv }).env;
+      if (file) fs.writeFileSync(path.join(env.CODEX_HOME!, 'auth.json'), JSON.stringify(authJson));
+      const child = new EventEmitter();
+      setImmediate(() => child.emit('close', code));
+      return child;
     });
-    expect(gw.store.save).not.toHaveBeenCalled();
-  });
+    return { env: () => env };
+  }
+
+  /** Starts a re-sign-in on `tree`; `ready` resolves once both of its processes run. */
+  function reauthOn(
+    tree: ReturnType<typeof playTree>,
+    store: ProviderCredentialStore,
+  ): { done: Promise<void>; ready: Promise<void> } {
+    const done = runCodexReauth('browser', { store });
+    done.catch(() => {});
+    return { done, ready: until(() => tree.pids().length === 2 && tree.running()) };
+  }
+
+  // Host `codex` first, then the pin, as in the first sign-in. The probe and
+  // the login run under the login's own home in data/codex-login, never ~/.codex.
+  it.each([
+    ['host codex', 'browser', hostCodex, ['codex', ['login']]],
+    ['host codex', 'device', hostCodex, ['codex', ['login', '--device-auth']]],
+    ['the pinned CLI', 'browser', noHostCodex, ['pnpm', [...DLX, 'login']]],
+    ['the pinned CLI', 'device', noHostCodex, ['pnpm', [...DLX, 'login', '--device-auth']]],
+  ] as const)(
+    'signs in with %s (%s) and replaces the stored login through the connection',
+    async (_cli, method, probe, argv) => {
+      mockSpawnSync.mockReturnValue(probe);
+      const gw = fakeGateway({ reusable: true });
+      const login = playLogin();
+      const before = listeners();
+
+      await runCodexReauth(method, { store: gw.store });
+
+      expect(mockSpawn.mock.calls.map((call: unknown[]) => call.slice(0, 2))).toEqual([argv]);
+      expect(mockSpawn.mock.calls[0][2]).toMatchObject({ stdio: 'inherit', detached: true });
+      const home = login.env()!.CODEX_HOME!;
+      expect(home).toBe(path.join(root, 'data', 'codex-login', `login-${login.env()!.NANOCLAW_CODEX_LOGIN}`));
+      expect(probeHomes()).toEqual([home]);
+      expect(gw.connection).toHaveBeenCalledWith(codexChatGptTarget());
+      expect(codexChatGptTarget()).toMatchObject({ name: 'Codex', kind: 'oauth', host: 'chatgpt.com' });
+      expect(gw.login.save).toHaveBeenCalledWith({
+        profile: 'chatgpt',
+        accessToken: 'access-fixture',
+        refreshToken: 'refresh-fixture',
+        accountId: 'ws-fixture',
+      });
+      expect(gw.store.save).not.toHaveBeenCalled();
+      expect(listeners()).toEqual(before);
+    },
+  );
 
   it('replaces a login the gateway reports as not reusable, such as an expired one', async () => {
     const gw = fakeGateway({ reusable: false });
-    await runCodexReauth('browser', { store: gw.store, signIn: gw.signIn });
+    playLogin();
+    await runCodexReauth('browser', { store: gw.store });
     expect(gw.login.save).toHaveBeenCalledOnce();
   });
 
   it('refuses before signing in when there is no stored login to replace', async () => {
     const gw = fakeGateway(null);
-    await expect(runCodexReauth('browser', { store: gw.store, signIn: gw.signIn })).rejects.toThrow(
+    await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(
       /No Codex ChatGPT login is stored.*provider-auth codex/,
     );
-    expect(gw.signIn).not.toHaveBeenCalled();
+    expect(mockSpawn).not.toHaveBeenCalled();
     expect(gw.login.save).not.toHaveBeenCalled();
   });
 
   it('refuses before signing in when the gateway cannot replace in place', async () => {
     const gw = fakeGateway({ reusable: true });
     const { connection: _none, ...store } = gw.store;
-    await expect(runCodexReauth('browser', { store, signIn: gw.signIn })).rejects.toThrow(/cannot replace/);
-    expect(gw.signIn).not.toHaveBeenCalled();
+    await expect(runCodexReauth('browser', { store })).rejects.toThrow(/cannot replace/);
+    expect(mockSpawn).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['the sign-in exits non-zero', async () => 130, /did not complete/],
-    ['no auth.json is written', async () => 0, /no readable auth.json/],
-    [
-      'the login has no account id',
-      async (_m: string, home: string) => {
-        fs.writeFileSync(path.join(home, 'auth.json'), JSON.stringify(codexAuthJson({ account_id: null })));
-        return 0;
-      },
-      /no usable account_id/,
-    ],
-  ])('removes the login home and saves nothing when %s', async (_case, signIn, error) => {
+    ['the sign-in exits non-zero', { code: 1 }, /did not complete/],
+    ['no auth.json is written', { file: false }, /no readable auth.json/],
+    ['the login has no account id', { authJson: codexAuthJson({ account_id: null }) }, /no usable account_id/],
+  ])('removes the login home and saves nothing when %s', async (_case, play, error) => {
     const gw = fakeGateway({ reusable: true });
-    let home = '';
-    const tracked = async (method: string, loginHome: string) => {
-      home = loginHome;
-      return signIn(method, loginHome);
-    };
-    await expect(runCodexReauth('browser', { store: gw.store, signIn: tracked })).rejects.toThrow(error);
-    expect(fs.existsSync(home)).toBe(false);
+    playLogin(play);
+    const before = listeners();
+
+    await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(error);
+    expect(homes()).toEqual([]);
+    expect(gw.login.save).not.toHaveBeenCalled();
+    expect(listeners()).toEqual(before);
+  });
+
+  // pnpm 12 exits 0 on a SIGTERM of its own: a login that exits 0 without
+  // signing in is stopped as one that failed.
+  it('saves nothing from a login that exited 0 without signing in, even if what it left writes auth.json while stopped', async () => {
+    const gw = fakeGateway({ reusable: true });
+    const auth = JSON.stringify(codexAuthJson());
+    const tree = playTree(
+      `require('fs').writeFileSync(require('path').join(process.env.CODEX_HOME, 'auth.json'), ${JSON.stringify(auth)}); process.exit(0);`,
+      true,
+      { exit: { after: 500, code: 0 } },
+    );
+    const stop = watchStop(tree);
+
+    await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/did not complete/);
+    expect(stop.authAtRemoval).toEqual([true]);
     expect(gw.login.save).not.toHaveBeenCalled();
   });
 
-  describe('with the real sign-in process', () => {
-    function loginChild(act: (child: EventEmitter) => void): void {
-      mockSpawn.mockImplementation(() => {
-        const child = new EventEmitter();
-        setImmediate(() => act(child));
-        return child;
-      });
-    }
-    afterEach(() => {
-      mockSpawn.mockReset();
-      vi.restoreAllMocks();
+  it('with no host Codex and no exact pin, stops before any login, naming this command', async () => {
+    fs.rmSync(path.join(root, 'container', 'cli-tools.json'));
+    mockSpawnSync.mockReturnValue(noHostCodex);
+    const gw = fakeGateway({ reusable: true });
+    const before = listeners();
+
+    const error = await runCodexReauth('device', { store: gw.store }).catch((err: Error) => err);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain(`run ${REAUTH_COMMAND} again in a new terminal`);
+    expect((error as Error).message).not.toMatch(/re-run setup|API key/);
+    expect(printed(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
+    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(homes()).toEqual([]);
+    expect(listeners()).toEqual(before);
+  });
+
+  it('names why the Codex CLI would not start and prints the commands to install it', async () => {
+    const gw = fakeGateway({ reusable: true });
+    mockSpawn.mockImplementation(() => {
+      const child = new EventEmitter();
+      setImmediate(() => child.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })));
+      return child;
     });
 
-    it('runs codex login in a throwaway home with Ctrl-C left to it, and takes both back after', async () => {
-      const gw = fakeGateway({ reusable: true });
-      const before = process.listenerCount('SIGINT');
-      let during = -1;
-      loginChild((child) => {
-        during = process.listenerCount('SIGINT');
-        child.emit('close', 130);
-      });
-      await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/did not complete/);
-      expect(during).toBe(before + 1);
-      expect(process.listenerCount('SIGINT')).toBe(before);
-      const [command, args, options] = mockSpawn.mock.calls[0] as [string, string[], { env: NodeJS.ProcessEnv }];
-      expect([command, args]).toEqual(['codex', ['login']]);
-      expect(options.env.CODEX_HOME!.startsWith(path.join(os.tmpdir(), 'codex-vault-login-'))).toBe(true);
-      expect(fs.existsSync(options.env.CODEX_HOME!)).toBe(false);
-    });
+    await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/spawn codex ENOENT.*new terminal/);
+    expect(printed(log)).toContain('npm install -g @openai/codex@0.169.0');
+    expect(homes()).toEqual([]);
+  });
 
-    it('names why the Codex CLI would not start and prints the commands to install it', async () => {
+  // The login runs detached, so a signal reaches the command alone, which
+  // stops the login's whole tree first: under pnpm dlx, Codex runs in a group
+  // of its own.
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)(
+    'on %s, stops the pinned login tree, then removes its home and ends by the signal, printing no failure',
+    async (signal) => {
+      mockSpawnSync.mockReturnValue(noHostCodex);
       const gw = fakeGateway({ reusable: true });
-      const before = process.listenerCount('SIGINT');
-      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-      loginChild((child) => child.emit('error', Object.assign(new Error('spawn codex ENOENT'), { code: 'ENOENT' })));
-      await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(/spawn codex ENOENT.*new terminal/);
-      expect(log.mock.calls.flat().join('\n')).toMatch(/npm install -g @openai\/codex@\d/);
-      expect(process.listenerCount('SIGINT')).toBe(before);
+      const before = listeners();
+      const tree = playTree('setTimeout(() => process.exit(0), 300)', true);
+      const stop = watchStop(tree);
+      const { done, ready } = reauthOn(tree, gw.store);
+      await ready;
+      signalSignIn(before[LOGIN_EVENTS.indexOf(signal)], signal);
+
+      // The exit backs up the re-raised signal; nothing is thrown for the caller to print.
+      await expect(done).rejects.toThrow('setup stopped');
+      expect(mockSpawn.mock.calls[0].slice(0, 2)).toEqual(['pnpm', [...DLX, 'login']]);
+      expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGTERM other group', 'home removed']);
+      expect(stop.reraised).toEqual([{ signal, treeRunning: false, home: false }]);
+      expect(gw.login.save).not.toHaveBeenCalled();
+      expect(printed(log, stdout)).not.toMatch(/Couldn't|did not complete/);
+      expect(listeners()).toEqual(before);
+    },
+  );
+
+  it('on Ctrl-C during the version probe, leaves no home and ends by the signal, printing nothing', async () => {
+    mockSpawnSync.mockReturnValue({ status: null, signal: 'SIGINT', stdout: '', stderr: '' });
+    const gw = fakeGateway({ reusable: true });
+    const before = listeners();
+    let homeAtKill: boolean | undefined;
+    const kill = vi.spyOn(process, 'kill').mockImplementation(() => {
+      homeAtKill = fs.existsSync(probeHomes()[0]!);
+      return true;
     });
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw new Error('setup stopped');
+    }) as typeof process.exit);
+
+    await expect(runCodexReauth('device', { store: gw.store })).rejects.toThrow('setup stopped');
+    expect(kill).toHaveBeenCalledWith(process.pid, 'SIGINT');
+    expect(homeAtKill).toBe(false);
+    expect(kill.mock.invocationCallOrder[0]).toBeLessThan(exit.mock.invocationCallOrder[0]);
+    expect(mockSpawn).not.toHaveBeenCalled();
+    expect(printed(log, stdout)).toBe('');
+    expect(listeners()).toEqual(before);
+  });
+
+  it('keeps a home that part of the login may still use, private, and says where and why', async () => {
+    const gw = fakeGateway({ reusable: true });
+    const before = listeners();
+    const tree = playTree('setTimeout(() => process.exit(0), 300)', true);
+    const stop = watchStop(tree);
+    const { done, ready } = reauthOn(tree, gw.store);
+    await ready;
+    // Every listing after the first fails, so the end can't be confirmed.
+    let listings = 0;
+    mockPs.run = (file, args, opts) => realSpawn(listings++ === 0 ? file : `${file}-missing-4455`, args, opts);
+    signalSignIn(before[LOGIN_EVENTS.indexOf('SIGTERM')], 'SIGTERM');
+
+    await expect(done).rejects.toThrow('setup stopped');
+    expect(stop.removed).toEqual([]);
+    const home = tree.home()!;
+    expect(fs.statSync(home).mode & 0o777).toBe(0o700);
+    expect(printed(log, stdout)).toContain(
+      `setup couldn't list its processes (ps not found). Close any Codex sign-in still running. Its sign-in folder stays at ${path.relative(root, home)}`,
+    );
+    expect(listeners()).toEqual(before);
   });
 
   it('reports a gateway failure by its masked cause', async () => {
     const gw = fakeGateway({ reusable: true });
+    playLogin();
     gw.login.save.mockRejectedValueOnce(new Error(`rejected ${'T'.repeat(40)}`));
-    await expect(runCodexReauth('browser', { store: gw.store, signIn: gw.signIn })).rejects.toThrow(
+    await expect(runCodexReauth('browser', { store: gw.store })).rejects.toThrow(
       "Couldn't replace the Codex login in the gateway: rejected [redacted]",
     );
-    expect(fs.existsSync(gw.home()!)).toBe(false);
+    expect(homes()).toEqual([]);
     expect(setupLog.step).toHaveBeenCalledWith(
       'auth',
       'failed',

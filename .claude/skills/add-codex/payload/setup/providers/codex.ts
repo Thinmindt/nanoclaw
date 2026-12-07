@@ -659,9 +659,10 @@ const BOOT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
  * system temp dir: Codex won't set up its helper binaries there and warns on
  * every sign-in (#4449). Named for the login id its processes carry. A sign-in
  * killed outright, or one whose stop couldn't be confirmed, leaves its home,
- * maybe with a token. Setup runs one at a time (withSetupLock), so an old
- * home's setup has ended, but its Codex may run on: age alone doesn't say the
- * login has ended.
+ * maybe with a token. The re-sign-in runs outside setup's lock, so an old
+ * home's sign-in may still be running, and its Codex may run on after it: age
+ * alone doesn't say the login has ended. An old home goes only once no
+ * process carries its id.
  */
 function makeLoginHome(root: string, id: string): string {
   const base = path.join(root, 'data', 'codex-login');
@@ -974,14 +975,14 @@ export function readCodexLogin(authJson: unknown): { credential: ChatGptOAuthCre
 
 export interface CodexReauthDeps {
   store?: ProviderCredentialStore;
-  /** Runs `codex login` with CODEX_HOME set to `home`; resolves its exit code. */
-  signIn?: (method: CodexLoginMethod, home: string) => Promise<number>;
 }
 
 /**
  * Sign in again and replace the stored ChatGPT login in place. Only an
  * existing entry is replaced: a first sign-in, with its grant steps, stays
- * with the setup step. Throws on every failure; the caller reports it.
+ * with the setup step. The login runs in the first sign-in's session, so a
+ * signal ends the command as it ends setup. Throws on every failure; the
+ * caller reports it.
  */
 export async function runCodexReauth(method: CodexLoginMethod, deps: CodexReauthDeps = {}): Promise<void> {
   const store = deps.store ?? (await getCredentialStore());
@@ -997,23 +998,36 @@ export async function runCodexReauth(method: CodexLoginMethod, deps: CodexReauth
     );
   }
 
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-vault-login-'));
+  // REAUTH_COMMAND runs from the repo root, where the CLI manifest lives.
+  const root = process.cwd();
   const start = Date.now();
-  let parsed: ReturnType<typeof readCodexLogin>;
-  try {
-    if ((await (deps.signIn ?? signInCodex)(method, home)) !== 0)
-      throw new Error('The Codex sign-in did not complete.');
-    let authJson: unknown;
-    try {
-      authJson = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
-    } catch {
-      throw new Error('The Codex sign-in wrote no readable auth.json. Sign in again.');
-    }
-    parsed = readCodexLogin(authJson);
-  } finally {
-    // Gone before the gateway wait, so an interrupted save strands nothing.
-    fs.rmSync(home, { recursive: true, force: true });
-  }
+  // Read into memory while the home exists; the home is gone before the
+  // gateway wait, so an interrupted save strands nothing.
+  const parsed = await runLoginSession(method, root, {
+    noCli: (cli) => {
+      printInstallCommands(cli.install);
+      throw new Error(
+        `The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead. Install it (above), then run ${REAUTH_COMMAND} again in a new terminal.`,
+      );
+    },
+    withHome: ({ home, code, error, failed }) => {
+      if (error) {
+        printInstallCommands(codexInstallCommands(readPinnedCodexVersion(root)));
+        throw new Error(
+          `Couldn't start the Codex CLI: ${error.message}. Install it (above), then run this command again in a new terminal.`,
+        );
+      }
+      // A login stopped as failed stays failed, whatever its leftovers wrote.
+      if (code !== 0 || failed) throw new Error('The Codex sign-in did not complete.');
+      let authJson: unknown;
+      try {
+        authJson = JSON.parse(fs.readFileSync(path.join(home, 'auth.json'), 'utf8'));
+      } catch {
+        throw new Error('The Codex sign-in wrote no readable auth.json. Sign in again.');
+      }
+      return readCodexLogin(authJson);
+    },
+  });
 
   try {
     await login.save(parsed.credential);
@@ -1029,37 +1043,6 @@ export async function runCodexReauth(method: CodexLoginMethod, deps: CodexReauth
     throw new Error(`Couldn't replace the Codex login in the gateway: ${message}`);
   }
   setupLog.step('auth', 'success', Date.now() - start, { PROVIDER: 'codex', METHOD: method, MODE: 'reauth' });
-}
-
-function signInCodex(method: CodexLoginMethod, home: string): Promise<number> {
-  p.log.step(
-    brandBody(method === 'device' ? 'Starting Codex device-code pairing…' : 'Opening the Codex sign-in flow…'),
-  );
-  return new Promise((resolve, reject) => {
-    // Ctrl-C reaches the login and this process alike. Leave it to the login,
-    // whose non-zero exit then runs the caller's cleanup of the login home;
-    // dying here would strand a live credential on disk.
-    const ignore = (): void => {};
-    process.on('SIGINT', ignore);
-    const child = spawn('codex', method === 'device' ? ['login', '--device-auth'] : ['login'], {
-      stdio: 'inherit',
-      env: { ...process.env, CODEX_HOME: home },
-    });
-    child.on('close', (code) => {
-      process.off('SIGINT', ignore);
-      resolve(code ?? 1);
-    });
-    // First sign-in may have run Codex through pnpm dlx, so this host can lack `codex`.
-    child.on('error', (error) => {
-      process.off('SIGINT', ignore);
-      printInstallCommands(codexInstallCommands(readPinnedCodexVersion(process.cwd())));
-      reject(
-        new Error(
-          `Couldn't start the Codex CLI: ${error.message}. Install it (above), then run this command again in a new terminal.`,
-        ),
-      );
-    });
-  });
 }
 
 /** `scripts/codex-auth.ts`: no arguments runs the setup step; `--reauth` replaces the stored login. */
