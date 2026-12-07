@@ -15,6 +15,13 @@ import {
   startOrResumeCodexThread,
   writeCodexConfigToml,
 } from './codex-app-server.js';
+import {
+  compareSwitches,
+  parseFeaturesList,
+  readAllowedSwitches,
+  readPinnedSwitches,
+  readReportedSwitches,
+} from './codex-switches.js';
 
 const cwd = '/workspace/agent';
 
@@ -355,5 +362,32 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     const read = await startConversation(`${MARKER}\n\n[features]\napps = true\n`, 'above');
     expect(read.marker).toBe(31337);
     expect(read.enabled.apps).toBe(control);
+  }, 60_000);
+
+  // The pins come from the source requirements file, not /etc/codex: the control run mounts
+  // a file there that pins nothing, and both runs must agree.
+  it('reports every switch pinned off or allowed with a reason, and the same switches as the CLI', async () => {
+    writeCodexConfigToml({});
+    const server = spawnCodexAppServer();
+    let reported: string[];
+    try {
+      await initializeCodexAppServer(server);
+      const threadId = await startOrResumeCodexThread(server, undefined, { cwd });
+      reported = await readReportedSwitches((cursor) =>
+        request(server, 'experimentalFeature/list', { threadId, cursor }),
+      );
+    } finally {
+      killCodexAppServer(server);
+    }
+
+    // The CLI is the one source apart from the request, so a short read shows here.
+    const printed = parseFeaturesList(execFileSync('codex', ['features', 'list'], { encoding: 'utf8' }));
+    expect({
+      onlyRequested: reported.filter((name) => !printed.includes(name)),
+      onlyPrinted: printed.filter((name) => !reported.includes(name)),
+    }).toEqual({ onlyRequested: [], onlyPrinted: [] });
+
+    const allowed = Object.keys(readAllowedSwitches());
+    expect(compareSwitches(reported, readPinnedSwitches(), allowed)).toEqual({ unlisted: [], unreported: [] });
   }, 60_000);
 });

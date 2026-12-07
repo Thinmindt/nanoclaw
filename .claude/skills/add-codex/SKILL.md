@@ -102,6 +102,16 @@ payload/container/agent-runner/src/providers/codex-app-server.smoke.test.ts -> c
 payload/.github/workflows/codex-smoke.yml -> .github/workflows/codex-smoke.yml
 ```
 
+### Switch allow list
+
+Every feature switch Codex reports is either pinned off in `codex-requirements.toml` or listed with a reason in `codex-switch-allow-list.toml`: `codex-switches.test.ts` checks the two lists, and the smoke test fails on a switch Codex reports that is on neither, or a listed one it no longer reports.
+
+```nc:copy
+payload/container/agent-runner/src/providers/codex-switch-allow-list.toml -> container/agent-runner/src/providers/codex-switch-allow-list.toml
+payload/container/agent-runner/src/providers/codex-switches.ts -> container/agent-runner/src/providers/codex-switches.ts
+payload/container/agent-runner/src/providers/codex-switches.test.ts -> container/agent-runner/src/providers/codex-switches.test.ts
+```
+
 ### 2. Wire the barrels
 
 Append the self-registration import to each provider and contract barrel (skipped if already present).
