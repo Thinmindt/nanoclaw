@@ -86,19 +86,17 @@ describe('fork template: engineering/project-manager', () => {
   });
 
   it('is installed with the workbench read-write and the repositories and exports read-only', () => {
-    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual({
-      workbench: '--rw',
-      repos: '--ro',
-      exports: '--ro',
-    });
+    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual([
+      ['workbench', '--rw'],
+      ['repos', '--ro'],
+      ['exports', '--ro'],
+    ]);
   });
 });
 
-/** Each `add-mount` line's container name and its access flag. */
-function mountFlags(skill: string): Record<string, string> {
-  return Object.fromEntries(
-    [...skill.matchAll(/add-mount .*--container (\S+) (--r[ow])$/gm)].map(([, name, flag]) => [name, flag]),
-  );
+/** Every `add-mount` line's container name and access flag, in order. */
+function mountFlags(skill: string): [string, string | undefined][] {
+  return [...skill.matchAll(/add-mount .*--container (\S+)(?: (--r[ow]))?$/gm)].map(([, name, flag]) => [name, flag]);
 }
 
 function walk(dir: string): string[] {

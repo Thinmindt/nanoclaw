@@ -73,15 +73,16 @@ describe('fork template: engineering/architect', () => {
   });
 
   it('is installed with the repositories read-only and scratch read-write', () => {
-    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual({ repos: '--ro', scratch: '--rw' });
+    expect(mountFlags(fs.readFileSync(INSTALL_SKILL, 'utf-8'))).toEqual([
+      ['repos', '--ro'],
+      ['scratch', '--rw'],
+    ]);
   });
 });
 
-/** Each `add-mount` line's container name and its access flag. */
-function mountFlags(skill: string): Record<string, string> {
-  return Object.fromEntries(
-    [...skill.matchAll(/add-mount .*--container (\S+) (--r[ow])$/gm)].map(([, name, flag]) => [name, flag]),
-  );
+/** Every `add-mount` line's container name and access flag, in order. */
+function mountFlags(skill: string): [string, string | undefined][] {
+  return [...skill.matchAll(/add-mount .*--container (\S+)(?: (--r[ow]))?$/gm)].map(([, name, flag]) => [name, flag]);
 }
 
 function walk(dir: string): string[] {
