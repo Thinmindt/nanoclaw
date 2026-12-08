@@ -63,7 +63,6 @@ export function parseRobots(text) {
     const hash = line.indexOf('#');
     if (hash >= 0) line = line.slice(0, hash);
     line = line.trim();
-    if (!line) continue;
     let key;
     let val;
     let counts = true;
@@ -135,7 +134,7 @@ function matches(rule, path, budget) {
     } else if (j < path.length && pat[i] === path[j]) {
       i++;
       j++;
-    } else if (star >= 0 && mark < path.length) {
+    } else if (star >= 0) {
       i = star + 1;
       j = ++mark;
     } else return false;
