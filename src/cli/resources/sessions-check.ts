@@ -83,10 +83,7 @@ type Shape = Map<string, string[]>;
 
 /** Tables and their columns, as the file has them. */
 export function shapeOf(db: Database.Database): Shape {
-  const tables = db
-    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-    .pluck()
-    .all() as string[];
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").pluck().all() as string[];
   return new Map(
     tables.map((t) => [t, db.prepare('SELECT name FROM pragma_table_info(?)').pluck().all(t) as string[]]),
   );
@@ -118,7 +115,7 @@ export function shapeLines(expected: Shape, actual: Shape): string[] {
 
 // A read can land mid-write: a live journal then reads as one needing rollback,
 // or a page reads torn. Both clear once the writer commits, as in the runner's readInbound.
-const MID_WRITE_ERRORS = new Set(['SQLITE_READONLY_ROLLBACK', 'SQLITE_CORRUPT']);
+const MID_WRITE_ERRORS = new Set<unknown>(['SQLITE_READONLY_ROLLBACK', 'SQLITE_CORRUPT']);
 const MID_WRITE_RETRY_MS = 1000;
 const MID_WRITE_BACKOFF_MS = 10;
 
@@ -135,7 +132,7 @@ function readDb<T>(file: string, read: (db: Database.Database) => T): T {
       return read(db);
     } catch (err) {
       const code = (err as { code?: unknown }).code;
-      if (typeof code !== 'string' || !MID_WRITE_ERRORS.has(code) || Date.now() >= deadline) throw err;
+      if (!MID_WRITE_ERRORS.has(code) || Date.now() >= deadline) throw err;
     } finally {
       db.close();
     }
@@ -165,10 +162,6 @@ const SINCE_EARLIEST = "SELECT (julianday('now') - MIN(julianday(value))) * 8640
 
 const TASK_ROW = "SELECT 1 FROM messages_in WHERE kind = 'task' AND (id = ? OR series_id = ?)";
 
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
-}
-
 function seconds(value: unknown): number | null {
   return typeof value === 'number' ? Math.round(value) : null;
 }
@@ -186,7 +179,7 @@ function statFile(file: string): FileBlock {
 export async function checkSessions(args: Record<string, unknown>): Promise<CheckReport> {
   const root = sessionsRootDir();
   if (!fs.existsSync(root)) throw new Error(`no sessions root at ${root}`);
-  const group = typeof args.group === 'string' ? args.group : undefined;
+  const group = args.group as string | undefined;
 
   let rows: SessionRow[];
   try {
@@ -195,7 +188,7 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       ...(group ? [group] : []),
     );
   } catch (err) {
-    throw new Error(`central DB unreadable at ${CENTRAL_DB_PATH}: ${errorText(err)}`, { cause: err });
+    throw new Error(`central DB unreadable at ${CENTRAL_DB_PATH}: ${(err as Error).message}`, { cause: err });
   }
   const byKey = new Map(rows.map((r) => [`${r.agent_group_id}/${r.id}`, r]));
 
@@ -234,7 +227,7 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         if (hotJournal) hot.add(file);
         const text = hotJournal
           ? 'a hot journal beside it (a write still in progress, or one cut off); the next read-write open rolls it back'
-          : errorText(err);
+          : (err as Error).message;
         note(`${path.basename(file)}: error: ${text}`, PROTECTS.unreadable);
         return undefined;
       }
