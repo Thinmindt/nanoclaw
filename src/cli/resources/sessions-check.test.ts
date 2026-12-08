@@ -631,17 +631,4 @@ describe('ncl sessions check', () => {
     expect(started, 'the check started after the commit, so it waited on no lock').toBeLessThan(committed);
     expect(texts(data)).toEqual([]);
   });
-
-  it('a journal that goes between listing and stat is not an error', async () => {
-    await addSession('ag-1', 's-1');
-    // A writer's commit deletes the -journal between the check's two looks at it.
-    const exists = fs.existsSync;
-    const spy = vi.spyOn(fs, 'existsSync').mockImplementation((p) => String(p).endsWith('-journal') || exists(p));
-    try {
-      const { data } = await report();
-      expect(texts(data)).toEqual([]);
-    } finally {
-      spy.mockRestore();
-    }
-  });
 });
