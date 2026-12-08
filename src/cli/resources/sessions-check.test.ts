@@ -575,6 +575,11 @@ describe('ncl sessions check', () => {
     await addSession('ag-1', 'void');
     fs.rmSync(outboundDbPath('ag-1', 'void'));
     fs.mkdirSync(outboundDbPath('ag-1', 'void'));
+    // Nor does one the folder will not stat: outbound.db pointed at itself through a symlink.
+    await addSession('ag-1', 'loop');
+    const loop = outboundDbPath('ag-1', 'loop');
+    fs.rmSync(loop);
+    fs.symlinkSync('outbound.db', loop);
     // A file deleted after the folder was listed, as a `tasks delete` can do mid-scan, is simply not reported.
     await addSession('ag-1', 'went');
     const went = outboundDbPath('ag-1', 'went');
@@ -589,6 +594,7 @@ describe('ncl sessions check', () => {
     expect(texts(data)).toEqual([
       'ag-1/bad-in inbound.db: error: file is not a database',
       'ag-1/bad-out outbound.db: error: file is not a database',
+      `ag-1/loop outbound.db: error: ELOOP: too many symbolic links encountered, stat '${loop}'`,
       'ag-1/old-in inbound.db: messages_in missing column trigger',
       'ag-1/old-in inbound.db: error: no such column: trigger',
       'ag-1/old-out outbound.db: messages_out missing column deliver_after',

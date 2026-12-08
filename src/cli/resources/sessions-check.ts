@@ -310,7 +310,14 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       }
     };
     const inspect = async (file: string, shape: Shape): Promise<FileBlock | undefined> => {
-      const fileBlock = statFile(file);
+      let fileBlock: FileBlock | undefined;
+      try {
+        fileBlock = statFile(file);
+      } catch (err) {
+        // A path that will not stat (a symlink loop, a folder shut to the host) gets one line, not the run's end.
+        note(`${path.basename(file)}: error: ${(err as Error).message}`, PROTECTS.unreadable);
+        return undefined;
+      }
       if (!fileBlock) return undefined;
       block.files.push(fileBlock);
       if ('-wal' in fileBlock.sidecars) {
