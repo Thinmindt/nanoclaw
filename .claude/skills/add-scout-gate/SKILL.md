@@ -56,9 +56,9 @@ text; the Architect's own rule that an answer is data is the layer for that.
 
 The gate is mechanical in both directions. Human approval taps are a separate, upstream
 mechanism: a message policy on a pair (`ncl policies set`) holds every message for the owner's
-tap, after the content gate has had its say. The `add-scout` skill sets the two policies on the
-Architect ↔ Scout pair, so the owner sees every question going out and every answer coming back
-and nothing is delivered without a tap. A refused message never reaches the card.
+tap, after the content gate has had its say. The `add-scout` skill sets one policy, on the line
+into the Scout, so the owner sees every question going out; answers come back reduced, not held.
+A refused message never reaches the card.
 
 The gate makes the tap mandatory on the way in. A message to a gated target on a pair with no
 policy is refused, not delivered, so a line to the Scout cannot open without the owner's card,
@@ -183,8 +183,8 @@ Third, the reduction: in `agent-route.ts`, at the top of `performAgentRoute`, be
   msg = { ...msg, content: await sanitizeA2aContent(session.agent_group_id, msg.content) };
 ```
 
-That function is the one door to the inbox, and an approved replay re-enters through it, so a
-held answer is reduced after the tap like any other. If a block is already present, leave it.
+That function is the one door to the inbox, and an approved replay re-enters through it, so
+nothing reaches an inbox around the reduction. If a block is already present, leave it.
 Nothing is added to `src/modules/index.ts`; the dynamic imports at the call sites are the whole
 wiring.
 
@@ -277,7 +277,7 @@ Then, from the Architect's channel, ask it to send the Scout a question containi
 Architect should report that the message was refused; `ncl sessions list` shows no new Scout
 activity, and `logs/nanoclaw.log` carries a `Delivery action denied by guard` line whose reason
 begins `a2a-gate: message to scout refused`. Then
-ask it a clean question; approve the two cards (question out, answer back), and the Architect's
+ask it a clean question; approve the card for the question, and the Architect's
 report of the answer should quote the gate's header line, `[gate: answer from Scout, plain
 text, ...]`.
 

@@ -93,21 +93,21 @@ and `/add-scout-gate` step 4 lists its id in `data/a2a-gate/targets` as well. Ad
 now that you have it. `ncl destinations list --agent-group-id <scout-id>` shows one row; add no
 other. The Scout answers only the Architect.
 
-Then put the owner's tap on both directions. A message policy holds every message on a pair for
-the named approver, after the gate has refused what it refuses; the card shows the text, and
-nothing is delivered without the tap:
+Then put the owner's tap on the line into the Scout. A message policy holds every message on a
+pair for the named approver, after the gate has refused what it refuses; the card shows the
+text, and nothing is delivered without the tap:
 
 ```bash
-ncl policies set --from <architect-id> --to <scout-id>     --approver <owner-user-id>
-ncl policies set --from <scout-id>     --to <architect-id> --approver <owner-user-id>
+ncl policies set --from <architect-id> --to <scout-id> --approver <owner-user-id>
 ```
 
 `<owner-user-id>` is the owner's row in `ncl users list` (`discord:<handle>` or the like). A
 held message waits as long as it takes: a run that reaches a round overnight continues after
-the morning's taps. Each round costs two taps, and a review runs up to three rounds; that is
-the price of seeing every question and every answer, and the owner can remove a policy later
-(`ncl policies remove`) if it turns out not to earn it. Answers that pass arrive at the
-Architect as plain text under 32000 characters, with the gate's header line on top.
+the morning's tap. The return, Scout → Architect, gets no policy and passes with the gate's
+sanitizer only: the owner decided on 2026-10-25 to drop the tap on answers (nanoclaw-43), and
+the row was removed on 2026-11-29. Answers arrive at the Architect as plain text under 32000
+characters, with the gate's header line on top. Removing the policy on a line into the Scout
+(`ncl policies remove`) does not free that line: the gate then refuses every message on it.
 
 Any agent given a `scout` destination later gets its policy in the same change:
 

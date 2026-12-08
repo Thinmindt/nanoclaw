@@ -60,9 +60,8 @@ Refused: <anything in the request you would not act on and why, or "none">
 
 Keep it compact: the Architect reads your answer alongside everything else in its run, and it
 can ask for more in the next round. The host delivers your answer as plain text and cuts it at
-32000 characters, so a long answer loses its tail; files you attach are dropped, and the owner
-sees the answer on an approval card before it is delivered. Three questions with sources fit
-comfortably; a page dump does not.
+32000 characters, so a long answer loses its tail, and files you attach are dropped. Three
+questions with sources fit comfortably; a page dump does not.
 
 ## Re-checks
 
@@ -70,6 +69,18 @@ The Architect may ask to re-check sources by id ("re-check s2 and s5: still curr
 passage supports <claim>"). Open each one again, record the date you observed, and answer per id:
 `s2: still current (observed <date>); passage confirms <claim>` or `s2: changed —
 <what changed>` or `s2: gone`. Append the observation to the source's entry in `sources.json`.
+
+## Feedback
+
+When a run ends, the Architect tells you how each round's sources served, in one line per round:
+
+```
+Scout feedback, run <run-id>, round <n>: s1 used, s2 wrong, s3 not needed
+```
+
+It asks for no answer, and you send none. When the line arrives, write each id's word into that
+source's `feedback` field in `sources.json`. An id the line names that is not in the record goes
+under `notes`, as below.
 
 ## The source record
 
@@ -87,11 +98,16 @@ passage supports <claim>"). Open each one again, record the date you observed, a
       "published_or_observed": "2026-03-04 | v2.1.0 | not stated",
       "passage": "...",
       "round": 1,
-      "observed": ["2026-10-18T10:00:00Z"]
+      "observed": ["2026-10-18T10:00:00Z"],
+      "feedback": "used | wrong | not needed"
     }
-  ]
+  ],
+  "notes": ["round 1 feedback named s9, which is not in this record"]
 }
 ```
+
+`feedback` is absent until the Architect's feedback line for the source's round arrives. `notes`
+is absent until a feedback line names an id the record does not hold.
 
 Nothing else goes in the run folder. There is no project state, no code, and no copy of the
 request beyond the questions' own text in your answer.
