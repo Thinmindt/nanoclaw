@@ -76,6 +76,12 @@ export interface ProviderOptions {
   mcpServers?: Record<string, McpServerConfig>;
   env?: Record<string, string | undefined>;
   /**
+   * Never set: the fork's runner adds no extra directories
+   * (docs/agent-runner-details.md:260). Typed `undefined` so a provider skill
+   * that copies it (add-cursor) still compiles, while a setter still fails.
+   */
+  additionalDirectories?: undefined;
+  /**
    * Model alias (`sonnet`, `opus`, `haiku`) or full model ID. Passed through
    * to the underlying SDK. If omitted, the SDK default is used.
    */
