@@ -1962,20 +1962,27 @@ describe('runCodexReauth', () => {
     expect(gw.login.save).not.toHaveBeenCalled();
   });
 
-  it('with no host Codex and no exact pin, stops before any login, naming this command', async () => {
-    fs.rmSync(path.join(root, 'container', 'cli-tools.json'));
-    mockSpawnSync.mockReturnValue(noHostCodex);
-    const gw = fakeGateway({ reusable: true });
+  // The command for the method it ran with: a device sign-in sent to the
+  // browser default fails headless.
+  it.each([
+    ['browser', ''],
+    ['device', ' --method device'],
+  ] as const)(
+    'with no host Codex and no exact pin, stops a %s re-sign-in before any login, naming this command',
+    async (method, flag) => {
+      fs.rmSync(path.join(root, 'container', 'cli-tools.json'));
+      mockSpawnSync.mockReturnValue(noHostCodex);
+      const gw = fakeGateway({ reusable: true });
 
-    const error = await runCodexReauth('device', { store: gw.store }).catch((err: Error) => err);
+      const error = await runCodexReauth(method, { store: gw.store }).catch((err: Error) => err);
 
-    // The method it ran with: a device sign-in sent to the browser default fails headless.
-    expect((error as Error).message).toContain(`run ${REAUTH_COMMAND} --method device again in a new terminal`);
-    expect(`${(error as Error).message}\n${printed(log, stdout)}`).not.toMatch(/re-run setup|API key/);
-    expect(printed(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
-    expect(mockSpawn).not.toHaveBeenCalled();
-    expect(homes()).toEqual([]);
-  });
+      expect((error as Error).message).toContain(`run ${REAUTH_COMMAND}${flag} again in a new terminal`);
+      expect(`${(error as Error).message}\n${printed(log, stdout)}`).not.toMatch(/re-run setup|API key/);
+      expect(printed(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(homes()).toEqual([]);
+    },
+  );
 
   it('names why the Codex CLI would not start and prints the commands to install it', async () => {
     const gw = fakeGateway({ reusable: true });
