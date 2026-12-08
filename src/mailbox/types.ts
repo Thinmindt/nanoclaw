@@ -61,6 +61,7 @@ export interface TaskUpdate {
   script?: string | null;
   recurrence?: string | null;
   processAfter?: string;
+  scope?: 'read-only' | 'full';
 }
 
 export type TaskRecord = CanonicalTaskRecord;

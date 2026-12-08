@@ -78,6 +78,40 @@ ncl tasks run <task-id> --group <agent-group-id>
 `run` also works while a task is paused. It queues one extra run and does not
 resume the recurring schedule.
 
+## Read-only tasks
+
+A task created or updated with `--scope read-only` runs with a narrower set of
+actions, enforced by the host whatever the task's instructions say and whatever
+model provider the agent uses:
+
+```bash
+ncl tasks create --name "sweep" --prompt "Read the inbox and note what matters" \
+  --recurrence "0 7 * * *" --scope read-only
+```
+
+A read-only run may write its final text to its run log, add lines to its own
+run log with `ncl tasks append-log`, and run the `ncl` list, get and history
+reads (`ncl tasks list`, `ncl sessions history` and the like). The host refuses
+everything else it sends: messages to a channel or another agent, files,
+reactions, cards, questions, requests to create an agent, install packages or
+add an MCP server, and every other `ncl` command, including ones added later.
+The allowed list lives in one place, `src/task-scope.ts`.
+
+Each refusal adds one line to the run log naming what was refused and where it
+was going. A refused `ncl` command fails with that reason and raises no approval
+card. A refused send is marked failed once and not retried; its tool has
+already answered, so the host also tells the run in a notice it receives while
+it is still running. `ask_user_question` answers with an error.
+
+It does not stop shell commands, writes to local files (the agent's folder and
+any mounted folder), or requests through the credential gateway, such as mail
+labels.
+
+The scope is stored with the task series, so every run of a recurring task
+keeps it, and `ncl tasks get` and `ncl tasks list` show `scope: read-only` or
+`scope: full`. `--scope full` clears it; from an agent that needs admin
+approval. A task on the legacy shared task thread cannot be made read-only.
+
 ## Script gates
 
 A task can run a Bash script before waking the agent. This is useful for

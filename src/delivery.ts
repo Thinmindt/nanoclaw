@@ -18,6 +18,7 @@ import {
   TASKS_SYSTEM_THREAD_ID,
 } from './db/sessions.js';
 import { appendRunLog } from './modules/scheduling/run-log.js';
+import { noticeRefusal, ReadOnlyRefusal, readOnlySeries, refusedRow } from './task-scope.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { getDb, hasTable } from './db/connection.js';
 import {
@@ -447,6 +448,19 @@ async function failDelivery(
   agentGroup: AgentGroup,
   err: unknown,
 ): Promise<void> {
+  if (err instanceof ReadOnlyRefusal) {
+    // Refused once, never retried; the log line and the notice come after
+    // the mark, so a failing write cannot repeat them.
+    await markFailed(msg, session, agentGroup);
+    /* eslint-disable no-catch-all/no-catch-all -- refusal bookkeeping must never break delivery */
+    try {
+      await noticeRefusal(session, err);
+    } catch (noticeErr) {
+      log.warn('Failed to record a read-only refusal', { messageId: msg.id, sessionId: session.id, err: noticeErr });
+    }
+    /* eslint-enable no-catch-all/no-catch-all */
+    return;
+  }
   const attempts = await recordAttemptRow(msg.id, session.id, err);
   if (attempts !== null && attempts >= MAX_DELIVERY_ATTEMPTS) {
     log.error('Message delivery failed permanently, giving up', {
@@ -556,6 +570,14 @@ async function deliverMessage(
   }
 
   const content = JSON.parse(msg.content);
+
+  // A read-only task run sends only what src/task-scope.ts allows. Checked
+  // before any branch, so no row kind, channel or action can route around it.
+  const readOnly = await readOnlySeries(session);
+  if (readOnly) {
+    const refused = refusedRow({ ...msg, content });
+    if (refused) throw new ReadOnlyRefusal(readOnly, refused);
+  }
 
   // System actions — handle internally (cli_request, etc.)
   if (msg.kind === 'system') {

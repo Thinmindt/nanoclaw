@@ -5,6 +5,7 @@ import { TIMEZONE } from '../../config.js';
 import type { TaskRecord } from '../../mailbox/index.js';
 import { resolveTaskSession, withMailboxSession } from '../../session-manager.js';
 import { parseZonedToUtc } from '../../timezone.js';
+import type { TaskScope } from './task-content.js';
 
 export const MAX_DAILY_FIRES = 4;
 
@@ -132,7 +133,7 @@ export function prepareScheduledTask(input: {
 export async function createScheduledTask(
   agentGroupId: string,
   task: PreparedScheduledTask,
-  options?: { status?: 'pending' | 'paused'; originSessionId?: string | null },
+  options?: { status?: 'pending' | 'paused'; originSessionId?: string | null; scope?: TaskScope },
 ): Promise<{ session: { id: string; agent_group_id: string }; row: ScheduledTaskRow }> {
   const id = makeTaskId(task.name);
   const { session } = await resolveTaskSession(agentGroupId, id);
@@ -147,6 +148,8 @@ export async function createScheduledTask(
         prompt: task.prompt,
         script: task.script,
         originSessionId: options?.originSessionId ?? null,
+        // Carried by every occurrence: a recurrence re-arm and `tasks run` copy the content whole.
+        scope: options?.scope ?? 'full',
       }),
       status: options?.status ?? 'pending',
     });

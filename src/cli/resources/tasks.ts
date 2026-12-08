@@ -12,7 +12,7 @@ import {
   TASKS_SYSTEM_THREAD_ID,
 } from '../../db/sessions.js';
 import type { TaskUpdate } from '../../mailbox/index.js';
-import { parseTaskContent } from '../../modules/scheduling/task-content.js';
+import { parseTaskContent, type TaskScope } from '../../modules/scheduling/task-content.js';
 import {
   createScheduledTask,
   enforceRecurrenceLimit,
@@ -117,6 +117,7 @@ function toOutput(session: ScopedSession, row: TaskRow) {
     recurrence: row.recurrence,
     prompt: content.prompt.length > 120 ? content.prompt.slice(0, 117) + '...' : content.prompt,
     has_script: content.script ? 1 : 0,
+    scope: content.scope,
     origin_session_id: content.originSessionId, // which session created the task (null for CLI-created)
     created_at: row.timestamp,
     tries: row.tries,
@@ -155,6 +156,7 @@ async function createTask(args: Record<string, unknown>, ctx: CallerContext) {
   });
   const { session, row } = await createScheduledTask(group, prepared, {
     originSessionId: ctx.caller === 'agent' ? ctx.sessionId : null,
+    scope: args.scope as TaskScope | undefined,
   });
   return toOutput(session, row);
 }
@@ -350,6 +352,18 @@ async function updateTaskCommand(args: Record<string, unknown>, ctx: CallerConte
     update.recurrence = recurrence;
   }
   if (script !== undefined) update.script = script;
+  if (args.scope !== undefined) update.scope = args.scope as TaskScope;
+  if (update.scope === 'read-only') {
+    // A read-only run is recognised by its own series' session; the legacy shared thread has none.
+    for (const session of await selectedSessions(args, ctx)) {
+      const onShared = (await getSession(session.id))?.thread_id === TASKS_SYSTEM_THREAD_ID;
+      if (onShared && (await withInbound(session, (db) => selectTask(db, id)))) {
+        throw new Error(
+          '--scope read-only is refused for a task on the legacy shared task thread, which has no series',
+        );
+      }
+    }
+  }
   const fields = Object.keys(update);
   if (fields.length === 0) throw new Error('nothing to update');
 
@@ -406,6 +420,14 @@ async function runTaskCommand(args: Record<string, unknown>, ctx: CallerContext)
   }
   throw new Error(`task not found: ${id}`);
 }
+
+const SCOPE_ARG = {
+  name: 'scope',
+  type: 'string' as const,
+  enum: ['read-only', 'full'],
+  description:
+    'read-only: the host refuses every message, file, reaction, card, question and system request the run sends, and every ncl command but list, get and history reads and tasks append-log on its own series; each refusal is a line in the run log. It does not stop shell commands, local file writes, or requests through the credential gateway. full (the default): no limit.',
+};
 
 registerResource({
   name: 'task',
@@ -522,6 +544,7 @@ registerResource({
           type: 'string',
           description: 'Pre-task gate script (bash) — see the --script contract above.',
         },
+        SCOPE_ARG,
         {
           name: 'group',
           type: 'string',
@@ -578,6 +601,10 @@ registerResource({
             'Schedule more than 4 fires/day anyway. Only after the user explicitly confirmed they understand the quota/token cost and you agree it is right.',
         },
         { name: 'script', type: 'string', description: 'New pre-task script; "null"/"none" removes it.' },
+        {
+          ...SCOPE_ARG,
+          description: `${SCOPE_ARG.description} From an agent, --scope full needs admin approval. Refused for a task on the legacy shared task thread.`,
+        },
         {
           name: 'group',
           type: 'string',
