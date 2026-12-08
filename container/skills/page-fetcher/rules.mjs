@@ -63,7 +63,6 @@ export function parseRobots(text) {
     const hash = line.indexOf('#');
     if (hash >= 0) line = line.slice(0, hash);
     line = line.trim();
-    if (!line) continue;
     let key;
     let val;
     let counts = true;
@@ -135,7 +134,7 @@ function matches(rule, path, budget) {
     } else if (j < path.length && pat[i] === path[j]) {
       i++;
       j++;
-    } else if (star >= 0 && mark < path.length) {
+    } else if (star >= 0) {
       i = star + 1;
       j = ++mark;
     } else return false;
@@ -147,9 +146,12 @@ function matches(rule, path, budget) {
 // the rule that decided, and the crawl delay of the group selected for our name out. The group for
 // our name wins over the star group; the longest matching rule wins; Allow wins a tie. An empty
 // path is the root. Throws 'budget' when the rules are too costly to evaluate.
-// The operator's rule, past the standard: a Disallow written for ClaudeBot or anthropic-ai binds
-// every name, whatever our own group allows. Their Allow lines and crawl delay bind no one else.
-const BARRED = ['claudebot', 'anthropic-ai'];
+// The operator's rule, past the standard: a Disallow written for ClaudeBot, anthropic-ai or Claude-User
+// binds every name, whatever our own group allows. Their Allow lines and crawl delay bind no one else.
+const BARRED = ['claudebot', 'anthropic-ai', 'claude-user'];
+// Names no fetcher may take (createFetcher also refuses any name ending in "bot"): the barred ones and
+// Anthropic's search crawler. A list of its own, so a name added here does not widen the veto.
+export const CRAWLERS = [...BARRED, 'claude-searchbot'];
 export function checkRobots(robots, name, path) {
   const { groups } = typeof robots === 'string' ? parseRobots(robots) : robots;
   const me = name.toLowerCase();
@@ -221,6 +223,7 @@ export const pageStatus = (s, hasLocation) =>
 
 // Our own gateway's refusal: 401 or 403, a json type, and a JSON object holding one of the
 // gateway's own keys or its app_not_connected error. An error or message field alone is the site's.
+// With no sample to go on, a gateway 5xx, a plain-text refusal and a 2.20.0 rate limit (a 429) read as the site's.
 const GATEWAY_KEYS = ['rule_name', 'dashboard_url', 'connect_url'];
 export function isOurGateway(status, contentType, body) {
   if ((status !== 401 && status !== 403) || !/json/i.test(contentType)) return false;
@@ -297,8 +300,10 @@ export function htmlText(raw) {
   return { text, rest };
 }
 
-// The bot-check test: a crude keyword guess on visible text, the first 5,000 characters of a
-// page under 20,000. It can only stop (HOLD), never pass anything. It names our marker, not the site's words.
+// The bot-check test: a crude keyword guess on visible text. It can only stop (HOLD), never pass
+// anything. It names our marker, not the site's words. Both limits are our choice: it reads the first
+// 5,000 characters, and a page of 20,000 or more is not tested, because a false HOLD on a long
+// reference page costs more than a wall it misses, which the seat's own reading of the page catches.
 const MARKERS = [
   ['captcha', /\bcaptcha\b/i],
   ['robot check', /robot check/i],

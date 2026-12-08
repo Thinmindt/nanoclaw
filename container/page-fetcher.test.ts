@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 
-import { createFetcher, PACE_MS, PAGE_CAP } from './skills/page-fetcher/fetcher.mjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createFetcher, createFetcherForTests, PACE_MS, PAGE_CAP, TIMEOUT_MS } from './skills/page-fetcher/fetcher.mjs';
 
 // The page fetcher's fetch layer on a faked fetch and a faked clock: nothing leaves the machine.
 // "G" labels are the price script's fetch rows (price-robots-test.mjs); "Settled:" marks a row
@@ -22,12 +25,12 @@ const R = (status: number, body = '', headers: HeadersInit = {}) =>
 const page = (body = PAGE) => R(200, body, HTML);
 const moved = (to: string, status = 301) => R(status, '', { location: to });
 
-function setup(routes: Record<string, Route>, timeoutMs?: number) {
+function setup(routes: Record<string, Route>, timeoutMs = TIMEOUT_MS) {
   const calls: string[] = [];
   const opts: RequestInit[] = [];
   const sleeps: number[] = [];
   let clock = 0;
-  const fetcher = createFetcher(
+  const fetcher = createFetcherForTests(
     { name: NAME, userAgent: UA },
     {
       fetch: async (url: string, o: RequestInit) => {
@@ -65,9 +68,48 @@ describe('the caller', () => {
   it('a user agent that does not start with the name is refused at start', () => {
     expect(() => createFetcher({ name: NAME, userAgent: 'Mozilla/5.0' })).toThrow('start with the name');
   });
-  it('a user agent with a contact address is refused at start', () => {
-    expect(() => createFetcher({ name: NAME, userAgent: `${UA} ops@example.org` })).toThrow('no contact address');
-    expect(() => createFetcher({ name: NAME, userAgent: `${UA} https://example.org/bot` })).toThrow('no contact address');
+  it('a second argument is refused at start, naming the test-only entry', () => {
+    expect(() => createFetcher({ name: NAME, userAgent: UA }, {})).toThrow('createFetcherForTests');
+  });
+  it.each(['Claude-User', 'GPTBot'])("a crawler's name is refused at start: %s", (name) => {
+    expect(() => createFetcher({ name, userAgent: `${name}/1.0` })).toThrow("a crawler's name");
+  });
+  it.each([
+    ['the SKILL.md example', 'examplereader', 'ExampleReader/1.0 (what you read, how often)'],
+    ['the bare name', NAME, NAME],
+    ['a semicolon and a hyphen in the parenthesis', NAME, `${NAME} (prices; twice-weekly)`],
+  ])('a user agent passes: %s', (_label, name, userAgent) => {
+    expect(() => createFetcher({ name, userAgent })).not.toThrow();
+  });
+  it.each([
+    ['an email', `${UA} ops@example.org`],
+    ['a link', `${UA} https://example.org/bot`],
+    ['a host', `${NAME}/1.0 (see www.example.com)`],
+    ['a phone number', `${NAME}/1.0 (call 555 0100)`],
+    ['words after the parenthesis', `${UA} more`],
+  ])('a user agent with %s is refused at start', (_label, userAgent) => {
+    expect(() => createFetcher({ name: NAME, userAgent })).toThrow('carries no contact address: name/version (plain words)');
+  });
+  describe('a fetcher from createFetcher', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    it('uses the global fetch, the real 5 s pace and the 20 s limit', async () => {
+      vi.useFakeTimers();
+      const calls: string[] = [];
+      vi.stubGlobal('fetch', async (url: string) => {
+        calls.push(url);
+        if (url === RB) return R(404);
+        throw new DOMException('timed out', 'TimeoutError');
+      });
+      const r = createFetcher({ name: NAME, userAgent: UA }).get(PG);
+      await vi.advanceTimersByTimeAsync(PACE_MS - 1);
+      expect(calls).toEqual([RB]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await r).toMatchObject({ word: 'FAULT', why: 'timed out after 20 s at s.test' });
+      expect(calls).toEqual([RB, PG]);
+    });
   });
   it('G fetch options: manual redirects, the caller\'s user agent and nothing else, a timeout signal', async () => {
     const { r, opts } = await one({ [RB]: R(404), [PG]: page() });
@@ -270,6 +312,15 @@ describe('our own gateway', () => {
     expect(calls).toHaveLength(2);
   });
 
+  // Key names as the gateway sends them, values made up: 1.42 as probed live (2026-12-04), 2.20.0 as read in its source.
+  it.each([
+    ['the live 1.42 policy block', { error: 'blocked_by_policy', message: 'Blocked by policy', dashboard_url: 'http://localhost/x' }],
+    ["2.20.0's default-policy block", { error: 'blocked_by_default_policy', dashboard_url: 'http://localhost/x' }],
+  ])("%s is our gateway's: FAULT at robots.txt and at the page", async (_label, body) => {
+    expect((await one({ [RB]: gw(body) })).r).toMatchObject({ word: 'FAULT', why: "could not read robots.txt at s.test (our own gateway refused; not the site's answer)" });
+    expect((await one({ [RB]: R(404), [PG]: gw(body) })).r).toMatchObject({ word: 'FAULT', why: "our own gateway refused s.test; not the site's answer" });
+  });
+
   it("G v31-4 a site's 403 page saying blocked_by_policy is the site's NO", async () => {
     expect((await one({ [RB]: R(404), [PG]: R(403, '<p>bad credentials, blocked_by_policy</p>', HTML) })).r).toMatchObject({ word: 'NO', why: 's.test answered 403' });
   });
@@ -350,6 +401,32 @@ describe('page answers', () => {
     expect(Date.now() - t0).toBeLessThan(2000);
     expect((await s.get('https://s.test/p/2')).why).toMatch(/^skipped/);
     expect(s.calls).toHaveLength(2);
+  });
+
+  it('a body that stalls after its headers ends at the limit: real fetch against a local server', async () => {
+    const server = createServer((req, res) => {
+      if (req.url === '/robots.txt') return void res.writeHead(404).end();
+      res.writeHead(200, HTML);
+      res.flushHeaders(); // and then nothing
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    let headers = false; // the page's fetch resolved: the stall is in the body read, not before it
+    const local = async (url: string, o: RequestInit) => {
+      const res = await fetch(url.replace('https://s.test', base), o);
+      if (url === PG) headers = true;
+      return res;
+    };
+    try {
+      const fetcher = createFetcherForTests({ name: NAME, userAgent: UA }, { fetch: local, now: Date.now, sleep: async () => {}, timeoutMs: 300 });
+      const t0 = Date.now();
+      expect(await fetcher.get(PG)).toMatchObject({ word: 'FAULT', why: 'timed out after 0.3 s at s.test' });
+      expect(headers).toBe(true);
+      expect(Date.now() - t0).toBeLessThan(2000);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
   });
 
   it('a failed connection names its error code', async () => {
@@ -516,6 +593,10 @@ describe('addresses', () => {
     const { r, calls } = await one({}, url);
     expect(r).toMatchObject({ word: 'FAULT', why });
     expect(calls).toHaveLength(0);
+  });
+
+  it('an address refused before any request leaves its site open: the https address is fetched', async () => {
+    expect((await one({ [RB]: R(404), [PG]: page() }, 'http://s.test/p/1', PG)).r.ok).toBe(true);
   });
 
   it('G pt11 a host named constructor is not pre-stopped', async () => {
