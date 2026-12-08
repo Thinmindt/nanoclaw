@@ -201,7 +201,7 @@ credential connections, it stops and points to the setup step above, which
 signs in for the first time. A duplicate `Codex` entry or one with unexpected
 metadata also stops it; the message names the fields to check in the gateway.
 
-The ChatGPT sign-in, first or again, needs no Codex CLI on the host: it uses the host's `codex` when one runs, and otherwise runs the exact version pinned in `container/cli-tools.json` through `pnpm dlx`, from pnpm's cache, with no global install. Each sign-in runs under a private Codex home in `data/codex-login/`, removed when it ends, on Ctrl-C, a hangup or SIGTERM too; the user's own `~/.codex` is never used. If part of a stopped sign-in can't be seen to end, its folder stays and the command says where; a sign-in an hour or more later removes it once no Codex process uses it.
+The ChatGPT sign-in, first or again, needs no Codex CLI on the host: it uses the host's `codex` when one runs, and otherwise runs the exact version pinned in `container/cli-tools.json` through `pnpm dlx`, from pnpm's cache, with no global install. Each sign-in runs under a private Codex home in `data/codex-login/`, removed when it ends, on Ctrl-C, a hangup or SIGTERM too; the user's own `~/.codex` is never used. If part of a stopped sign-in can't be seen to end, its folder stays and the command says where. A sign-in killed outright (`kill -9`, the OOM killer, a power loss) leaves its folder, maybe with a token, and prints nothing. Either way a sign-in an hour or more later removes the folder once no Codex process uses it; to clear it sooner, delete `data/codex-login/login-*` once no sign-in is running.
 
 ## Use it
 

@@ -1970,9 +1970,9 @@ describe('runCodexReauth', () => {
 
     const error = await runCodexReauth('device', { store: gw.store }).catch((err: Error) => err);
 
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain(`run ${REAUTH_COMMAND} again in a new terminal`);
-    expect((error as Error).message).not.toMatch(/re-run setup|API key/);
+    // The method it ran with: a device sign-in sent to the browser default fails headless.
+    expect((error as Error).message).toContain(`run ${REAUTH_COMMAND} --method device again in a new terminal`);
+    expect(`${(error as Error).message}\n${printed(log, stdout)}`).not.toMatch(/re-run setup|API key/);
     expect(printed(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(homes()).toEqual([]);

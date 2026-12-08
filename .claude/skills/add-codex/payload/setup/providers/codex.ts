@@ -179,6 +179,10 @@ type CodexCli =
   | { ok: false; stoppedBy: NodeJS.Signals }
   | { ok: false; error: string; message: string; install: string[] };
 
+/** Why no Codex CLI can run; each sign-in adds what to do next. */
+const CODEX_CLI_MISSING =
+  "The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead.";
+
 /**
  * The host's `codex` when it runs; otherwise the version pinned for the image,
  * run by pnpm dlx from pnpm's cache (no global install, no sudo), the way setup
@@ -204,8 +208,7 @@ export function resolveCodexCli(root: string, home: string): CodexCli {
     return {
       ok: false,
       error: 'codex_cli_missing',
-      message:
-        "The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead. Install the Codex CLI (below) or run the /add-codex skill again, then re-run setup in a new terminal — or choose the API key option instead.",
+      message: `${CODEX_CLI_MISSING} Install the Codex CLI (below) or run the /add-codex skill again, then re-run setup in a new terminal — or choose the API key option instead.`,
       install: codexInstallCommands(),
     };
   }
@@ -1007,7 +1010,7 @@ export async function runCodexReauth(method: CodexLoginMethod, deps: CodexReauth
     noCli: (cli) => {
       printInstallCommands(cli.install);
       throw new Error(
-        `The Codex CLI isn't installed on this machine, and container/cli-tools.json has no exact @openai/codex version to run instead. Install it (above), then run ${REAUTH_COMMAND} again in a new terminal.`,
+        `${CODEX_CLI_MISSING} Install it (above), then run ${REAUTH_COMMAND}${method === 'device' ? ' --method device' : ''} again in a new terminal.`,
       );
     },
     withHome: ({ home, code, error, failed }) => {
