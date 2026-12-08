@@ -188,6 +188,14 @@ describe('ncl sessions check', () => {
     if (!resp.ok) expect(resp.error.message).toContain('operator-only');
   });
 
+  it('is hidden from suggestions, and its own help names --group', async () => {
+    const typo = await dispatch({ id: 'req', command: 'sesions-check', args: {} }, HOST);
+    expect(typo.ok).toBe(false);
+    if (!typo.ok) expect(typo.error.message).not.toContain('sessions-check');
+    const help = await dispatch({ id: 'req', command: 'sessions-check', args: { help: true } }, HOST);
+    expect(help.ok && help.human).toContain('--group');
+  });
+
   it('reports each file: path, bytes, side files, rows per table, the oldest undelivered row', async () => {
     await addSession('ag-1', 's-1');
     pendingRow('ag-1', 's-1', hoursAgo(2));
@@ -244,6 +252,7 @@ describe('ncl sessions check', () => {
       'ag-1/s-3 outbound.db: a -wal file beside it; not read, since opening it can create a -shm',
     ]);
     expect(human).not.toMatch(/^ {2}ag-1\/s-9/m);
+    expect(human).toMatch(/^ {2}outbound\.db .*; oldest undelivered none$/m);
   });
 
   it('prints one line per missing table, missing column and extra column', () => {
@@ -337,6 +346,7 @@ describe('ncl sessions check', () => {
     fs.rmSync(inboundMailboxDir({ agentGroupId: 'ag-1', sessionId: 'all-gone' }), { recursive: true });
     fs.rmSync(sessionDir('ag-1', 'all-gone'), { recursive: true });
     await addSession('ag-1', 'chat-closed', { status: 'closed' }); // not a task session
+    await addSession('ag-1', 'task-active', { thread: taskThreadId('live') }); // not spent: still active
     // A newer task session in the same group whose inbound.db is broken.
     const broken = await closedTask();
     fs.writeFileSync(inboundDbPath('ag-1', broken.session_id), 'not a database');
@@ -346,7 +356,11 @@ describe('ncl sessions check', () => {
 
     const { data } = await report();
     const status = (id: string) => data.sessions.find((b) => b.session === `ag-1/${id}`)!.status;
-    expect([status(session_id), status('chat-closed')]).toEqual(['closed task', 'closed']);
+    expect([status(session_id), status('chat-closed'), status('task-active')]).toEqual([
+      'closed task',
+      'closed',
+      'active task',
+    ]);
     // The printed command works from the host on the closed session, past the broken one.
     const fix = data.findings.find((f) => f.session === `ag-1/${session_id}`)!.text;
     const [, id, flag, value] = fix.match(/fix: ncl tasks delete (\S+) --(group|session) (\S+)$/)!;
@@ -420,6 +434,7 @@ describe('ncl sessions check', () => {
       'ag-2/ghost session folder with no central row',
       'ag-2/lost active central row with no session folder',
     ]);
+    expect(data.sessions.find((s) => s.session === 'ag-2/ghost')!.status).toBe('no central row');
     expect((await report({ group: 'ag-1' })).data.sessions.map((s) => s.session)).toEqual(['ag-1/s-1']);
   });
 
