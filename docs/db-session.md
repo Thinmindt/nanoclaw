@@ -2,7 +2,7 @@
 
 Reference for the two SQLite files each session owns: `inbound.db` (host writes, container reads) and `outbound.db` (container writes, host reads). Start with [db.md](db.md) for the three-DB overview, the single-writer rule, and the cross-mount visibility constraints.
 
-Schemas live in `src/db/schema.ts` as the `INBOUND_SCHEMA` and `OUTBOUND_SCHEMA` constants. Both files are created by `ensureSchema()` in `src/session-manager.ts` when a new session folder is provisioned.
+Schemas live in `src/mailbox/sqlite/schema.ts` as the `INBOUND_SCHEMA` and `OUTBOUND_SCHEMA` constants. Both files are created by `ensureSchema()` in `src/mailbox/sqlite/session-db.ts` when a new session folder is provisioned.
 
 ---
 
@@ -30,7 +30,7 @@ Installs from before this layout had `inbound.db` inside the session folder. The
 
 ## 2. Inbound DB (`inbound.db`)
 
-Host-owned, container-read-only. Schema constant: `INBOUND_SCHEMA` in `src/db/schema.ts`.
+Host-owned, container-read-only. Schema constant: `INBOUND_SCHEMA` in `src/mailbox/sqlite/schema.ts`.
 
 ### 2.1 `messages_in`
 
@@ -131,7 +131,7 @@ If you add a code path that writes to either table, preserve parity — the inva
 
 ## 4. Outbound DB (`outbound.db`)
 
-Container-owned, host reads only. Schema constant: `OUTBOUND_SCHEMA` in `src/db/schema.ts`.
+Container-owned, host reads only. Schema constant: `OUTBOUND_SCHEMA` in `src/mailbox/sqlite/schema.ts`.
 
 ### 4.1 `messages_out`
 
@@ -213,3 +213,5 @@ CREATE TABLE container_state (
 Unlike the central DB, session DBs do **not** go through numbered migrations. Both schemas in `src/mailbox/sqlite/schema.ts` use `CREATE TABLE IF NOT EXISTS`; older files are patched lazily by the SQLite driver.
 
 If you add a column to either schema, add a matching lazy migration for existing session folders, and prefer nullable columns or defaulted values so no data backfill is required.
+
+`ncl sessions check [--group <id>] [--json]`, an operator-only verb (an agent seat is refused), reports on every session's files: each file's schema shape against these constants (a missing table, a missing column or an extra one is a line), its size and any journal file beside it, its rows per table and how long its oldest undelivered row has waited (on `inbound.db` a row `countDueMessages` counts, a due, waking row still `pending`; on `outbound.db` a due row with no `delivered` row; an hour or more is a finding), and which closed task sessions still hold their folder, inbound folder or context file, with the command that removes it, or a note that no verb does yet. It writes nothing: every file is opened read-only, never through the mailbox layer, whose first open runs the lazy migrations, and a file with a `-wal` beside it, or one whose header asks for WAL, is not opened at all, since a read-only open of a WAL file creates a `-wal` and a `-shm`. The scan runs synchronously inside the host process, so delivery waits until it finishes; only a read caught mid-write, retried for up to a second, lets the host run while it waits between tries. The expected shape comes from executing the constants, so a column added to a constant without a lazy migration makes every older file read "missing", and a migration that adds a column the constant lacks makes every migrated file read "extra". A test in `src/cli/resources/sessions-check.test.ts` runs the two lazy migrations on a legacy file and keeps `messages_in` and `delivered` in step with `INBOUND_SCHEMA`; the host runs no lazy migration on any other table. Another holds the container's own `session_state` and `container_state` DDL, its ALTERs included, to `OUTBOUND_SCHEMA`.
