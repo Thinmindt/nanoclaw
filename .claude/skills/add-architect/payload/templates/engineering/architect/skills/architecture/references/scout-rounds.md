@@ -46,7 +46,11 @@ the line to the Scout needs the owner's policy, and end the run there. Write
 `state.md` as `stopped: no policy on the line to the Scout` and delete
 `/workspace/extra/scratch/<run-id>/`; there is no feedback line to send. A
 feedback line refused this way is skipped: the run ends as "Ending a run"
-says, and the refusal changes nothing.
+says, and the refusal changes nothing. The note names neither the run nor the
+message, so end a run this way only when it is the only run that sent to
+`scout` since your last turn. Otherwise tell each of those runs' requesters
+that the line needs the owner's policy, and leave a waiting run waiting: its
+request may have crossed, and its answer can still arrive.
 
 A message the gate lets through is then held for the owner's tap; the Scout's
 answer on its way back is not held. A round can take as long as the owner
