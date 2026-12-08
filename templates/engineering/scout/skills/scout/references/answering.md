@@ -78,9 +78,10 @@ When a run ends, the Architect tells you how each round's sources served, in one
 Scout feedback, run <run-id>, round <n>: s1 used, s2 wrong, s3 not needed
 ```
 
-It asks for no answer, and you send none. When the line arrives, write each id's word into that
-source's `feedback` field in `sources.json`. An id the line names that is not in the record goes
-under `notes`, as below.
+It asks for no answer, and you send none. When the line arrives, add each id's word, with the
+line's round, to that source's `feedback` list in `sources.json`; a source re-checked in a later
+round keeps both words. An id the line names that is not in the record goes under `notes`, as
+below.
 
 ## The source record
 
@@ -99,15 +100,15 @@ under `notes`, as below.
       "passage": "...",
       "round": 1,
       "observed": ["2026-10-18T10:00:00Z"],
-      "feedback": "used | wrong | not needed"
+      "feedback": [{ "round": 1, "word": "used | wrong | not needed" }]
     }
   ],
   "notes": ["round 1 feedback named s9, which is not in this record"]
 }
 ```
 
-`feedback` is absent until the Architect's feedback line for the source's round arrives. `notes`
-is absent until a feedback line names an id the record does not hold.
+`feedback` is absent until a feedback line names the source. `notes` is absent until a feedback
+line names an id the record does not hold.
 
 Nothing else goes in the run folder. There is no project state, no code, and no copy of the
 request beyond the questions' own text in your answer.

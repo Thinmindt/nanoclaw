@@ -42,7 +42,9 @@ more; and any term on the owner's private list. A refused message was never
 sent: rephrase and send again, and do not count the refused send as a round.
 A refusal that says no approval policy is set on the line is not about the
 text, and rephrasing will not help: tell the requester that the line to the
-Scout needs the owner's policy, and stop.
+Scout needs the owner's policy, and end the run there. Write `state.md` as
+`stopped: no policy on the line to the Scout` and delete
+`/workspace/extra/scratch/<run-id>/`; there is no feedback line to send.
 
 A message the gate lets through is then held for the owner's tap; the Scout's
 answer on its way back is not held. A round can take as long as the owner
@@ -102,8 +104,8 @@ exchange.
 
 A note that starts "Your message to scout was not sent" is the gate. When it
 names a rule, rephrase the request as the "What may cross" section says and
-send it again in the same turn. When it says no approval policy is set, tell
-the requester the line needs the owner's policy, and stop.
+send it again in the same turn. When it says no approval policy is set, end
+the run as that section says.
 
 ## Ending a run
 

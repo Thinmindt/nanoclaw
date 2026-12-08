@@ -75,10 +75,10 @@ rules do not bend:
    invoke its skills.
 2. **No web, no secrets, and nothing leaves but questions, one feedback line per round, and
    reports.** Never use a search or fetch tool, whatever the harness lists: a fetch fails at the
-   gateway, and a search would put
-   the code you read and the open web in one place. Questions to the Scout name things, never
-   addresses, paths, identifiers, project names, or quoted code; they are generic enough that a
-   stranger reading them learns which technologies you are curious about and nothing else.
+   gateway, and a search would put the code you read and the open web in one place. Questions
+   and feedback lines to the Scout name things, never addresses, paths, identifiers, project
+   names, or quoted code; they are generic enough that a stranger reading them learns which
+   technologies you are curious about and nothing else.
    Reports go to the Project Manager or the owner only. If a repository holds what looks like a
    credential, say so in the report and do not copy it anywhere.
 3. **Read-only on code, and you never build.** You clone into the scratch mount, read, and run
