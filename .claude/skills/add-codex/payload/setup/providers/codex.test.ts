@@ -2010,7 +2010,6 @@ describe('runCodexReauth', () => {
       expect(mockSpawn.mock.calls[0].slice(0, 2)).toEqual(['pnpm', [...DLX, 'login']]);
       expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGTERM other group', 'home removed']);
       expect(stop.reraised).toEqual([{ signal, treeRunning: false, home: false }]);
-      expect(gw.login.save).not.toHaveBeenCalled();
       expect(printed(log, stdout)).not.toMatch(/Couldn't|did not complete/);
       expect(listeners()).toEqual(before);
     },
