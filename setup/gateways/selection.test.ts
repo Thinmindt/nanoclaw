@@ -75,6 +75,9 @@ describe('real detector probe', () => {
     // The symlinked install records the host's patches and overrides; a probe root
     // that disagrees makes pnpm skip the nested-project scan that prints the WARN.
     // A `$dep` override names a host dependency the probe root does not have.
+    // Patch paths are recorded absolute, from the checkout that ran the install,
+    // which differs from this one when node_modules is a symlink (a worktree).
+    const installRoot = path.dirname(fs.realpathSync('node_modules'));
     const deps: Record<string, string> = {
       ...host.optionalDependencies,
       ...host.devDependencies,
@@ -82,7 +85,7 @@ describe('real detector probe', () => {
     };
     const patches = Object.entries<string>(pnpm?.patchedDependencies ?? {}).map(([dep, file]) => [
       dep,
-      path.resolve(file),
+      path.resolve(installRoot, file),
     ]);
     const overrides = Object.entries<string>(pnpm?.overrides ?? {}).map(([selector, spec]) => [
       selector,
