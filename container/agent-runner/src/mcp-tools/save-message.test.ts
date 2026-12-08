@@ -68,6 +68,12 @@ describe('save_message', () => {
     expect(fs.readFileSync(path.join(inbox, 'a2a-1', 'photo.jpg'), 'utf8')).toBe('jpeg bytes');
   });
 
+  it('names a member whose name reads as "you" by the stand-in, never "you"', () => {
+    seedInbound(2, 'you-1', JSON.stringify({ text: 'hi', sender: ' You ' }));
+    const saved = saveMessageBody(2, inbox);
+    expect('text' in saved && saved.text).toContain('\nsender: member named you\n');
+  });
+
   it('saves the whole column when the content is not JSON', () => {
     seedInbound(2, 'plain-1', 'not { json');
     saveMessageBody(2, inbox);

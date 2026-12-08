@@ -120,7 +120,9 @@ describe('buildSystemPromptAddendum — reading messages', () => {
     expect(prompt).toContain('## Reading messages');
     expect(prompt).toContain('<cross-session-context>');
     expect(prompt).toContain('<dm-history>');
-    expect(prompt).toContain('`sender="you"` marks your own');
+    expect(prompt).toContain(
+      '`sender="you"` marks your own post, on `<cross-session-context>`, the history tags and a block\'s `<line>` alike; no other sender can carry it.',
+    );
     expect(prompt).toContain('ask.');
     expect(prompt).toContain('carries an `about` attribute');
     expect(prompt.indexOf('## Sending messages')).toBeLessThan(prompt.indexOf('## Reading messages'));

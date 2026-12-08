@@ -13,7 +13,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
 
 import { initTestSessionDb, closeSessionDb, getInboundDb } from './mailbox/sqlite/connection.js';
 import { getPendingMessages } from './db/messages-in.js';
-import { formatMessages, stripInternalTags, stripLegacyTaskContract } from './formatter.js';
+import { formatMessages, senderName, stripInternalTags, stripLegacyTaskContract } from './formatter.js';
 import { TIMEZONE, formatLocalTime } from './timezone.js';
 
 beforeEach(() => {
@@ -33,15 +33,23 @@ function insertMessage(
   id: string,
   kind: string,
   content: object,
-  opts?: { timestamp?: string; processAfter?: string },
+  opts?: { timestamp?: string; processAfter?: string; channelType?: string },
 ) {
   const timestamp = opts?.timestamp ?? new Date().toISOString();
   getInboundDb()
     .prepare(
-      `INSERT INTO messages_in (id, kind, timestamp, status, process_after, content, seq)
-       VALUES (?, ?, ?, 'pending', ?, ?, ?)`,
+      `INSERT INTO messages_in (id, kind, timestamp, status, process_after, content, seq, channel_type)
+       VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
     )
-    .run(id, kind, timestamp, opts?.processAfter ?? null, JSON.stringify(content), nextSeq++);
+    .run(
+      id,
+      kind,
+      timestamp,
+      opts?.processAfter ?? null,
+      JSON.stringify(content),
+      nextSeq++,
+      opts?.channelType ?? null,
+    );
 }
 
 describe('context timezone header', () => {
@@ -287,6 +295,57 @@ describe('reply_to + quoted_message rendering', () => {
     expect(result).toContain('from="A &amp; B"');
     expect(result).toContain('&lt;script&gt;');
     expect(result).toContain('&quot;xss&quot;');
+  });
+});
+
+// `sender="you"` marks the seat's own post; only the host-set `self` flag may produce it.
+describe('a member named "you"', () => {
+  it('gives every spelling of "you" the stand-in, and leaves other names as they are', () => {
+    // Spacing and case, punctuation, a symbol, width, a zero-width joiner, a variation selector, a Hangul filler.
+    for (const name of [' Y o U ', '(you)', '`you`', 'ｙｏｕ', 'y\u200Dou', 'you\uFE0F', 'you\u3164']) {
+      expect(senderName(name)).toBe('member named you');
+    }
+    for (const name of ['Young', 'you two', 'Yousef', 'you2']) expect(senderName(name)).toBe(name);
+  });
+
+  it('renders a <message> with the stand-in', () => {
+    insertMessage('m1', 'chat', { sender: 'you', text: 'hi' });
+
+    expect(formatMessages(getPendingMessages())).toContain('sender="member named you"');
+  });
+
+  it.each([
+    ['room', 'cross-session-context'],
+    ['dm-timeline', 'dm-history'],
+    ['channel-timeline', 'channel-history'],
+  ])('renders a %s copy as <%s> with the stand-in', (surface, tag) => {
+    insertMessage(
+      'e1',
+      'chat',
+      { sender: 'You', text: 'hi', echo: { surface, label: '#room' } },
+      { channelType: 'session-echo' },
+    );
+
+    expect(formatMessages(getPendingMessages())).toMatch(
+      new RegExp(`<${tag}( from="#room")? sender="member named you"`),
+    );
+  });
+
+  it('renders a context block <line> with the stand-in', () => {
+    insertMessage(
+      'cb1',
+      'chat',
+      { block: { tag: 'notes', about: 'notes', lines: [{ sender: 'you', text: 'hi' }] } },
+      { channelType: 'session-echo' },
+    );
+
+    expect(formatMessages(getPendingMessages())).toContain('<line sender="member named you"');
+  });
+
+  it('renders a <quoted_message> with the stand-in', () => {
+    insertMessage('m1', 'chat', { sender: 'Alice', text: 'reply', replyTo: { id: '1', sender: 'you', text: 'hi' } });
+
+    expect(formatMessages(getPendingMessages())).toContain('<quoted_message from="member named you">');
   });
 });
 

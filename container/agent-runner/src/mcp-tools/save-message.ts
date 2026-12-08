@@ -14,6 +14,7 @@ import path from 'path';
 import { getMessageIn, type MessageInRow } from '../db/messages-in.js';
 import { getMessageIdBySeq } from '../db/messages-out.js';
 import { findByRouting } from '../destinations.js';
+import { senderName } from '../formatter.js';
 import { registerTools } from './server.js';
 import type { McpToolDefinition } from './types.js';
 
@@ -48,12 +49,12 @@ export function messageBody(seq: number, row: MessageInRow | undefined): { text:
 
 function senderOf(row: MessageInRow): string {
   const content = parseContent(row.content) ?? {};
-  return (
+  return senderName(
     content.sender ||
-    content.author?.fullName ||
-    content.author?.userName ||
-    findByRouting(row.channel_type, row.platform_id)?.name ||
-    'unknown'
+      content.author?.fullName ||
+      content.author?.userName ||
+      findByRouting(row.channel_type, row.platform_id)?.name ||
+      'unknown',
   );
 }
 
