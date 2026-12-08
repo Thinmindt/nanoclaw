@@ -52,7 +52,7 @@ message, so end a run this way only when it is the only run that sent to
 only its feedback line, and the refusal changes nothing for it. Leave each
 waiting run among them waiting, since its request may have crossed and its
 answer can still arrive: write its next action in `state.md` as
-`send round <n> again once the requester says the policy is set`, and tell its
+`wait for round <n>'s answer; if the requester says the policy is set first, send round <n> again`, and tell its
 requester that the line needs the owner's policy and that the run stays open.
 When that requester says the policy is set, send the round again; if it asks
 to drop the run, end it as above.
