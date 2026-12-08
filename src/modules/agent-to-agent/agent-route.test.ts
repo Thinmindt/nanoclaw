@@ -580,6 +580,29 @@ describe('routeAgentMessage return-path', () => {
     expect(readInbound(B, SB.id).filter((r) => r.platform_id === C)).toHaveLength(1);
   });
 
+  it("a task session's sends count on its group's edge, and another group's do not", async () => {
+    const task: Session = { ...S1, id: 'sess-A-task', thread_id: 'system:tasks:series-1' };
+    await createSession(task);
+    initSessionFolder(A, task.id);
+    const SC = await addGroupC();
+    await createDestination({
+      agent_group_id: C,
+      local_name: 'b',
+      target_type: 'agent',
+      target_id: B,
+      created_at: now(),
+    });
+
+    await routeAgentMessage({ id: 'c-to-b', platform_id: B, content: '{"text":"x"}', in_reply_to: null }, SC);
+    for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) {
+      const from = i % 2 ? task : S1;
+      await routeAgentMessage({ id: `ab-${i}`, platform_id: B, content: '{"text":"x"}', in_reply_to: null }, from);
+    }
+
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === A)).toHaveLength(EDGE_SENDS_PER_HOUR);
+    expect(readInbound(B, SB.id).filter((r) => r.platform_id === C)).toHaveLength(1);
+  });
+
   it('a denied send is not counted', async () => {
     const SC = await addGroupC();
     for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) {
