@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createFetcher, createFetcherForTests, PACE_MS, PAGE_CAP, TIMEOUT_MS } from './skills/page-fetcher/fetcher.mjs';
 
@@ -89,6 +89,27 @@ describe('the caller', () => {
     ['words after the parenthesis', `${UA} more`],
   ])('a user agent with %s is refused at start', (_label, userAgent) => {
     expect(() => createFetcher({ name: NAME, userAgent })).toThrow('carries no contact address: name/version (plain words)');
+  });
+  describe('a fetcher from createFetcher', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    it('uses the global fetch, the real 5 s pace and the 20 s limit', async () => {
+      vi.useFakeTimers();
+      const calls: string[] = [];
+      vi.stubGlobal('fetch', async (url: string) => {
+        calls.push(url);
+        if (url === RB) return R(404);
+        throw new DOMException('timed out', 'TimeoutError');
+      });
+      const r = createFetcher({ name: NAME, userAgent: UA }).get(PG);
+      await vi.advanceTimersByTimeAsync(PACE_MS - 1);
+      expect(calls).toEqual([RB]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await r).toMatchObject({ word: 'FAULT', why: 'timed out after 20 s at s.test' });
+      expect(calls).toEqual([RB, PG]);
+    });
   });
   it('G fetch options: manual redirects, the caller\'s user agent and nothing else, a timeout signal', async () => {
     const { r, opts } = await one({ [RB]: R(404), [PG]: page() });
@@ -390,13 +411,17 @@ describe('page answers', () => {
     });
     await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
     const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    let headers = false; // the page's fetch resolved: the stall is in the body read, not before it
+    const local = async (url: string, o: RequestInit) => {
+      const res = await fetch(url.replace('https://s.test', base), o);
+      if (url === PG) headers = true;
+      return res;
+    };
     try {
-      const fetcher = createFetcherForTests(
-        { name: NAME, userAgent: UA },
-        { fetch: (url: string, o: RequestInit) => fetch(url.replace('https://s.test', base), o), now: Date.now, sleep: async () => {}, timeoutMs: 300 },
-      );
+      const fetcher = createFetcherForTests({ name: NAME, userAgent: UA }, { fetch: local, now: Date.now, sleep: async () => {}, timeoutMs: 300 });
       const t0 = Date.now();
       expect(await fetcher.get(PG)).toMatchObject({ word: 'FAULT', why: 'timed out after 0.3 s at s.test' });
+      expect(headers).toBe(true);
       expect(Date.now() - t0).toBeLessThan(2000);
     } finally {
       server.closeAllConnections();

@@ -208,6 +208,10 @@ describe('robots table: our choices', () => {
     expect(allowed('User-agent: ClaudeBot\nDisallow: /\n\nUser-agent: *\nAllow: /', '/x', 'claudebot')).toBe(false);
   });
 
+  it('a Disallow for Claude-SearchBot binds only its own group: the start list is not the veto', () => {
+    expect(allowed('User-agent: Claude-SearchBot\nDisallow: /\n\nUser-agent: *\nAllow: /', '/x')).toBe(true);
+  });
+
   it("Fathom 1 an Allow for ClaudeBot binds no one else", () => {
     expect(allowed('User-agent: ClaudeBot\nAllow: /\n\nUser-agent: *\nDisallow:', '/x')).toBe(true);
   });

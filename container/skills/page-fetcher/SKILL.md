@@ -16,7 +16,7 @@ import { createFetcher } from '/app/skills/page-fetcher/fetcher.mjs';
 
 const fetcher = createFetcher({
   name: 'examplereader', // the robots token sites write rules for: letters, hyphens, underscores; not a crawler's
-  userAgent: 'ExampleReader/1.0 (what you read, how often)', // the name, /version, (plain words), nothing else
+  userAgent: 'ExampleReader/1.0 (what you read, how often)', // the name, /version in digits and dots, (plain words), nothing else
   // In the parentheses only letters, spaces, commas, semicolons and hyphens: "twice a day", not "2x a day".
 });
 const r = await fetcher.get('https://example.org/page');
