@@ -325,6 +325,13 @@ function watchStop(tree: ReturnType<typeof playTree>): {
   return { reraised, removed, order, authAtRemoval };
 }
 
+/** The stop's 3 s kill never fires, so a SIGKILL in the order came from somewhere else, however slow the machine. */
+function holdTheKillTimer(): void {
+  const realSetTimeout = globalThis.setTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number, ...args: unknown[]) =>
+    realSetTimeout(ms === 3000 ? () => {} : fn, ms, ...args)) as typeof setTimeout);
+}
+
 const LOGIN_EVENTS = ['exit', 'SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 
 /** Delivers `signal` to the sign-in's own handlers, not the test runner's. */
@@ -681,18 +688,18 @@ describe('runCodexLoginAuth', () => {
       const before = listeners();
       const tree = playTree('setTimeout(() => process.exit(0), 300)', true);
       const stop = watchStop(tree);
+      holdTheKillTimer();
       vi.spyOn(console, 'log').mockImplementation(() => {});
       const { done, ready } = signInOn(tree);
       await ready;
-      const start = Date.now();
       signalSignIn(before[LOGIN_EVENTS.indexOf(signal)], signal);
 
       await expect(done).rejects.toThrow('setup stopped');
       expect(mockSpawn.mock.calls[0][2]).toMatchObject({ detached: true, stdio: 'inherit' });
       expect(stop.removed).toEqual([{ treeRunning: false }]);
       expect(stop.reraised).toEqual([{ signal, treeRunning: false, home: false }]);
-      // The grandchild in its own group got the SIGTERM; nothing waited for the 3 s kill.
-      expect(Date.now() - start).toBeLessThan(2500);
+      // The grandchild in its own group got the SIGTERM; no 3 s kill came.
+      expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGTERM other group', 'home removed']);
       expect(listeners()).toEqual(before);
     },
   );
@@ -768,14 +775,14 @@ describe('runCodexLoginAuth', () => {
     const { done, ready } = signInOn(tree);
     await ready;
     const [, login] = tree.pids();
+    holdTheKillTimer();
     const realNow = performance.now.bind(performance);
     const start = realNow();
-    // Just before the 3 s kill is due, the stop's clock reads past its deadline.
-    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + (realNow() - start > 2800 ? 5000 : 0));
+    // The 3 s kill never fires; half a second in, the stop's clock reads past its deadline.
+    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + (realNow() - start > 500 ? 5000 : 0));
     signalSignIn(before[LOGIN_EVENTS.indexOf('SIGTERM')], 'SIGTERM');
 
     await expect(done).rejects.toThrow('setup stopped');
-    expect(realNow() - start).toBeLessThan(2990);
     expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGKILL wrapper group']);
     await until(() => !isRunning(login));
     // Not seen to end, so the home stays.
@@ -791,6 +798,7 @@ describe('runCodexLoginAuth', () => {
     const { done, ready } = signInOn(tree);
     await ready;
     const [wrapper, login] = tree.pids();
+    holdTheKillTimer();
     const sigterms = before[LOGIN_EVENTS.indexOf('SIGTERM')];
     signalSignIn(sigterms, 'SIGTERM');
     await until(() => !isRunning(wrapper));
@@ -798,11 +806,11 @@ describe('runCodexLoginAuth', () => {
     expect(isRunning(login)).toBe(true);
     expect(fs.existsSync(tree.home()!)).toBe(true);
     expect(listeners()).not.toEqual(before);
-    const start = Date.now();
     signalSignIn(sigterms, 'SIGTERM');
 
     await expect(done).rejects.toThrow('setup stopped');
-    expect(Date.now() - start).toBeLessThan(1500);
+    // The kill came from the second signal: the 3 s one never fires.
+    expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGKILL wrapper group', 'home removed']);
     expect(stop.removed).toEqual([{ treeRunning: false }]);
     expect(stop.reraised).toEqual([{ signal: 'SIGTERM', treeRunning: false, home: false }]);
     expect(listeners()).toEqual(before);
@@ -913,14 +921,13 @@ describe('runCodexLoginAuth', () => {
     const done = runCodexLoginAuth('device', { has: async () => false, save: vi.fn() }, root);
     done.catch(() => {});
     await until(() => tree.pids().length === 1 && tree.running());
-    const start = Date.now();
+    holdTheKillTimer();
     signalSignIn(before[LOGIN_EVENTS.indexOf('SIGTERM')], 'SIGTERM');
 
     await expect(done).rejects.toThrow('setup stopped');
     expect(tree.pids()).toHaveLength(2);
     expect(stop.order).toEqual(['SIGTERM wrapper group', 'SIGTERM other group', 'home removed']);
     expect(stop.removed).toEqual([{ treeRunning: false }]);
-    expect(Date.now() - start).toBeLessThan(2500);
   });
 
   // A login that signed in took Codex with it; what it leaves running (a
