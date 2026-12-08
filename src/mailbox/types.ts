@@ -123,6 +123,8 @@ export interface InboundMailbox {
   updateTask(taskId: string, update: TaskUpdate): number;
   listLiveTasks(status?: 'pending' | 'paused'): TaskRecord[];
   getTask(taskId: string): TaskRecord | undefined;
+  /** The series' row that came due last (the run going on, or the one just finished); the latest one armed when none has. */
+  getLastDueTask(taskId: string): TaskRecord | undefined;
   getTaskStats(seriesId: string): TaskStats;
   getCompletedRecurring(): RecurringMessage[];
   trailingFailedRuns(seriesId: string): number;

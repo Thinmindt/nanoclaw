@@ -124,6 +124,42 @@ function runLog(series: string): string[] {
   return fs.existsSync(RUN_LOG(series)) ? fs.readFileSync(RUN_LOG(series), 'utf8').trim().split('\n') : [];
 }
 
+/** The series' live row: the one running, or the next one armed. */
+async function taskRow(session: Session, series: string): Promise<string> {
+  return (await withMailboxSession('ag-1', session.id, (mailbox) => mailbox.getTask(series)))!.id;
+}
+
+/** Makes a task row come due `minutesAgo` minutes ago, as its run would. */
+function cameDue(session: Session, rowId: string, minutesAgo: number): void {
+  const db = new Database(inboundDbPath('ag-1', session.id));
+  db.prepare('UPDATE messages_in SET process_after = ? WHERE id = ?').run(
+    new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+    rowId,
+  );
+  db.close();
+}
+
+/** Makes the next call of one mailbox method throw, as a locked inbound database would. */
+function failOnce(method: string): { mockRestore(): void } {
+  const store = getAgentMailbox();
+  const open = store.session.bind(store);
+  let failNext = true;
+  return vi.spyOn(store, 'session').mockImplementation(((key: never, action: (m: object) => unknown) =>
+    open(key, (mailbox) =>
+      action(
+        new Proxy(mailbox, {
+          get: (target, prop) =>
+            prop === method && failNext
+              ? () => {
+                  failNext = false;
+                  throw new Error('database is locked');
+                }
+              : Reflect.get(target, prop),
+        }),
+      ),
+    )) as never);
+}
+
 /** Ends the series' current occurrence and arms the next, as the host does after a run. */
 async function nextOccurrence(session: Session, series: string): Promise<void> {
   const current = await withMailboxSession('ag-1', session.id, (mailbox) => mailbox.getTask(series));
@@ -315,23 +351,59 @@ describe('a read-only run, at delivery', () => {
 
   it('tells a running run once per occurrence, so the turn the notice opens cannot open another', async () => {
     const { series, session } = await createTask({ prompt: 'sweep', recurrence: '0 7 * * *', scope: 'read-only' });
+    cameDue(session, await taskRow(session, series), 2);
     vi.mocked(isContainerRunning).mockReturnValue(true);
     writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
     writeOut(session, 'o-2', 'chat', { text: 'two' }, ['agent', 'ag-2']);
     await deliverSessionMessages(session);
+    await nextOccurrence(session, series); // the sweep arms run 2 before the turn the notice opens
     writeOut(session, 'o-3', 'chat', { text: 'sent again after the notice' }, TELEGRAM);
     await deliverSessionMessages(session);
 
     expect(notices(session)).toEqual([
       'Refused: send_message to telegram/telegram:123; this task run is read-only (scope: read-only). ' +
-        'Nothing was sent. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.',
+        'Nothing was sent, and every other send in this run is refused too. ' +
+        'Do not retry: this run may only read (ncl list, get and history commands) and write its run log.',
     ]);
     expect(runLog(series)).toHaveLength(3);
 
-    await nextOccurrence(session, series);
+    cameDue(session, await taskRow(session, series), 1);
     writeOut(session, 'run2-chat', 'chat', { text: 'hi' }, TELEGRAM);
     await deliverSessionMessages(session);
     expect(notices(session)).toHaveLength(2);
+  });
+
+  it('tells an on-demand run and the scheduled run after it, each once', async () => {
+    const { series, session } = await createTask({ prompt: 'sweep', recurrence: '0 7 * * *', scope: 'read-only' });
+    const scheduled = await taskRow(session, series);
+    const run = await dispatch({ id: 'r', command: 'tasks-run', args: { group: 'ag-1', id: series } }, HOST);
+    if (!run.ok) throw new Error(run.error.message);
+    cameDue(session, (run.data as { row_id: string }).row_id, 2);
+    vi.mocked(isContainerRunning).mockReturnValue(true);
+    writeOut(session, 'o-1', 'chat', { text: 'on demand' }, TELEGRAM);
+    await deliverSessionMessages(session);
+
+    cameDue(session, scheduled, 1);
+    writeOut(session, 'o-2', 'chat', { text: 'scheduled' }, TELEGRAM);
+    await deliverSessionMessages(session);
+    expect(notices(session)).toHaveLength(2);
+  });
+
+  it('tells the run at its next refusal when writing the notice failed', async () => {
+    const { session } = await createTask({
+      prompt: 'sweep',
+      process_after: '2999-01-01T00:00:00Z',
+      scope: 'read-only',
+    });
+    vi.mocked(isContainerRunning).mockReturnValue(true);
+    const spy = failOnce('insertMessage');
+    writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
+    await deliverSessionMessages(session);
+    writeOut(session, 'o-2', 'chat', { text: 'two' }, TELEGRAM);
+    await deliverSessionMessages(session);
+    spy.mockRestore();
+
+    expect(notices(session)).toHaveLength(1);
   });
 
   it('logs and tells a refusal once when recording it failed the first time', async () => {
@@ -341,23 +413,7 @@ describe('a read-only run, at delivery', () => {
       scope: 'read-only',
     });
     vi.mocked(isContainerRunning).mockReturnValue(true);
-    const store = getAgentMailbox();
-    const open = store.session.bind(store);
-    let failNext = true;
-    const spy = vi.spyOn(store, 'session').mockImplementation(((key: never, action: (m: object) => unknown) =>
-      open(key, (mailbox) =>
-        action(
-          new Proxy(mailbox, {
-            get: (target, prop) =>
-              prop === 'markDeliveryFailed' && failNext
-                ? () => {
-                    failNext = false;
-                    throw new Error('database is locked');
-                  }
-                : Reflect.get(target, prop),
-          }),
-        ),
-      )) as never);
+    const spy = failOnce('markDeliveryFailed');
     writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
 
     await deliverSessionMessages(session);

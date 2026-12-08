@@ -53,7 +53,10 @@ export const READ_ONLY_ALLOWED = {
   ]),
 };
 
-/** A read-only run: its series, and the occurrence (task row) now running. */
+/**
+ * A read-only run: its series, and its occurrence: the task row that came due
+ * last, which stays the same while the next one is armed during the run.
+ */
 export interface ReadOnlyRun {
   series: string;
   occurrence: string;
@@ -115,10 +118,12 @@ export async function readOnlyRun(session: Session): Promise<ReadOnlyRun | null>
   // Only a per-series task thread; the legacy shared task thread has no series.
   if (!session.thread_id?.startsWith(`${TASKS_SYSTEM_THREAD_ID}:`)) return null;
   const series = session.thread_id.slice(TASKS_SYSTEM_THREAD_ID.length + 1);
-  const task = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
-    mailbox.getTask(series),
-  );
-  return task && parseTaskContent(task.content).scope === 'read-only' ? { series, occurrence: task.id } : null;
+  const run = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) => {
+    const task = mailbox.getTask(series);
+    if (!task || parseTaskContent(task.content).scope !== 'read-only') return null;
+    return { series, occurrence: mailbox.getLastDueTask(series)!.id };
+  });
+  return run ?? null;
 }
 
 export async function readOnlySeriesOfSession(sessionId: string): Promise<string | null> {
@@ -139,12 +144,12 @@ const noticed = new Map<string, string>();
  * triggering row the runner answers in a turn of its own after the run's turn.
  * Once per occurrence, so a send refused in that turn opens no other, and only
  * while the container runs, so a notice never starts one. That is why this is
- * not `notifyAgent`, which wakes the session.
+ * not `notifyAgent`, which wakes the session. The text covers the run's later
+ * refusals, which reach only the run log.
  */
 export async function noticeRefusal(session: Session, refusal: ReadOnlyRefusal): Promise<void> {
   if (!isContainerRunning(session.id) || noticed.get(session.id) === refusal.run.occurrence) return;
-  noticed.set(session.id, refusal.run.occurrence);
-  const text = `${refusal.message} Nothing was sent. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.`;
+  const text = `${refusal.message} Nothing was sent, and every other send in this run is refused too. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.`;
   await writeSessionMessage(session.agent_group_id, session.id, {
     id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     kind: 'chat',
@@ -154,4 +159,5 @@ export async function noticeRefusal(session: Session, refusal: ReadOnlyRefusal):
     threadId: null,
     content: JSON.stringify({ text, sender: 'system', senderId: 'system' }),
   });
+  noticed.set(session.id, refusal.run.occurrence);
 }
