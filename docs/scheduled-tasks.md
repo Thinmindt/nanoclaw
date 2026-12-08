@@ -101,8 +101,9 @@ Each refusal adds one line to the run log naming what was refused and where it
 was going. A refused `ncl` command fails with that reason and raises no approval
 card. A refused send is marked failed once and not retried. Its tool has
 already answered, so while the run's container is up the host also writes the
-agent a notice, once per run, which the agent reads in a turn of its own after
-the run's turn. A refusal after the container stops is in the run log only.
+agent a notice at the run's first refusal, saying that every other send in the
+run is refused too. The agent reads it in a turn of its own after the run's
+turn. A refusal after the container stops is in the run log only.
 `ask_user_question` answers with an error.
 
 It does not stop shell commands, writes to local files (the agent's folder and
