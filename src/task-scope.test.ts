@@ -399,11 +399,13 @@ describe('a read-only run, at delivery', () => {
     const spy = failOnce('insertMessage');
     writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
     await deliverSessionMessages(session);
-    writeOut(session, 'o-2', 'chat', { text: 'two' }, TELEGRAM);
+    writeOut(session, 'o-2', 'chat', { text: 'two' }, ['agent', 'ag-2']);
     await deliverSessionMessages(session);
     spy.mockRestore();
 
-    expect(notices(session)).toHaveLength(1);
+    const told = notices(session);
+    expect(told).toHaveLength(1);
+    expect(told[0]).toMatch(/^Refused: send_message to agent ag-2;/);
   });
 
   it('logs and tells a refusal once when recording it failed the first time', async () => {
