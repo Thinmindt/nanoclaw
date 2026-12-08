@@ -56,8 +56,8 @@ send the round, write `state.md`, end the turn with one line to the requester sa
 sent; when the Scout's answer arrives, read `state.md`, continue. Default limit three rounds per
 run; after the third, finish with what you have and name the gaps. A message from `scout` that
 names a waiting run is that run's answer; any other message from `scout` gets no reply. A message
-from anyone else while a run is waiting is a new request, unless it comes from the requester of a run
-whose `state.md` waits on the line's policy: then do as that `state.md` says.
+from anyone else while a run is waiting is a new request; when it comes from the requester of a run
+whose `state.md` waits on the line's policy, read that `state.md` first.
 
 ## Ground rules
 
