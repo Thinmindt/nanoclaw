@@ -8,15 +8,19 @@
  * The decide fn carries today's decisions exactly:
  *   host caller → allow (the 0600 socket is the auth story — in code,
  *   unremovable by data);
+ *   a read-only task run → deny anything off its allowed list (task-scope.ts);
  *   cli_scope 'disabled' → deny; 'group' → resource allowlist, cross-group
  *   arg denial, cli_scope-change denial;
- *   access 'approval' for agent callers → hold for the group's admin chain.
+ *   access 'approval' for agent callers → hold for the group's admin chain;
+ *   so does an agent's `tasks update --scope full`.
  *
  * Arg auto-fill, the sessions-get existence oracle, and post-handler row
  * filtering stay in dispatch.ts — mechanics, not policy.
  */
 import { getContainerConfig } from '../db/container-configs.js';
 import { ALLOW, DENY, HOLD, type GuardedActionSpec, type GuardInput } from '../guard/index.js';
+import { log } from '../log.js';
+import { logRefusal, readOnlySeriesOfSession, refusalText, refusedCommand } from '../task-scope.js';
 import { normalizeArgs } from './args.js';
 import { GROUP_SCOPE_RESOURCES, type CommandDef } from './registry.js';
 
@@ -32,7 +36,9 @@ export function commandGuardAction(cmd: Pick<CommandDef, 'name' | 'action'>): st
 export function commandGuardSpec(cmd: CommandDef): GuardedActionSpec {
   return {
     action: commandGuardAction(cmd),
-    grantActionName: cmd.access === 'approval' ? 'cli_command' : undefined,
+    // Every command can hold, not only access 'approval' ones (clearing a
+    // task's read-only scope holds `tasks-update`), so every hold can be granted.
+    grantActionName: 'cli_command',
     // Bind a cli_command grant to the exact command it was approved for.
     grantCoversRequest: (grant) => {
       try {
@@ -67,6 +73,21 @@ async function commandDecide(cmd: CommandDef, input: GuardInput) {
   } catch (e) {
     return DENY(e instanceof Error ? e.message : String(e));
   }
+
+  // A read-only task run may run only the commands src/task-scope.ts allows,
+  // whatever its cli_scope; refused before any hold, so it raises no card.
+  const readOnly = actor.sessionId ? await readOnlySeriesOfSession(actor.sessionId) : null;
+  if (readOnly) {
+    const refused = refusedCommand(cmd.name, args, readOnly);
+    if (refused) {
+      // The reason must not depend on the run log being writable.
+      await logRefusal(actor.agentGroupId, readOnly, refused).catch((err: unknown) =>
+        log.warn('Failed to log a read-only refusal', { command: cmd.name, sessionId: actor.sessionId, err }),
+      );
+      return DENY(refusalText(refused));
+    }
+  }
+
   const cliScope = (await getContainerConfig(actor.agentGroupId))?.cli_scope ?? 'group';
 
   if (cliScope === 'disabled') {
@@ -113,6 +134,11 @@ async function commandDecide(cmd: CommandDef, input: GuardInput) {
 
   if (cmd.access === 'approval') {
     return HOLD(`agent-initiated "${cmd.name}" requires admin approval`);
+  }
+
+  // Narrowing a task is the agent's call; widening it back is the admin's.
+  if (cmd.name === 'tasks-update' && args.scope !== undefined && args.scope !== 'read-only') {
+    return HOLD("clearing a task's read-only scope requires admin approval");
   }
 
   return ALLOW('open command');

@@ -155,6 +155,20 @@ function getTask(db: Database.Database, id: string): TaskRecord | undefined {
   return row && taskRecord(row);
 }
 
+function getLastDueTask(db: Database.Database, id: string): TaskRecord | undefined {
+  const row = db
+    .prepare(
+      `SELECT id AS row_id, series_id, status, process_after, recurrence, content, timestamp, tries, seq
+         FROM messages_in
+        WHERE kind = 'task' AND (id = ? OR series_id = ?)
+        ORDER BY CASE WHEN julianday(process_after) <= julianday('now') THEN 0 ELSE 1 END,
+                 julianday(process_after) DESC
+        LIMIT 1`,
+    )
+    .get(id, id) as TaskSqlRow | undefined;
+  return row && taskRecord(row);
+}
+
 function getTaskStats(db: Database.Database, seriesId: string): TaskStats {
   const row = db
     .prepare(
@@ -250,6 +264,7 @@ export function wrapSqliteInbound(db: Database.Database, nextSequence = () => ne
     updateTask: (taskId, update) => updateTask(db, taskId, update),
     listLiveTasks: (status) => listLiveTasks(db, status),
     getTask: (taskId) => getTask(db, taskId),
+    getLastDueTask: (taskId) => getLastDueTask(db, taskId),
     getTaskStats: (seriesId) => getTaskStats(db, seriesId),
     getCompletedRecurring: () =>
       getCompletedRecurring(db).map((row) => ({

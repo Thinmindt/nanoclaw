@@ -83,9 +83,10 @@ export interface TaskUpdate {
   script?: string | null;
   recurrence?: string | null;
   processAfter?: string;
+  scope?: 'read-only' | 'full';
 }
 
-// Merges content JSON in-place so callers can update prompt/script without
+// Merges content JSON in-place so callers can update prompt/script/scope without
 // clobbering other fields. Matches by id OR series_id so the live next
 // occurrence of a recurring task is updated, not just the completed row the
 // agent last saw. Due occurrences are already execution candidates and remain
@@ -105,7 +106,7 @@ export function updateTask(db: Database.Database, taskId: string, update: TaskUp
 
   const setProcessAfter = update.processAfter !== undefined;
   const setRecurrence = update.recurrence !== undefined;
-  const mergeContent = update.prompt !== undefined || update.script !== undefined;
+  const mergeContent = update.prompt !== undefined || update.script !== undefined || update.scope !== undefined;
 
   const tx = db.transaction(() => {
     for (const row of rows) {
@@ -114,6 +115,7 @@ export function updateTask(db: Database.Database, taskId: string, update: TaskUp
         const parsed = JSON.parse(row.content) as Record<string, unknown>;
         if (update.prompt !== undefined) parsed.prompt = update.prompt;
         if (update.script !== undefined) parsed.script = update.script;
+        if (update.scope !== undefined) parsed.scope = update.scope;
         content = JSON.stringify(parsed);
       }
 
