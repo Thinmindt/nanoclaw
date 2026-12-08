@@ -322,6 +322,16 @@ export async function deletePendingApproval(approvalId: string): Promise<void> {
   await getDb().run('DELETE FROM pending_approvals WHERE approval_id = ?', approvalId);
 }
 
+/** Approvals from one agent group's sessions still waiting on the approver: pending, or rejected and awaiting a reason. */
+export async function countOpenApprovalsOfAgentGroup(agentGroupId: string): Promise<number> {
+  const row = await getDb().get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM pending_approvals pa JOIN sessions s ON s.id = pa.session_id
+      WHERE s.agent_group_id = ? AND pa.status IN ('pending', 'awaiting_reason')`,
+    agentGroupId,
+  );
+  return row?.n ?? 0;
+}
+
 export async function getPendingApprovalsByAction(action: string): Promise<PendingApproval[]> {
   return getDb().all<PendingApproval>('SELECT * FROM pending_approvals WHERE action = ?', action);
 }

@@ -1,6 +1,6 @@
 /**
- * requestApproval delivery-failure cleanup, the card length limit, and which
- * thread the card joins.
+ * requestApproval delivery-failure cleanup, the card length limit, which
+ * thread the card joins, and the pending and per-day card caps.
  *
  * requestApproval records the pending_approvals row before delivering the
  * card to the single picked approver. If that delivery throws, the row used
@@ -20,14 +20,19 @@ import { CardTooLongError, MAX_CARD_QUESTION_LENGTH } from '../../channels/ask-q
 import { initTestDb, closeDb, runMigrations } from '../../db/index.js';
 import { createAgentGroup } from '../../db/agent-groups.js';
 import { createMessagingGroup } from '../../db/messaging-groups.js';
-import { createSession, getPendingApprovalsByAction } from '../../db/sessions.js';
+import {
+  createSession,
+  deletePendingApproval,
+  getPendingApprovalsByAction,
+  markApprovalAwaitingReason,
+} from '../../db/sessions.js';
 import { setDeliveryAdapter, type ChannelDeliveryAdapter } from '../../delivery.js';
 import { writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 import { upsertUser } from '../permissions/db/users.js';
 import { upsertUserDm } from '../permissions/db/user-dms.js';
 import { grantRole } from '../permissions/db/user-roles.js';
-import { requestApproval } from './primitive.js';
+import { CARDS_PER_DAY, PENDING_CARDS_PER_GROUP, requestApproval, resetApprovalCounts } from './primitive.js';
 
 vi.mock('../../container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(undefined),
@@ -55,6 +60,7 @@ let session: Session;
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  resetApprovalCounts();
   if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true, force: true });
   fs.mkdirSync(TEST_DIR, { recursive: true });
   const db = await initTestDb();
@@ -267,5 +273,103 @@ describe('requestApproval card thread', () => {
 
   it('posts at the top level when the session has no thread', async () => {
     expect(await cardThreadFor('mg-dm-1', null)).toBeNull();
+  });
+});
+
+describe('requestApproval caps', () => {
+  let deliver: ReturnType<typeof vi.fn<ChannelDeliveryAdapter['deliver']>>;
+  let session2: Session;
+
+  beforeEach(async () => {
+    deliver = vi.fn<ChannelDeliveryAdapter['deliver']>().mockResolvedValue('pm-1');
+    setDeliveryAdapter({ deliver });
+    session2 = { ...session, id: 'sess-2' };
+    await createSession(session2);
+  });
+
+  function request(from: Session = session) {
+    return requestApproval({
+      session: from,
+      agentName: 'Agent',
+      action: 'test_action',
+      payload: {},
+      title: 'Test Approval',
+      question: 'Approve the thing?',
+    });
+  }
+
+  /** Notes written into one session's inbound. */
+  function notesTo(sessionId: string): string[] {
+    return vi
+      .mocked(writeSessionMessage)
+      .mock.calls.filter((call) => call[1] === sessionId)
+      .map((call) => (JSON.parse(call[2].content) as { text: string }).text);
+  }
+
+  async function answerAll(): Promise<void> {
+    for (const row of await getPendingApprovalsByAction('test_action')) await deletePendingApproval(row.approval_id);
+  }
+
+  it("counts a group's open cards across its sessions, notes each session once, and frees a slot per answer", async () => {
+    // Another group's open card takes none of this group's slots.
+    await createAgentGroup({ id: 'ag-2', name: 'Other', folder: 'other', agent_provider: null, created_at: now() });
+    await createSession({ ...session, id: 'sess-other', agent_group_id: 'ag-2' });
+    expect(await request({ ...session, id: 'sess-other', agent_group_id: 'ag-2' })).toEqual({ sent: true });
+    deliver.mockClear();
+
+    for (let i = 0; i < PENDING_CARDS_PER_GROUP; i++) {
+      expect(await request(i % 2 ? session2 : session)).toEqual({ sent: true });
+    }
+    // A card rejected and awaiting its reason still holds its slot.
+    const [first] = (await getPendingApprovalsByAction('test_action')).filter((r) => r.session_id === 'sess-1');
+    await markApprovalAwaitingReason(first.approval_id, new Date(Date.now() + 60_000).toISOString());
+
+    const over = await request(session2);
+    await request(session2);
+    expect(over).toMatchObject({ sent: false, reason: expect.stringContaining(`${PENDING_CARDS_PER_GROUP} cards`) });
+    expect(deliver).toHaveBeenCalledTimes(PENDING_CARDS_PER_GROUP);
+    expect(await getPendingApprovalsByAction('test_action')).toHaveLength(PENDING_CARDS_PER_GROUP + 1);
+    expect(notesTo('sess-2')).toEqual([expect.stringMatching(/^Not sent: test_action needs an approval card/)]);
+
+    await deletePendingApproval(first.approval_id);
+    expect(await request(session2)).toEqual({ sent: true });
+    await request(session2);
+    expect(notesTo('sess-2')).toHaveLength(2);
+  });
+
+  it('a refusal whose note fails to write tells the session on the retry', async () => {
+    for (let i = 0; i < PENDING_CARDS_PER_GROUP; i++) await request();
+    vi.mocked(writeSessionMessage).mockRejectedValueOnce(new Error('inbound locked'));
+
+    await expect(request()).rejects.toThrow('inbound locked');
+    await request();
+
+    expect(vi.mocked(writeSessionMessage)).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts an approver's delivered cards per local day, notes each session once, and opens at the next day", async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-12-08T20:00:00.000Z'));
+      // A card that never reached the approver does not count.
+      deliver.mockRejectedValueOnce(new Error('platform down'));
+      await request();
+      for (let i = 0; i < CARDS_PER_DAY; i++) {
+        expect(await request(i % 2 ? session2 : session)).toEqual({ sent: true });
+        await answerAll();
+      }
+
+      const over = await request();
+      await request();
+      expect(over).toMatchObject({ sent: false, reason: expect.stringContaining(`${CARDS_PER_DAY} cards today`) });
+      expect(deliver).toHaveBeenCalledTimes(CARDS_PER_DAY + 1);
+      expect(await getPendingApprovalsByAction('test_action')).toHaveLength(0);
+      expect(notesTo('sess-1').filter((t) => t.startsWith('Not sent:'))).toHaveLength(1);
+
+      vi.setSystemTime(new Date('2026-12-09T20:00:00.000Z'));
+      expect(await request()).toEqual({ sent: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
