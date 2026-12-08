@@ -35,6 +35,7 @@ vi.mock('./modules/approvals/index.js', async () => ({
 const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-task-scope`;
 const RUN_LOG = (series: string) => `${TEST_DIR}/groups/test-agent/tasks/${series}.md`;
 
+import { isContainerRunning } from './container-runner.js';
 import { initTestDb, closeDb, runMigrations, createAgentGroup, createMessagingGroup } from './db/index.js';
 import {
   createPendingApproval,
@@ -50,6 +51,7 @@ import { getAgentMailbox } from './mailbox/index.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
 import { createDestination } from './modules/agent-to-agent/db/agent-destinations.js';
 import { handleRecurrence } from './modules/scheduling/recurrence.js';
+import { parseTaskContent } from './modules/scheduling/task-content.js';
 import { initSessionFolder, resolveSession, withMailboxSession } from './session-manager.js';
 import { dispatch } from './cli/dispatch.js';
 import type { CallerContext } from './cli/frame.js';
@@ -122,6 +124,18 @@ function runLog(series: string): string[] {
   return fs.existsSync(RUN_LOG(series)) ? fs.readFileSync(RUN_LOG(series), 'utf8').trim().split('\n') : [];
 }
 
+/** Ends the series' current occurrence and arms the next, as the host does after a run. */
+async function nextOccurrence(session: Session, series: string): Promise<void> {
+  const current = await withMailboxSession('ag-1', session.id, (mailbox) => mailbox.getTask(series));
+  const db = new Database(inboundDbPath('ag-1', session.id));
+  db.prepare("UPDATE messages_in SET status = 'completed' WHERE id = ?").run(current!.id);
+  db.close();
+  await withMailboxSession('ag-1', session.id, (mailbox) => handleRecurrence(mailbox, session));
+  const next = await withMailboxSession('ag-1', session.id, (mailbox) => mailbox.getTask(series));
+  expect(next!.id).not.toBe(current!.id);
+  expect(parseTaskContent(next!.content).scope).toBe('read-only');
+}
+
 const TELEGRAM: [string, string] = ['telegram', 'telegram:123'];
 const sent: string[] = [];
 
@@ -154,6 +168,7 @@ beforeEach(async () => {
     created_at: now(),
   });
   sent.length = 0;
+  vi.mocked(isContainerRunning).mockReturnValue(false);
   requestApproval.mockReset().mockResolvedValue({ sent: true });
   setDeliveryAdapter({
     async deliver(_channelType, _platformId, _threadId, _kind, content) {
@@ -219,7 +234,7 @@ describe('the --scope flag', () => {
 });
 
 describe('a read-only run, at delivery', () => {
-  it('refuses every send once, logs and notices each, and keeps its run-log text', async () => {
+  it('refuses every send once, logs each, and keeps its run-log text', async () => {
     const { series, session } = await createTask({
       prompt: 'sweep',
       process_after: '2999-01-01T00:00:00Z',
@@ -233,19 +248,20 @@ describe('a read-only run, at delivery', () => {
     writeOut(session, 'o-file', 'chat', { text: '', files: ['a.txt'] }, TELEGRAM);
     writeOut(session, 'o-react', 'chat', { operation: 'reaction', messageId: 'm1', emoji: 'heart' }, TELEGRAM);
     writeOut(session, 'o-edit', 'chat', { operation: 'edit', messageId: 'm1', text: 'changed' }, TELEGRAM);
-    writeOut(session, 'o-card', 'chat-sdk', { type: 'card', card: { title: 't' } }, TELEGRAM);
-    writeOut(
-      session,
-      'o-ask',
-      'chat-sdk',
-      { type: 'ask_question', questionId: 'q', title: 't', options: ['a'] },
-      TELEGRAM,
-    );
+    // A card and a question go to the session's own route, which a task session does not have.
+    writeOut(session, 'o-card', 'chat-sdk', { type: 'card', card: { title: 't' } });
+    writeOut(session, 'o-ask', 'chat-sdk', { type: 'ask_question', questionId: 'q', title: 't', options: ['a'] });
     writeOut(session, 'o-create', 'system', { action: 'create_agent', name: 'Helper' });
     writeOut(session, 'o-install', 'system', { action: 'install_packages', apt: ['jq'], npm: [] });
     writeOut(session, 'o-mcp', 'system', { action: 'add_mcp_server', name: 'srv', command: 'x' });
     writeOut(session, 'o-unguarded', 'system', { action: 'test_unguarded' });
     writeOut(session, 'o-ncl', 'system', { action: 'cli_request', requestId: 'r1', command: 'tasks-list', args: {} });
+    writeOut(session, 'o-ncl-no', 'system', {
+      action: 'cli_request',
+      requestId: 'r2',
+      command: 'tasks-create',
+      args: { prompt: 'x', process_after: '2999-01-01T00:00:00Z' },
+    });
     writeOut(session, 'o-log', 'task_log', { text: 'checked; nothing new' });
 
     await deliverSessionMessages(session);
@@ -270,9 +286,11 @@ describe('a read-only run, at delivery', () => {
     expect(deliveryStatus(session)).toEqual({
       ...Object.fromEntries(refusedIds.map((id) => [id, 'failed'])),
       'o-ncl': 'delivered',
+      'o-ncl-no': 'delivered',
       'o-log': 'delivered',
     });
     expect(cliResponseOk(session, 'r1')).toBe(true); // the ncl request reached dispatch and was answered
+    expect(cliResponseOk(session, 'r2')).toBe(false);
 
     const refusals = [
       'send_message to telegram/telegram:123',
@@ -280,26 +298,80 @@ describe('a read-only run, at delivery', () => {
       'send_file to telegram/telegram:123',
       'add_reaction to telegram/telegram:123',
       'edit_message to telegram/telegram:123',
-      'send_card to telegram/telegram:123',
-      'ask_user_question to telegram/telegram:123',
+      'send_card with no target',
+      'ask_user_question with no target',
       'create_agent "Helper"',
       'install_packages',
       'add_mcp_server "srv"',
       'test_unguarded',
+      'ncl tasks-create',
     ].map((what) => `Refused: ${what}; this task run is read-only (scope: read-only).`);
     expect(runLog(series).map((line) => line.replace(/^\S+ \S+ — /, ''))).toEqual([
       ...refusals,
       'checked; nothing new',
     ]);
-    expect(notices(session).map((text) => text.split(' Nothing was sent.')[0])).toEqual(refusals);
+    expect(notices(session)).toEqual([]); // no container runs: no one to tell, nothing to wake
+  });
+
+  it('tells a running run once per occurrence, so the turn the notice opens cannot open another', async () => {
+    const { series, session } = await createTask({ prompt: 'sweep', recurrence: '0 7 * * *', scope: 'read-only' });
+    vi.mocked(isContainerRunning).mockReturnValue(true);
+    writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
+    writeOut(session, 'o-2', 'chat', { text: 'two' }, ['agent', 'ag-2']);
+    await deliverSessionMessages(session);
+    writeOut(session, 'o-3', 'chat', { text: 'sent again after the notice' }, TELEGRAM);
+    await deliverSessionMessages(session);
+
+    expect(notices(session)).toEqual([
+      'Refused: send_message to telegram/telegram:123; this task run is read-only (scope: read-only). ' +
+        'Nothing was sent. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.',
+    ]);
+    expect(runLog(series)).toHaveLength(3);
+
+    await nextOccurrence(session, series);
+    writeOut(session, 'run2-chat', 'chat', { text: 'hi' }, TELEGRAM);
+    await deliverSessionMessages(session);
+    expect(notices(session)).toHaveLength(2);
+  });
+
+  it('logs and tells a refusal once when recording it failed the first time', async () => {
+    const { series, session } = await createTask({
+      prompt: 'sweep',
+      process_after: '2999-01-01T00:00:00Z',
+      scope: 'read-only',
+    });
+    vi.mocked(isContainerRunning).mockReturnValue(true);
+    const store = getAgentMailbox();
+    const open = store.session.bind(store);
+    let failNext = true;
+    const spy = vi.spyOn(store, 'session').mockImplementation(((key: never, action: (m: object) => unknown) =>
+      open(key, (mailbox) =>
+        action(
+          new Proxy(mailbox, {
+            get: (target, prop) =>
+              prop === 'markDeliveryFailed' && failNext
+                ? () => {
+                    failNext = false;
+                    throw new Error('database is locked');
+                  }
+                : Reflect.get(target, prop),
+          }),
+        ),
+      )) as never);
+    writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
+
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+    spy.mockRestore();
+
+    expect(deliveryStatus(session)).toEqual({ 'o-1': 'failed' });
+    expect(runLog(series)).toHaveLength(1);
+    expect(notices(session)).toHaveLength(1);
   });
 
   it('still refuses on run 2 of a recurring read-only task', async () => {
     const { series, session } = await createTask({ prompt: 'sweep', recurrence: '0 7 * * *', scope: 'read-only' });
-    const db = new Database(inboundDbPath('ag-1', session.id));
-    db.prepare("UPDATE messages_in SET status = 'completed' WHERE id = ?").run(series);
-    db.close();
-    await withMailboxSession('ag-1', session.id, (mailbox) => handleRecurrence(mailbox, session));
+    await nextOccurrence(session, series);
 
     writeOut(session, 'run2-chat', 'chat', { text: 'hi' }, TELEGRAM);
     await deliverSessionMessages(session);
@@ -308,12 +380,13 @@ describe('a read-only run, at delivery', () => {
     expect(deliveryStatus(session)['run2-chat']).toBe('failed');
   });
 
-  it('marks the row failed and goes on when the refusal cannot be logged', async () => {
+  it('marks the row failed, tells the run, and refuses ncl with its reason when the refusal cannot be logged', async () => {
     const { session } = await createTask({
       prompt: 'sweep',
       process_after: '2999-01-01T00:00:00Z',
       scope: 'read-only',
     });
+    vi.mocked(isContainerRunning).mockReturnValue(true);
     fs.mkdirSync(`${TEST_DIR}/groups/test-agent`, { recursive: true });
     fs.writeFileSync(`${TEST_DIR}/groups/test-agent/tasks`, 'not a folder'); // appendRunLog throws
     writeOut(session, 'o-1', 'chat', { text: 'one' }, TELEGRAM);
@@ -322,6 +395,13 @@ describe('a read-only run, at delivery', () => {
     await deliverSessionMessages(session);
 
     expect(deliveryStatus(session)).toEqual({ 'o-1': 'failed', 'o-2': 'failed' });
+    expect(notices(session)).toHaveLength(1);
+    const resp = await dispatch(
+      { id: 'c', command: 'tasks-create', args: { prompt: 'x', process_after: '2999-01-01T00:00:00Z' } },
+      agentCtx(session.id),
+    );
+    expect(resp.ok).toBe(false);
+    if (!resp.ok) expect(resp.error.message).toContain('this task run is read-only (scope: read-only)');
   });
 });
 

@@ -18,7 +18,7 @@ import {
   TASKS_SYSTEM_THREAD_ID,
 } from './db/sessions.js';
 import { appendRunLog } from './modules/scheduling/run-log.js';
-import { noticeRefusal, ReadOnlyRefusal, readOnlySeries, refusedRow } from './task-scope.js';
+import { logRefusal, noticeRefusal, ReadOnlyRefusal, readOnlyRun, refusedRow } from './task-scope.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { getDb, hasTable } from './db/connection.js';
 import {
@@ -449,14 +449,23 @@ async function failDelivery(
   err: unknown,
 ): Promise<void> {
   if (err instanceof ReadOnlyRefusal) {
-    // Refused once, never retried; the log line and the notice come after
-    // the mark, so a failing write cannot repeat them.
-    await markFailed(msg, session, agentGroup);
+    // Refused once, never retried. The log line and the notice follow a
+    // recorded mark only: an unrecorded row comes back next tick.
+    if (!(await markFailed(msg, session, agentGroup))) return;
     /* eslint-disable no-catch-all/no-catch-all -- refusal bookkeeping must never break delivery */
+    try {
+      await logRefusal(agentGroup.id, err.run.series, err.attempt);
+    } catch (logErr) {
+      log.warn('Failed to log a read-only refusal', { messageId: msg.id, sessionId: session.id, err: logErr });
+    }
     try {
       await noticeRefusal(session, err);
     } catch (noticeErr) {
-      log.warn('Failed to record a read-only refusal', { messageId: msg.id, sessionId: session.id, err: noticeErr });
+      log.warn('Failed to tell the run of a read-only refusal', {
+        messageId: msg.id,
+        sessionId: session.id,
+        err: noticeErr,
+      });
     }
     /* eslint-enable no-catch-all/no-catch-all */
     return;
@@ -482,17 +491,19 @@ async function failDelivery(
   }
 }
 
-/** Never throws. */
-async function markFailed(msg: OutboundMessage, session: Session, agentGroup: AgentGroup): Promise<void> {
+/** Never throws. True when the row was recorded as failed. */
+async function markFailed(msg: OutboundMessage, session: Session, agentGroup: AgentGroup): Promise<boolean> {
   try {
     await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => mailbox.markDeliveryFailed(msg.id));
     await clearAttemptRow(msg.id);
+    return true;
   } catch (markErr) {
     log.error('Failed to record permanent delivery failure', {
       messageId: msg.id,
       sessionId: session.id,
       err: markErr,
     });
+    return false;
   }
 }
 
@@ -573,7 +584,7 @@ async function deliverMessage(
 
   // A read-only task run sends only what src/task-scope.ts allows. Checked
   // before any branch, so no row kind, channel or action can route around it.
-  const readOnly = await readOnlySeries(session);
+  const readOnly = await readOnlyRun(session);
   if (readOnly) {
     const refused = refusedRow({ ...msg, content });
     if (refused) throw new ReadOnlyRefusal(readOnly, refused);

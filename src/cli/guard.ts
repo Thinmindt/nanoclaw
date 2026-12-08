@@ -19,7 +19,8 @@
  */
 import { getContainerConfig } from '../db/container-configs.js';
 import { ALLOW, DENY, HOLD, type GuardedActionSpec, type GuardInput } from '../guard/index.js';
-import { logRefusal, readOnlySeriesOfSession, refusedCommand } from '../task-scope.js';
+import { log } from '../log.js';
+import { logRefusal, readOnlySeriesOfSession, refusalText, refusedCommand } from '../task-scope.js';
 import { normalizeArgs } from './args.js';
 import { GROUP_SCOPE_RESOURCES, type CommandDef } from './registry.js';
 
@@ -78,7 +79,13 @@ async function commandDecide(cmd: CommandDef, input: GuardInput) {
   const readOnly = actor.sessionId ? await readOnlySeriesOfSession(actor.sessionId) : null;
   if (readOnly) {
     const refused = refusedCommand(cmd.name, args, readOnly);
-    if (refused) return DENY(await logRefusal(actor.agentGroupId, readOnly, refused));
+    if (refused) {
+      // The reason must not depend on the run log being writable.
+      await logRefusal(actor.agentGroupId, readOnly, refused).catch((err: unknown) =>
+        log.warn('Failed to log a read-only refusal', { command: cmd.name, sessionId: actor.sessionId, err }),
+      );
+      return DENY(refusalText(refused));
+    }
   }
 
   const cliScope = (await getContainerConfig(actor.agentGroupId))?.cli_scope ?? 'group';

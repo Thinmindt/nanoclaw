@@ -7,6 +7,7 @@
  * every provider. It does not stop shell commands, local file writes, or
  * requests through the credential gateway.
  */
+import { isContainerRunning } from './container-runner.js';
 import { getSession, TASKS_SYSTEM_THREAD_ID } from './db/sessions.js';
 import { appendRunLog } from './modules/scheduling/run-log.js';
 import { parseTaskContent } from './modules/scheduling/task-content.js';
@@ -52,10 +53,16 @@ export const READ_ONLY_ALLOWED = {
   ]),
 };
 
+/** A read-only run: its series, and the occurrence (task row) now running. */
+export interface ReadOnlyRun {
+  series: string;
+  occurrence: string;
+}
+
 /** Thrown at the top of deliverMessage for a row a read-only run may not send; the row is marked failed once. */
 export class ReadOnlyRefusal extends Error {
   constructor(
-    readonly series: string,
+    readonly run: ReadOnlyRun,
     readonly attempt: string,
   ) {
     super(refusalText(attempt));
@@ -63,7 +70,7 @@ export class ReadOnlyRefusal extends Error {
   }
 }
 
-function refusalText(attempt: string): string {
+export function refusalText(attempt: string): string {
   return `Refused: ${attempt}; this task run is read-only (scope: read-only).`;
 }
 
@@ -81,6 +88,8 @@ export function refusedRow(row: {
     if (READ_ONLY_ALLOWED.systemActions.has(action)) return null;
     return typeof content.name === 'string' ? `${action} "${content.name}"` : action;
   }
+  // A card or question goes to the session's own route, which a task session does not have.
+  if (!row.channelType) return `${rowTool(content)} with no target`;
   const target = row.channelType === 'agent' ? `agent ${row.platformId}` : `${row.channelType}/${row.platformId}`;
   return `${rowTool(content)} to ${target}`;
 }
@@ -101,35 +110,41 @@ export function refusedCommand(command: string, args: Record<string, unknown>, s
   return null;
 }
 
-/** The series whose read-only run this session is, or null for any other session. */
-export async function readOnlySeries(session: Session): Promise<string | null> {
+/** The read-only run this session is, or null for any other session. */
+export async function readOnlyRun(session: Session): Promise<ReadOnlyRun | null> {
   // Only a per-series task thread; the legacy shared task thread has no series.
   if (!session.thread_id?.startsWith(`${TASKS_SYSTEM_THREAD_ID}:`)) return null;
   const series = session.thread_id.slice(TASKS_SYSTEM_THREAD_ID.length + 1);
   const task = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
     mailbox.getTask(series),
   );
-  return task && parseTaskContent(task.content).scope === 'read-only' ? series : null;
+  return task && parseTaskContent(task.content).scope === 'read-only' ? { series, occurrence: task.id } : null;
 }
 
 export async function readOnlySeriesOfSession(sessionId: string): Promise<string | null> {
   const session = await getSession(sessionId);
-  return session ? readOnlySeries(session) : null;
+  return session ? ((await readOnlyRun(session))?.series ?? null) : null;
 }
 
-/** One host-stamped run-log line per refusal; the reason the caller hands back to the agent. */
-export async function logRefusal(agentGroupId: string, series: string, attempt: string): Promise<string> {
-  const text = refusalText(attempt);
-  await appendRunLog(agentGroupId, series, text);
-  return text;
+/** One host-stamped run-log line per refusal. */
+export async function logRefusal(agentGroupId: string, series: string, attempt: string): Promise<void> {
+  await appendRunLog(agentGroupId, series, refusalText(attempt));
 }
+
+/** The occurrence each session was last told about. */
+const noticed = new Map<string, string>();
 
 /**
- * A refused send already told its tool "sent", so the host tells the session
- * in the same run: a triggering row the runner pushes into the live turn.
+ * A refused send already told its tool "sent", so the host tells the run: a
+ * triggering row the runner answers in a turn of its own after the run's turn.
+ * Once per occurrence, so a send refused in that turn opens no other, and only
+ * while the container runs, so a notice never starts one. That is why this is
+ * not `notifyAgent`, which wakes the session.
  */
 export async function noticeRefusal(session: Session, refusal: ReadOnlyRefusal): Promise<void> {
-  const text = `${await logRefusal(session.agent_group_id, refusal.series, refusal.attempt)} Nothing was sent. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.`;
+  if (!isContainerRunning(session.id) || noticed.get(session.id) === refusal.run.occurrence) return;
+  noticed.set(session.id, refusal.run.occurrence);
+  const text = `${refusal.message} Nothing was sent. Do not retry: this run may only read (ncl list, get and history commands) and write its run log.`;
   await writeSessionMessage(session.agent_group_id, session.id, {
     id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     kind: 'chat',
