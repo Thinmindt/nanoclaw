@@ -9,13 +9,59 @@ import fs from 'fs';
 import path from 'path';
 import { describe, it, expect, afterEach } from 'vitest';
 
-import { ensureSchema, getInboundSourceSessionId, migrateMessagesInTable, syncProcessingAcks } from './session-db.js';
+import {
+  ensureSchema,
+  getInboundSourceSessionId,
+  migrateMessagesInTable,
+  openInboundDb,
+  openOutboundDb,
+  openOutboundDbRw,
+  syncProcessingAcks,
+} from './session-db.js';
 
 const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-session-db-test`;
 const DB_PATH = path.join(TEST_DIR, 'inbound.db');
 
 afterEach(() => {
   if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
+});
+
+// The container reads these files across a mount where WAL's memory-mapped -shm
+// does not stay coherent, so every host open that writes must leave them in
+// DELETE mode. A fresh file is already DELETE, so each test starts from WAL.
+describe('session DB pragmas', () => {
+  function walModeFile(): string {
+    fs.mkdirSync(TEST_DIR, { recursive: true });
+    const db = new Database(DB_PATH);
+    db.pragma('journal_mode = WAL');
+    db.close();
+    return DB_PATH;
+  }
+
+  it('ensureSchema switches a WAL-mode file to DELETE', () => {
+    ensureSchema(walModeFile(), 'inbound');
+    const db = new Database(DB_PATH);
+    expect(db.pragma('journal_mode', { simple: true })).toBe('delete');
+    db.close();
+  });
+
+  it.each([
+    ['openInboundDb', openInboundDb],
+    ['openOutboundDbRw', openOutboundDbRw],
+  ] as const)('%s switches a WAL-mode file to DELETE and waits 5 s on a lock', (_name, open) => {
+    const db = open(walModeFile());
+    expect(db.pragma('journal_mode', { simple: true })).toBe('delete');
+    expect(db.pragma('busy_timeout', { simple: true })).toBe(5000);
+    db.close();
+  });
+
+  it('openOutboundDb waits 5 s on a lock', () => {
+    fs.mkdirSync(TEST_DIR, { recursive: true });
+    new Database(DB_PATH).close();
+    const db = openOutboundDb(DB_PATH);
+    expect(db.pragma('busy_timeout', { simple: true })).toBe(5000);
+    db.close();
+  });
 });
 
 describe('migrateMessagesInTable', () => {
