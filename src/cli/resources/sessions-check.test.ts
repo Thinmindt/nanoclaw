@@ -183,6 +183,7 @@ describe('ncl sessions check', () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     await closeDb();
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
@@ -425,11 +426,13 @@ describe('ncl sessions check', () => {
 
     await addSession('ag-1', 'no-inbound', { thread: taskThreadId('gone'), status: 'closed' });
     fs.rmSync(inboundMailboxDir({ agentGroupId: 'ag-1', sessionId: 'no-inbound' }), { recursive: true });
+    await addSession('ag-1', 'chat-closed', { status: 'closed' }); // keeps its files, but not a task session
     // A newer task session in the same group whose inbound.db is broken.
     const broken = await closedTask();
     fs.writeFileSync(inboundDbPath('ag-1', broken.session_id), 'not a database');
 
     const { data } = await report();
+    expect(data.sessions.find((b) => b.session === `ag-1/${session_id}`)!.status).toBe('closed task');
     // The printed command works from the host on the closed session, past the broken one.
     const fix = data.findings.find((f) => f.session === `ag-1/${session_id}`)!.text;
     const [, id, flag, value] = fix.match(/fix: ncl tasks delete (\S+) --(group|session) (\S+)$/)!;
@@ -581,7 +584,7 @@ describe('ncl sessions check', () => {
   });
 
   it('retries a read that lands mid-write (a live journal, a torn page) until the writer finishes', async () => {
-    // Sessions are read in key order: the torn page first (healed at 500 ms), then the journal (at 800 ms).
+    // Sessions are read in key order: the torn page first (healed at 50 ms), then the journal (at 100 ms).
     await addSession('ag-1', 's-1');
     await addSession('ag-1', 's-2');
     const torn = outboundDbPath('ag-1', 's-1');
@@ -592,18 +595,23 @@ describe('ncl sessions check', () => {
     fs.writeFileSync(torn, bytes);
     const journaled = outboundDbPath('ag-1', 's-2');
     hotJournal(journaled);
-    const writer = inChild(
-      `const fs = require('fs'); console.log('started'); ` +
-        `setTimeout(() => { fs.copyFileSync(${json(intact)}, ${json(torn)}); console.log(Date.now()); }, 500); ` +
-        `setTimeout(() => { fs.rmSync(${json(`${journaled}-journal`)}); console.log(Date.now()); }, 800)`,
-    );
-    await writer.started;
+    // The writer finishes on fake timers that also run the retry's waits, so each write lands a few retries in
+    // however loaded the machine is; a retry that holds the thread never lets them fire, and fails at its deadline.
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    let healed = 0;
+    setTimeout(() => {
+      fs.copyFileSync(intact, torn);
+      healed += 1;
+    }, 50);
+    setTimeout(() => {
+      fs.rmSync(`${journaled}-journal`);
+      healed += 1;
+    }, 100);
 
-    const started = Date.now();
-    const { data } = await report();
-    const healed = printedTimes(await writer.exited);
-    expect(healed).toHaveLength(2);
-    expect(started, 'the check started after the first heal, so no retry ran').toBeLessThan(healed[0]);
+    const pending = report();
+    await vi.runAllTimersAsync();
+    const { data } = await pending;
+    expect(healed, 'both writes finished while the check retried').toBe(2);
     expect(texts(data)).toEqual([]);
   });
 
