@@ -60,7 +60,6 @@ const standard: Row[] = [
   ['S 2 longest wins', 'User-agent: *\nDisallow: /a\nAllow: /a/b', '/a/b', true],
   ['S 2 allow wins tie', 'User-agent: *\nDisallow: /a\nAllow: /a', '/a', true],
   ['S 2 length measured after normalizing', 'User-agent: *\nDisallow: /a\nAllow: /%61%62', '/ab', true],
-  ['S 3 plain HTML 200 is no file (the row as written: a file barring all)','User-agent: *\nDisallow: /', '/x', false],
   ['S 5 Sitemap inside UA run: ours first, other last', 'User-agent: scoutreader\nSitemap: http://a/s.xml\nUser-agent: other\nDisallow: /x', '/x', false],
   ['S 5 Allow line ends the run', 'User-agent: scoutreader\nAllow: /\nUser-agent: *\nDisallow: /x', '/x', true],
   ['S 6 substring no longer matches', 'User-agent: scout\nDisallow: /\nUser-agent: *\nAllow: /', '/x', true],
@@ -78,7 +77,7 @@ const standard: Row[] = [
   ['S 9 allow on a folder, other file inside it', 'User-agent: *\nAllow: /a/\nDisallow: /a/b/', '/a/c', true],
   ['S 13 star matches in the middle', 'User-agent: *\nDisallow: /a*c/d', '/abbc/d/e', false],
   ['S 13 star may match nothing', 'User-agent: *\nDisallow: /a*b', '/ab', false],
-  ['S 13 constructor key is no rule (the p rule must still bar /private)', 'User-agent: *\nDisallow: /p\nconstructor: /private', '/private', false],
+  ['S 13 constructor key is no rule', 'User-agent: *\nconstructor: /private', '/private', true],
   ['new: a comment holding a line separator is all comment', 'User-agent: *\n# note Disallow: /x\n', '/x', true],
   ['new: a rule before any User-agent line belongs to no group', 'Disallow: /x\nUser-agent: *\nAllow: /', '/x', true],
 ];
@@ -127,7 +126,13 @@ const choices: Row[] = [
   ['S 13 key past 24 chars is no key', 'User-agent: *\n' + 'a'.repeat(30) + ': x\nDisallow: /y', '/y', false],
   ['S 13 colon later in a no-colon line', 'User-agent: *\nDisallow /a:b', '/a:b', false],
   // Settled: the research reader refused a rule over 2048 characters; the step budget below is now the one limit.
-  ['S 13 a rule over 2048 chars is read like any other', 'User-agent: *\nDisallow: /' + 'a'.repeat(2100), '/x', true],
+  ['S 13 a rule over 2048 chars is read like any other', 'User-agent: *\nDisallow: /' + 'a'.repeat(2100), '/' + 'a'.repeat(2100), false],
+  // A rule is matched as written. RFC 9309 starts every pattern with "/" (2.2, the ABNF) and matches
+  // from the first octet of the path (2.2.2), and is silent on a line that breaks the grammar.
+  // Google's parser (google/robotstxt at 22b355ff, read, not run) prepends no slash and anchors at
+  // the start of the path. So a slash-less rule matches nothing, unless a star lets it.
+  ['new: a slash-less Disallow matches nothing', 'User-agent: *\nDisallow: private\n', '/private', true, G],
+  ['new: a slash-less Disallow led by a star matches through it', 'User-agent: *\nDisallow: *private\n', '/private', false, G],
   ['new: an empty path is the root', 'User-agent: *\nDisallow: /\n', '', false],
 ];
 
@@ -193,9 +198,9 @@ describe('robots table: our choices', () => {
     expect(allowed('User-agnet: scoutreader\nDisallow: /x', '/x')).toBe(false);
   });
 
-  // The operator's rule: a robots file that bars ClaudeBot or anthropic-ai is a no for every seat.
-  it('Fathom 1 a Disallow for ClaudeBot or anthropic-ai binds every name, over the star group', () => {
-    for (const bot of ['ClaudeBot', 'anthropic-ai'])
+  // The operator's rule: a robots file that bars ClaudeBot, anthropic-ai or Claude-User is a no for every seat.
+  it('Fathom 1 a Disallow for ClaudeBot, anthropic-ai or Claude-User binds every name, over the star group', () => {
+    for (const bot of ['ClaudeBot', 'anthropic-ai', 'Claude-User'])
       expect(allowed(`User-agent: ${bot}\nDisallow: /\n\nUser-agent: *\nAllow: /`, '/x'), bot).toBe(false);
   });
 

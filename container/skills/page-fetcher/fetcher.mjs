@@ -4,6 +4,7 @@
 import {
   botCheck,
   checkRobots,
+  CRAWLERS,
   htmlText,
   isOurGateway,
   isRobotsFile,
@@ -63,18 +64,30 @@ async function readCapped(res, cap) {
   return { text: new TextDecoder().decode(Buffer.concat(parts).subarray(0, cap)), cut };
 }
 
-// name: the robots token sites write rules for (letters, hyphens, underscores).
-// userAgent: sent on every request; it starts with the name and carries no contact address.
-// io: the network, the clock and the time limit, replaced only by tests.
-export function createFetcher({ name, userAgent }, io = {}) {
+// name: the robots token sites write rules for (letters, hyphens, underscores), not a crawler's.
+// userAgent: sent on every request: the name, optionally "/" and a version, optionally one
+// parenthesis in plain words, and nothing else, so no contact address fits.
+export function createFetcher(options, ...extra) {
+  if (extra.length) throw new Error('page-fetcher: createFetcher takes one argument; io is for createFetcherForTests only');
+  return build(options, {
+    fetch: globalThis.fetch,
+    now: Date.now,
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    timeoutMs: TIMEOUT_MS,
+  });
+}
+
+// For the module's own tests: the network, the clock, the sleep and the time limit, all four given.
+export const createFetcherForTests = (options, io) => build(options, io);
+
+function build({ name, userAgent }, { fetch: fetchFn, now, sleep, timeoutMs: timeout }) {
   if (!/^[A-Za-z_-]+$/.test(name)) throw new Error('page-fetcher: the name must be letters, hyphens and underscores');
+  if (CRAWLERS.includes(name.toLowerCase()) || /bot$/i.test(name))
+    throw new Error(`page-fetcher: ${name} is a crawler's name (${CRAWLERS.join(', ')}, or any ending in "bot"); choose your own`);
   if (userAgent.match(/^[A-Za-z_-]*/)[0].toLowerCase() !== name.toLowerCase())
     throw new Error('page-fetcher: the user agent must start with the name');
-  if (/@|:\/\//.test(userAgent)) throw new Error('page-fetcher: the user agent carries no contact address');
-  const fetchFn = io.fetch ?? globalThis.fetch;
-  const now = io.now ?? Date.now;
-  const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const timeout = io.timeoutMs ?? TIMEOUT_MS;
+  if (!new RegExp(`^${name}(/\\d+(\\.\\d+)*)?( \\([A-Za-z ,;-]+\\))?$`, 'i').test(userAgent))
+    throw new Error('page-fetcher: the user agent carries no contact address: name/version (plain words)');
   const failed = (e) =>
     e.name === 'TimeoutError' ? `timed out after ${timeout / 1000} s` : `connection failed (${e.cause?.code ?? e.name})`;
 
