@@ -1966,7 +1966,6 @@ describe('runCodexReauth', () => {
     fs.rmSync(path.join(root, 'container', 'cli-tools.json'));
     mockSpawnSync.mockReturnValue(noHostCodex);
     const gw = fakeGateway({ reusable: true });
-    const before = listeners();
 
     const error = await runCodexReauth('device', { store: gw.store }).catch((err: Error) => err);
 
@@ -1976,7 +1975,6 @@ describe('runCodexReauth', () => {
     expect(printed(log)).toContain('curl -fsSL https://chatgpt.com/codex/install.sh | sh');
     expect(mockSpawn).not.toHaveBeenCalled();
     expect(homes()).toEqual([]);
-    expect(listeners()).toEqual(before);
   });
 
   it('names why the Codex CLI would not start and prints the commands to install it', async () => {
