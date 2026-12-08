@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,6 +27,17 @@ afterEach(() => {
   closeSessionDb();
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
   dir = undefined;
+});
+
+// The host reads outbound.db across the container mount, where WAL's
+// memory-mapped -shm does not stay coherent; a fresh file is already DELETE.
+test('getOutboundDb switches a WAL-mode outbound.db to DELETE', () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'outbound-mode-'));
+  const dbPath = path.join(dir, 'outbound.db');
+  const wal = new Database(dbPath);
+  wal.exec('PRAGMA journal_mode = WAL');
+  wal.close();
+  expect(getOutboundDb(dbPath).query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'delete' });
 });
 
 test('getOutboundDb waits out another writer instead of failing SQLITE_BUSY', async () => {

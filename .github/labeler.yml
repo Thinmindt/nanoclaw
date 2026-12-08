@@ -201,7 +201,6 @@
           - "eslint.config.js"
           - "tsconfig.json"
           - "vitest.config.ts"
-          - "vitest.skills.config.ts"
           - "src/test-setup.ts"
           - "versions.json"
           - "AGENTS.md"

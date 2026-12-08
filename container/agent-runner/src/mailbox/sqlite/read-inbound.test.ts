@@ -104,6 +104,14 @@ describe('readInbound', () => {
     expect(attempts).toBeGreaterThan(1);
   });
 
+  test('waits 5 s on a lock and maps no memory', () => {
+    const pragmas = readInbound(
+      (db) => [db.query('PRAGMA busy_timeout').get(), db.query('PRAGMA mmap_size').get()],
+      dbPath,
+    );
+    expect(pragmas).toEqual([{ timeout: 5000 }, { mmap_size: 0 }]);
+  });
+
   test('opens the file read-only', () => {
     expect(() => readInbound((db) => db.exec("INSERT INTO messages_in VALUES ('m2', 4)"), dbPath)).toThrow(/readonly/);
   });
