@@ -154,7 +154,7 @@ beforeEach(async () => {
     created_at: now(),
   });
   sent.length = 0;
-  requestApproval.mockReset();
+  requestApproval.mockReset().mockResolvedValue({ sent: true });
   setDeliveryAdapter({
     async deliver(_channelType, _platformId, _threadId, _kind, content) {
       sent.push(content);
