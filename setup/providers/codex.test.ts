@@ -523,15 +523,15 @@ describe('runCodexLoginAuth', () => {
     try {
       await until(() => isRunning(owner.pid!));
       let listings = 0;
-      // The first misses it, as ps may miss a process forked while it reads.
+      // Only setup and the owner, as in onlyProcs. The first misses the owner
+      // too, as ps may miss a process forked while it reads.
       mockPs.sync = (file, args, opts) => {
+        const shown = listings++ === 0 ? [process.pid] : [process.pid, owner.pid];
         const ps = realSpawnSync(file as string, args as string[], { ...(opts as object), encoding: 'utf-8' });
-        if (listings++ === 0) {
-          ps.stdout = ps.stdout
-            .split('\n')
-            .filter((row) => Number(row.trim().split(/\s+/)[0]) !== owner.pid)
-            .join('\n');
-        }
+        ps.stdout = ps.stdout
+          .split('\n')
+          .filter((row) => shown.includes(Number(row.trim().split(/\s+/)[0])))
+          .join('\n');
         return ps;
       };
       playLogin();
