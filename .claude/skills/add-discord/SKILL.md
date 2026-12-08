@@ -30,12 +30,17 @@ This fork's `channels` branch does not carry upstream's gateway test, so the
 fork keeps `src/channels/discord-gateway.test.ts` in trunk instead of copying
 it; step 5 runs it.
 
-A fork that carries its own `channels` branch (for example, adapter changes not
-yet upstream) must copy from its own remote on every install path. Set
-`NANOCLAW_CHANNELS_REMOTE=origin` in the shell environment the skill runs in
-(the login profile, not `.env`, which these paths do not read); without it,
-setup's skill driver copies from the upstream remote and silently reverts the
-fork's adapter.
+Every install path copies from the first remote that carries `channels`,
+origin first, so a fork that carries its own `channels` branch (for example,
+adapter changes not yet upstream) on origin copies its own adapter. To pick
+another remote, set `NANOCLAW_REGISTRY_REMOTE=<remote>` in `.env`.
+`NANOCLAW_REGISTRY_REMOTE`, or the older `NANOCLAW_CHANNELS_REMOTE`, in the
+process environment overrides `.env`. `/update-nanoclaw`'s refresh reads only
+the environment, so when the remote you name is not the one origin first would
+pick, export the same name in the login profile too. Otherwise remove an old
+export once the setting is in `.env`. A named remote that does not exist or has
+no `channels` branch stops the copy with an error, and so does a probe of a
+remote that cannot be reached. A named remote is the only one probed.
 
 ### 2. Register the adapter
 

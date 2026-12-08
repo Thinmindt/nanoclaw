@@ -75,7 +75,7 @@ export function compareReleaseTags(a: string, b: string): number {
 }
 
 /** Same KEY=value rules as src/env.ts, which the archived controller cannot import. */
-function envValue(projectRoot: string, key: string): string | undefined {
+export function envValue(projectRoot: string, key: string): string | undefined {
   let content: string;
   try {
     content = fs.readFileSync(path.join(projectRoot, '.env'), 'utf8');

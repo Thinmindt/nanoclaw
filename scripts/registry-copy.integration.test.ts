@@ -89,6 +89,7 @@ beforeEach(() => {
     GIT_COMMITTER_EMAIL: 'copy@example.invalid',
   };
   delete env.NANOCLAW_CHANNELS_REMOTE;
+  vi.stubEnv('NANOCLAW_REGISTRY_REMOTE', '');
   vi.stubEnv('NANOCLAW_CHANNELS_REMOTE', '');
   mkdirSync(registry);
   git(registry, 'init', '-b', 'main');

@@ -12,7 +12,7 @@
  * policy module (scripts/skill-policy.ts): the natural-barrier gate confirm,
  * the URL offer, the prose-derived validation message.
  */
-import { execSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -477,16 +477,6 @@ export function plainDuration(ms: number): string {
   return s >= 60 ? `(${Math.floor(s / 60)}m ${s % 60}s)` : `(${s}s)`;
 }
 
-/** Fork-aware registry-branch remote (`resolve_channels_remote` in setup/lib/channels-remote.sh). */
-export function channelsRemote(projectRoot: string): () => string {
-  return () =>
-    execSync('source setup/lib/channels-remote.sh; resolve_channels_remote', {
-      cwd: projectRoot,
-      shell: '/bin/bash',
-      encoding: 'utf8',
-    }).trim();
-}
-
 export interface RunSkillOptions {
   projectRoot?: string;
   /** Refresh reapplies code/dependency directives before the normal install/validation pass. */
@@ -503,7 +493,7 @@ export interface RunSkillOptions {
   exec?: (cmd: string, context?: ExecContext) => string | void | Promise<string | void>;
   /** Defaults to `hostExecStream`. Streaming exec for `nc:run effect:step`. */
   execStream?: (cmd: string, context?: ExecContext) => Promise<StepOutcome>;
-  /** Defaults to the fork-aware channels-branch resolver. */
+  /** Defaults to the engine's, scripts/registry-remote.ts. */
   resolveRemote?: (branch: string) => string;
   /** Run effects the caller owns (e.g. `['restart']` when it restarts once). */
   skipEffects?: string[];
@@ -582,7 +572,7 @@ export async function runSkill(skillDir: string, opts: RunSkillOptions = {}): Pr
         onEvent: opts.onEvent ?? defaultOnEvent(md, confirm, open),
         exec: opts.exec ?? hostExec(projectRoot, rawLog),
         execStream: opts.execStream ?? hostExecStream(projectRoot),
-        resolveRemote: opts.resolveRemote ?? channelsRemote(projectRoot),
+        resolveRemote: opts.resolveRemote,
         skipEffects: opts.skipEffects,
       }),
     warnSetupCommit,

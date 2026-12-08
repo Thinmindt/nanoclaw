@@ -22,7 +22,6 @@
 //
 // Usage: pnpm exec tsx scripts/skill-apply.ts <skillDir>     # plan (no writes)
 
-import { execSync } from 'node:child_process';
 import {
   readFileSync,
   existsSync,
@@ -37,6 +36,7 @@ import { join, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gitFetchBranchCommand } from './git-fetch-branch.js';
 import { gitShowToFileCommand } from './git-show-to-file.js';
+import { resolveRegistryRemote } from './registry-remote.js';
 import { parseDirectives, promptVar, type Directive } from './skill-directives.js';
 
 // What an `nc:prompt` DECLARES about the value it needs — the core seam's input
@@ -351,9 +351,9 @@ export interface ApplyOptions {
   // (not executed). e.g. a headless rebuild or a setup that restarts once at the
   // end passes ['restart']; applyProviderSkill passes ['build','test'].
   skipEffects?: string[];
-  // Resolve which remote carries a `from-branch` registry branch. Defaults to a
-  // generic resolver (env override → first remote that has the branch → origin);
-  // setup injects one that reuses setup/lib/channels-remote.sh for exact parity.
+  // Resolve which remote carries a `from-branch` registry branch. Defaults to
+  // scripts/registry-remote.ts, the one rule every copying path shares; tests
+  // inject a fixed remote.
   resolveRemote?: (branch: string) => string;
 }
 
@@ -460,28 +460,6 @@ export function referenceProse(md: string): string {
   }
   if (cur) sections.push(cur.join('\n').trim());
   return sections.filter(Boolean).join('\n\n').trim();
-}
-
-// A hardcoded `origin` breaks forks where the registry branch lives on
-// `upstream`. Generic mirror of channels-remote.sh: explicit override → the
-// first remote that actually has the branch → origin.
-function defaultResolveRemote(branch: string, root: string): string {
-  const override = process.env.NANOCLAW_CHANNELS_REMOTE;
-  if (override) return override;
-  const cap = (cmd: string): string => {
-    try {
-      return execSync(cmd, { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
-    } catch {
-      return '';
-    }
-  };
-  const remotes = cap('git remote')
-    .split('\n')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const ordered = remotes.includes('origin') ? ['origin', ...remotes.filter((r) => r !== 'origin')] : remotes;
-  for (const r of ordered) if (cap(`git ls-remote --heads ${r} ${branch}`).trim()) return r;
-  return 'origin';
 }
 
 // The prose an agent reads when a step degrades: nearest heading + the
@@ -884,7 +862,7 @@ export async function applySkill(skillDir: string, root: string, opts: ApplyOpti
     (() => {
       throw new Error('no exec provided');
     });
-  const resolveRemote = opts.resolveRemote ?? ((b: string) => defaultResolveRemote(b, root));
+  const resolveRemote = opts.resolveRemote ?? ((b: string) => resolveRegistryRemote(root, b));
   const vars = new Map<string, { value: string; secret: boolean }>();
   const redact = (text: string): string => {
     const secrets = [...vars.values()].filter((v) => v.secret && v.value).map((v) => v.value);

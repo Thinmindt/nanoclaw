@@ -77,6 +77,7 @@ vi.mock('../lib/runner.js', () => ({ ensureAnswer: <T>(answer: T): T => answer }
 vi.mock('../lib/theme.js', () => ({ wrapForGutter: (message: string): string => message }));
 
 import { brightSelect } from '../lib/bright-select.js';
+import * as setupLog from '../logs.js';
 import {
   PROVISIONING_MODULE,
   loadProvisioningCore,
@@ -199,6 +200,7 @@ describe('provisioning-core bootstrap', () => {
 
   it('module absent: fetches the channels branch and materializes the one file, engine-style', async () => {
     // The test pins the automatic remote choice; a fork's shell may export the override.
+    vi.stubEnv('NANOCLAW_REGISTRY_REMOTE', '');
     vi.stubEnv('NANOCLAW_CHANNELS_REMOTE', '');
     const root = track(fs.mkdtempSync(path.join(os.tmpdir(), 'slack-auto-')));
     const exec = vi.fn((command: string): string => {
@@ -231,6 +233,20 @@ describe('provisioning-core bootstrap', () => {
 
     await expect(loadProvisioningCore({ root, exec, importModule })).resolves.toBeUndefined();
     expect(importModule).not.toHaveBeenCalled();
+  });
+
+  it('module absent and no remote carries the channels branch: logs the named error, never fetches', async () => {
+    vi.stubEnv('NANOCLAW_REGISTRY_REMOTE', '');
+    vi.stubEnv('NANOCLAW_CHANNELS_REMOTE', '');
+    const root = track(fs.mkdtempSync(path.join(os.tmpdir(), 'slack-auto-')));
+    const exec = vi.fn((command: string): string => (command === 'git remote' ? 'origin\n' : ''));
+    const importModule = vi.fn(async () => fakeCore());
+
+    await expect(loadProvisioningCore({ root, exec, importModule })).resolves.toBeUndefined();
+    expect(exec.mock.calls.map(([c]) => c)).toEqual(['git remote', 'git ls-remote --heads origin channels']);
+    expect(setupLog.step).toHaveBeenLastCalledWith('slack-provision-bootstrap', 'failed', expect.any(Number), {
+      ERROR: expect.stringContaining('No remote carries the channels branch'),
+    });
   });
 
   it('bootstrap failure degrades the pre-step to the manual path with one warning line', async () => {
