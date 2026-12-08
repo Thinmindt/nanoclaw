@@ -175,7 +175,7 @@ export async function dispatch(
     const tooLong = cardQuestionTooLong(title, question);
     if (tooLong) return err(req.id, 'invalid-args', `${tooLong}. Shorten the arguments and try again.`);
 
-    await requestApproval({
+    const request = await requestApproval({
       session,
       agentName,
       action: 'cli_command',
@@ -183,6 +183,7 @@ export async function dispatch(
       title,
       question,
     });
+    if (!request.sent) return err(req.id, 'forbidden', `Approval request not sent: ${request.reason}`);
 
     return err(req.id, 'approval-pending', 'Approval request sent to admin. You will be notified of the result.');
   }

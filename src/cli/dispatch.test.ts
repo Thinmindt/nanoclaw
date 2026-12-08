@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 // --- Mocks ---
 
 const approvalState = vi.hoisted(() => ({
-  requestApproval: vi.fn(),
+  requestApproval: vi.fn().mockResolvedValue({ sent: true }),
   approvalHandler: null as
     | null
     | ((args: {
@@ -1224,5 +1224,16 @@ describe('approval card question', () => {
     if (!resp.ok) expect(resp.error.code).toBe('approval-pending');
     expect(approvalState.requestApproval).toHaveBeenCalledTimes(1);
     expect(heldQuestionLines()[2]).toContain('x'.repeat(1500));
+  });
+
+  it('tells the agent its write was refused when no card went out', async () => {
+    mockGetContainerConfig.mockReturnValue({ cli_scope: 'group' });
+    approvalState.requestApproval.mockResolvedValueOnce({ sent: false, reason: 'the cap is reached' });
+    const resp = await dispatch({ id: '1', command: 'wirings-update', args: { engage_pattern: 'x' } }, agentCtx());
+
+    expect(resp).toMatchObject({
+      ok: false,
+      error: { code: 'forbidden', message: 'Approval request not sent: the cap is reached' },
+    });
   });
 });

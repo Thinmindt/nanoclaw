@@ -20,6 +20,19 @@
  * main, and the alternative (a third "permissions-primitive" default module
  * exposing just user-roles/user-dms) is more churn than it's worth. Revisit
  * if either module becomes genuinely optional (see REFACTOR_PLAN open q #3).
+ *
+ * Two caps bound the cards a seat can put in front of an approver, for every
+ * action alike:
+ *   - `PENDING_CARDS_PER_GROUP` cards waiting at once per agent group, counted
+ *     from `pending_approvals`. A pending card never expires, so one nobody
+ *     answers holds its slot until somebody does. Gateway cards, which skip
+ *     `requestApproval`, have their own cap and expire, are not counted.
+ *   - `CARDS_PER_DAY` cards delivered to one approver per local day
+ *     (`TIMEZONE`), counted in memory, so a host restart resets it.
+ * Both are read before the awaits that deliver a card, and up to 8 sessions
+ * are delivered at once, so either count can run over by a few cards. A
+ * refused request writes no row and sends no card; each refusal is logged, and
+ * the session gets one note per cap until that cap resets.
  */
 import {
   CardTooLongError,
@@ -32,7 +45,13 @@ import {
   getMessagingGroupAgentByPair,
   getMessagingGroupsByAgentGroup,
 } from '../../db/messaging-groups.js';
-import { createPendingApproval, deletePendingApproval, getSession } from '../../db/sessions.js';
+import { TIMEZONE } from '../../config.js';
+import {
+  countOpenApprovalsOfAgentGroup,
+  createPendingApproval,
+  deletePendingApproval,
+  getSession,
+} from '../../db/sessions.js';
 import { getDeliveryAdapter } from '../../delivery.js';
 import { requestWake } from '../../request-wake.js';
 import { log } from '../../log.js';
@@ -237,35 +256,105 @@ export interface RequestApprovalOptions {
   approverUserId?: string;
 }
 
+/** Cards one agent group may have waiting for an answer at once. */
+export const PENDING_CARDS_PER_GROUP = 10;
+/** Cards one approver may be sent in a local day. */
+export const CARDS_PER_DAY = 40;
+
+/** Per agent group, the sessions told it is at the pending cap; cleared when a request passes it. */
+const toldPendingCap = new Map<string, Set<string>>();
+
+interface ApproverDay {
+  day: string;
+  cards: number;
+  /** Sessions told this approver is at the day cap. */
+  told: Set<string>;
+}
+
+const approverDays = new Map<string, ApproverDay>();
+
+/** The approver's count for today, opened fresh on a new local day. */
+function approverDay(userId: string): ApproverDay {
+  const day = new Intl.DateTimeFormat('en-CA', { timeZone: TIMEZONE }).format(Date.now());
+  let entry = approverDays.get(userId);
+  if (entry?.day !== day) {
+    entry = { day, cards: 0, told: new Set() };
+    approverDays.set(userId, entry);
+  }
+  return entry;
+}
+
+/** Forget both caps' counts and notes. For tests; a host restart does the same for the day count. */
+export function resetApprovalCounts(): void {
+  toldPendingCap.clear();
+  approverDays.clear();
+}
+
+/** Whether the card went out, and if not, why. */
+export type ApprovalRequestResult = { sent: true } | { sent: false; reason: string };
+
 /**
  * Queue an approval request. Picks an approver, delivers the card to their
- * DM, and records the pending_approvals row. Fire-and-forget from the
- * caller's perspective — the admin's response kicks off the registered
- * approval handler for this action via the response dispatcher.
+ * DM, and records the pending_approvals row. The admin's response kicks off
+ * the registered approval handler for this action via the response
+ * dispatcher. A request that fails or is refused tells the session why and
+ * returns the reason.
  */
-export async function requestApproval(opts: RequestApprovalOptions): Promise<void> {
+export async function requestApproval(opts: RequestApprovalOptions): Promise<ApprovalRequestResult> {
   const { session, action, payload, title, question, agentName, approverUserId } = opts;
+
+  const fail = async (reason: string): Promise<ApprovalRequestResult> => {
+    await notifyAgent(session, `${action} failed: ${reason}`);
+    return { sent: false, reason };
+  };
+  /** A cap's refusal: logged every time; the note goes once per session until `told` is cleared. */
+  const refuse = async (told: Set<string>, reason: string): Promise<ApprovalRequestResult> => {
+    log.warn('Approval request refused: card limit', {
+      action,
+      agentGroupId: session.agent_group_id,
+      sessionId: session.id,
+      reason,
+    });
+    if (!told.has(session.id)) {
+      await notifyAgent(
+        session,
+        `Not sent: ${action} needs an approval card, and ${reason}, and this note is not repeated before then.`,
+      );
+      told.add(session.id);
+    }
+    return { sent: false, reason };
+  };
 
   // The approver must see the whole request: refuse what a card can't show in full.
   const tooLong = cardQuestionTooLong(title, question);
-  if (tooLong) {
-    await notifyAgent(session, `${action} failed: ${tooLong}. Shorten the request and try again.`);
-    return;
+  if (tooLong) return fail(`${tooLong}. Shorten the request and try again.`);
+
+  const group = session.agent_group_id;
+  if ((await countOpenApprovalsOfAgentGroup(group)) >= PENDING_CARDS_PER_GROUP) {
+    const told = toldPendingCap.get(group) ?? new Set<string>();
+    toldPendingCap.set(group, told);
+    return refuse(
+      told,
+      `your agent group already has ${PENDING_CARDS_PER_GROUP} cards waiting for an answer, the limit. New requests are refused until one of them is answered`,
+    );
   }
+  toldPendingCap.delete(group);
 
   const approvers = approverUserId ? [approverUserId] : await pickApprover(session.agent_group_id);
-  if (approvers.length === 0) {
-    await notifyAgent(session, `${action} failed: no owner or admin configured to approve.`);
-    return;
-  }
+  if (approvers.length === 0) return fail('no owner or admin configured to approve.');
 
   const origin = session.messaging_group_id ? await getMessagingGroup(session.messaging_group_id) : undefined;
   const originChannelType = origin?.channel_type ?? '';
 
   const target = await pickApprovalDelivery(approvers, originChannelType, origin?.instance);
-  if (!target) {
-    await notifyAgent(session, `${action} failed: no DM channel found for any eligible approver.`);
-    return;
+  if (!target) return fail('no DM channel found for any eligible approver.');
+
+  const day = approverDay(target.userId);
+  if (day.cards >= CARDS_PER_DAY) {
+    return refuse(
+      day.told,
+      `the approver has been sent ${CARDS_PER_DAY} cards today, the limit for one day. New requests are refused until midnight (${TIMEZONE})`,
+    );
   }
 
   const approvalId = `appr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -333,16 +422,17 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<voi
 
   for (const mg of seatDm ? [seatDm, target.messagingGroup] : [target.messagingGroup]) {
     if (await postCard(mg)) {
+      day.cards++;
       log.info('Approval requested', { action, approvalId, agentName, approver: target.userId, bot: mg.instance });
-      return;
+      return { sent: true };
     }
   }
   // A card the channel refused as too long says why, so the agent can shorten it.
-  const reason =
+  return fail(
     deliveryError instanceof CardTooLongError
       ? `${deliveryError.message}. Shorten the request and try again.`
-      : `could not deliver approval request to ${target.userId}.`;
-  await notifyAgent(session, `${action} failed: ${reason}`);
+      : `could not deliver approval request to ${target.userId}.`,
+  );
 }
 
 /**
