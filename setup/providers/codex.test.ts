@@ -439,6 +439,24 @@ describe('runCodexLoginAuth', () => {
     return dir;
   }
 
+  /**
+   * Shows the sweep only setup and `pids`. Any other process of the user's
+   * whose environment it can't read and that exits mid-sweep (its start then
+   * unknown) rightly keeps every old home, so a test that expects one gone
+   * can't depend on what else runs on the machine.
+   */
+  function onlyProcs(...pids: number[]): void {
+    const own = new Set([process.pid, ...pids]);
+    mockPs.sync = (file, args, opts) => {
+      const ps = realSpawnSync(file as string, args as string[], { ...(opts as object), encoding: 'utf-8' });
+      ps.stdout = ps.stdout
+        .split('\n')
+        .filter((row) => own.has(Number(row.trim().split(/\s+/)[0])))
+        .join('\n');
+      return ps;
+    };
+  }
+
   it('removes a home that a killed sign-in left over an hour ago, and keeps a newer one', async () => {
     const stale = `login-${'a'.repeat(16)}`;
     const recent = `login-${'b'.repeat(16)}`;
@@ -446,6 +464,7 @@ describe('runCodexLoginAuth', () => {
     leftHome(recent, false, madeNow());
     // Not named for a login id: not setup's to remove.
     leftHome('notes', true);
+    onlyProcs();
     playLogin();
 
     await runCodexLoginAuth('device', { has: async () => false, save: vi.fn() }, root);
@@ -469,6 +488,7 @@ describe('runCodexLoginAuth', () => {
     const lookalike = holder({ OLD_NANOCLAW_CODEX_LOGIN: otherId, NANOCLAW_CODEX_LOGIN: `${otherId}0` });
     try {
       await until(() => isRunning(owner.pid!) && isRunning(lookalike.pid!));
+      onlyProcs(owner.pid!, lookalike.pid!);
       playLogin();
       await runCodexLoginAuth('device', { has: async () => false, save: vi.fn() }, root);
       expect(fs.existsSync(path.join(live, 'auth.json'))).toBe(true);
@@ -476,6 +496,8 @@ describe('runCodexLoginAuth', () => {
 
       owner.kill('SIGKILL');
       await until(() => !isRunning(owner.pid!));
+      // Its pid is free now, and may already be another process's.
+      onlyProcs(lookalike.pid!);
       await runCodexLoginAuth('device', { has: async () => false, save: vi.fn() }, root);
       expect(fs.existsSync(live)).toBe(false);
     } finally {
