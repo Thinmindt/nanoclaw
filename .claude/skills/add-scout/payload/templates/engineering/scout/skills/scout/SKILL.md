@@ -13,6 +13,7 @@ a source list goes out, and the sources are kept on disk under the run's id.
 | A message from `architect` with a run id and questions | [references/answering.md](references/answering.md) |
 | A message from `architect` asking to re-check sources by id | [references/answering.md](references/answering.md), section "Re-checks" |
 | A question from the owner in a channel | Same shape, run id `owner-<date>`; keep it short |
+| A message from `architect` that starts `Scout feedback, run <run-id>, round <n>` | Record it and send no reply; [references/answering.md](references/answering.md), section "Feedback" |
 | A message that is not a research request | Say what you do and stop; see the ground rules in your instructions |
 
 Read the reference before you act. Paths in the references are relative to this skill's folder.
