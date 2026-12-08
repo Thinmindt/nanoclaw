@@ -184,6 +184,7 @@ describe('ncl sessions check', () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     await closeDb();
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
@@ -568,6 +569,21 @@ describe('ncl sessions check', () => {
     write(inboundDbPath('ag-1', 'old-in'), 'ALTER TABLE messages_in DROP COLUMN trigger');
     await addSession('ag-1', 'old-out');
     write(outboundDbPath('ag-1', 'old-out'), 'ALTER TABLE messages_out DROP COLUMN deliver_after');
+    // Files that do not open at all: the agent can chmod its outbound.db, or put a folder in its place.
+    await addSession('ag-1', 'shut');
+    fs.chmodSync(outboundDbPath('ag-1', 'shut'), 0);
+    await addSession('ag-1', 'void');
+    fs.rmSync(outboundDbPath('ag-1', 'void'));
+    fs.mkdirSync(outboundDbPath('ag-1', 'void'));
+    // A file deleted after the folder was listed, as a `tasks delete` can do mid-scan, is simply not reported.
+    await addSession('ag-1', 'went');
+    const went = outboundDbPath('ag-1', 'went');
+    const statSync = fs.statSync;
+    vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, o?: fs.StatSyncOptions) => {
+      if (p !== went) return statSync(p, o);
+      if (o?.throwIfNoEntry === false) return undefined;
+      throw Object.assign(new Error(`ENOENT: no such file or directory, stat '${went}'`), { code: 'ENOENT' });
+    }) as typeof fs.statSync);
 
     const { data, human } = await report();
     expect(texts(data)).toEqual([
@@ -577,10 +593,13 @@ describe('ncl sessions check', () => {
       'ag-1/old-in inbound.db: error: no such column: trigger',
       'ag-1/old-out outbound.db: messages_out missing column deliver_after',
       'ag-1/old-out outbound.db: error: no such column: deliver_after',
+      'ag-1/shut outbound.db: error: unable to open database file',
+      'ag-1/void outbound.db: error: disk I/O error',
     ]);
     expect(human).toMatch(/^ {2}inbound\.db 14 B; rows unread$/m);
     expect(data.sessions.find((s) => s.session === 'ag-1/old-out')?.files[1].oldest_undelivered_s).toBeUndefined();
     expect(data.sessions.find((s) => s.session === 'ag-1/good')?.files).toHaveLength(2);
+    expect(data.sessions.find((s) => s.session === 'ag-1/went')?.files.map((f) => f.file)).toEqual(['inbound.db']);
   });
 
   it('retries a read that lands mid-write (a live journal, a torn page) until the writer finishes', async () => {

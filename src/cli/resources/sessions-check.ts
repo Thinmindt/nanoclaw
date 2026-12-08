@@ -8,8 +8,8 @@
  *
  * Every file is opened directly with `{ readonly: true }`: never through
  * openInboundDb (it sets the journal mode) or the mailbox layer's session()
- * (it runs the lazy ALTERs). Each read is synchronous and runs inside the host;
- * the retry on a file caught mid-write waits between tries without holding it.
+ * (it runs the lazy ALTERs). The scan is synchronous and holds the host until it
+ * ends, except while a retry on a file caught mid-write waits between tries.
  * What the reads find is decided on by classifySession, a pure function.
  */
 import fs from 'fs';
@@ -198,11 +198,16 @@ async function readDb<T>(file: string, read: (db: Database.Database) => T): Prom
 /** Whether the file's header asks for WAL (byte 19, the read version, is 2): opening it then creates a -wal and a -shm. */
 function inWalMode(file: string): boolean {
   const header = Buffer.alloc(20);
-  const fd = fs.openSync(file, 'r');
   try {
-    fs.readSync(fd, header, 0, header.length, 0);
-  } finally {
-    fs.closeSync(fd);
+    const fd = fs.openSync(file, 'r');
+    try {
+      fs.readSync(fd, header, 0, header.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    // A file that will not open or read (mode 000, a folder in its place) gets its error line from read()'s open.
+    return false;
   }
   return header[19] === 2;
 }
@@ -235,14 +240,17 @@ function seconds(value: unknown): number | null {
   return typeof value === 'number' ? Math.round(value) : null;
 }
 
-function statFile(file: string): FileBlock {
+/** The file and the journal files beside it; undefined when the file is not there (a delete can land mid-scan). */
+function statFile(file: string): FileBlock | undefined {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) return undefined;
   const sidecars: Record<string, number> = {};
   for (const suffix of ['-journal', '-wal', '-shm']) {
     // One look: a writer's commit can delete its -journal at any moment.
-    const stat = fs.statSync(file + suffix, { throwIfNoEntry: false });
-    if (stat) sidecars[suffix] = stat.size;
+    const side = fs.statSync(file + suffix, { throwIfNoEntry: false });
+    if (side) sidecars[suffix] = side.size;
   }
-  return { file: path.basename(file), path: file, bytes: fs.statSync(file).size, sidecars };
+  return { file: path.basename(file), path: file, bytes: stat.size, sidecars };
 }
 
 export async function checkSessions(args: Record<string, unknown>): Promise<CheckReport> {
@@ -301,8 +309,9 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         return undefined;
       }
     };
-    const inspect = async (file: string, shape: Shape): Promise<FileBlock> => {
+    const inspect = async (file: string, shape: Shape): Promise<FileBlock | undefined> => {
       const fileBlock = statFile(file);
+      if (!fileBlock) return undefined;
       block.files.push(fileBlock);
       if ('-wal' in fileBlock.sidecars) {
         // A read-only open beside a non-empty -wal creates a -shm.
@@ -332,11 +341,11 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
     const outbound = outboundDbPath(g, s);
     let delivered: Set<string> | undefined;
     let taskRow: boolean | undefined = false;
-    if (fs.existsSync(inbound)) {
-      const fileBlock = await inspect(inbound, expected.inbound);
+    const inboundFile = await inspect(inbound, expected.inbound);
+    if (inboundFile) {
       // A file that would not open has its error line already.
       const facts =
-        fileBlock.rows &&
+        inboundFile.rows &&
         (await read(inbound, (db) => ({
           waited: seconds(db.prepare(OLDEST_DUE_IN).pluck().get()),
           delivered: getDeliveredIds(db),
@@ -344,23 +353,21 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         })));
       taskRow = facts ? facts.taskRow : undefined;
       if (facts) {
-        age(fileBlock, facts.waited);
+        age(inboundFile, facts.waited);
         delivered = facts.delivered;
       }
     }
-    if (fs.existsSync(outbound)) {
-      const fileBlock = await inspect(outbound, expected.outbound);
-      // Without inbound.db's delivered rows, every outbound row would read as undelivered.
-      if (fileBlock.rows && delivered) {
-        const waited = await read(outbound, (db) => {
-          const waiting = getDueOutboundMessages(db).filter((m) => !delivered.has(m.id));
-          return db
-            .prepare(SINCE_EARLIEST)
-            .pluck()
-            .get(JSON.stringify(waiting.map((m) => m.deliver_after ?? m.timestamp)));
-        });
-        if (waited !== undefined) age(fileBlock, seconds(waited));
-      }
+    const outboundFile = await inspect(outbound, expected.outbound);
+    // Without inbound.db's delivered rows, every outbound row would read as undelivered.
+    if (outboundFile?.rows && delivered) {
+      const waited = await read(outbound, (db) => {
+        const waiting = getDueOutboundMessages(db).filter((m) => !delivered.has(m.id));
+        return db
+          .prepare(SINCE_EARLIEST)
+          .pluck()
+          .get(JSON.stringify(waiting.map((m) => m.deliver_after ?? m.timestamp)));
+      });
+      if (waited !== undefined) age(outboundFile, seconds(waited));
     }
 
     const verdict = classifySession({
