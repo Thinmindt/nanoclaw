@@ -46,6 +46,7 @@ import {
 } from './db/sessions.js';
 import { deliverSessionMessages, registerDeliveryAction, setDeliveryAdapter } from './delivery.js';
 import { unguarded } from './guard/index.js';
+import { getAgentMailbox } from './mailbox/index.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
 import { createDestination } from './modules/agent-to-agent/db/agent-destinations.js';
 import { handleRecurrence } from './modules/scheduling/recurrence.js';
@@ -390,6 +391,19 @@ describe('the same seat outside the read-only run', () => {
       agentCtx(chat.id),
     );
     expect(create.ok).toBe(true);
+  });
+
+  it('reads no task scope for a threaded chat session', async () => {
+    const opens = async (threadId: string | null): Promise<number> => {
+      const { session } = await resolveSession('ag-1', 'mg-1', threadId, 'per-thread');
+      writeOut(session, `out-${threadId}`, 'chat', { text: 'hi' }, TELEGRAM);
+      const spy = vi.spyOn(getAgentMailbox(), 'session');
+      await deliverSessionMessages(session);
+      const count = spy.mock.calls.length;
+      spy.mockRestore();
+      return count;
+    };
+    expect(await opens('a-thread-long-enough-to-slice')).toBe(await opens(null));
   });
 
   it('holds clearing a read-only scope for approval, and the approved replay clears it', async () => {
