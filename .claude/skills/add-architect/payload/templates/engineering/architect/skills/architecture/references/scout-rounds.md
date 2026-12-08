@@ -48,9 +48,11 @@ the line to the Scout needs the owner's policy, and end the run there. Write
 feedback line refused this way is skipped: the run ends as "Ending a run"
 says, and the refusal changes nothing. The note names neither the run nor the
 message, so end a run this way only when it is the only run that sent to
-`scout` since your last turn. Otherwise tell each of those runs' requesters
-that the line needs the owner's policy, and leave a waiting run waiting: its
-request may have crossed, and its answer can still arrive.
+`scout` since your last turn. Otherwise leave each of those runs waiting, since
+its request may have crossed and its answer can still arrive, and tell each
+requester that the line needs the owner's policy and that the run stays open.
+Once a requester says the policy is set, send that run's request again; if a
+requester asks to drop the run, end it as above.
 
 A message the gate lets through is then held for the owner's tap; the Scout's
 answer on its way back is not held. A round can take as long as the owner
