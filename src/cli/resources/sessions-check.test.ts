@@ -394,9 +394,14 @@ describe('ncl sessions check', () => {
     await getDb().run("UPDATE sessions SET status = 'closed' WHERE id = ?", session_id);
     hotJournal(inboundDbPath('ag-1', session_id)); // a host killed mid-write, after the close
 
-    const started = Date.now();
+    // The retry window waits without holding the host's thread: delivery polls run through it.
+    const ticks = [Date.now()];
+    const timer = setInterval(() => ticks.push(Date.now()), 10);
     const { data } = await report();
-    expect(Date.now() - started).toBeLessThan(1900);
+    clearInterval(timer);
+    ticks.push(Date.now());
+    const gaps = ticks.slice(1).map((t, i) => t - ticks[i]);
+    expect(Math.max(...gaps), 'longest time the host thread was held').toBeLessThan(500);
     expect(texts(data)).toEqual([
       `ag-1/${session_id} inbound.db: ${HOT_JOURNAL}`,
       `ag-1/${session_id} spent task session; remain: folder, .inbound, central row; ` +
@@ -448,11 +453,26 @@ describe('ncl sessions check', () => {
     hotJournal(outboundDbPath('ag-1', 'hot'));
     // A -wal beside a DELETE-mode file: a read-only open beside a non-empty -wal creates a -shm.
     strayWal(outboundDbPath('ag-1', 's-1'));
+    // A WAL-mode file closed cleanly: no -wal beside it, but a read-only open would create one.
+    await addSession('ag-1', 'wal');
+    const walMode = new Database(outboundDbPath('ag-1', 'wal'));
+    walMode.pragma('journal_mode = WAL');
+    walMode.close();
     const before = tree(ROOT);
 
-    const { human } = await report();
+    const { data, human } = await report();
     expect(tree(ROOT)).toEqual(before);
     expect(human).toMatch(/^ {2}outbound\.db \d+ B, -journal \d+ B; rows unread$/m);
+    expect(texts(data)).toContain('ag-1/wal outbound.db: in WAL mode; not read, since opening it can create a -wal');
+  });
+
+  it('takes only directories for groups and sessions', async () => {
+    await addSession('ag-1', 's-1');
+    fs.writeFileSync(path.join(ROOT, 'backup.tar'), '');
+    fs.writeFileSync(path.join(ROOT, 'ag-1', 'notes.txt'), '');
+    const { data } = await report();
+    expect(data.sessions.map((s) => s.session)).toEqual(['ag-1/s-1']);
+    expect(texts(data)).toEqual([]);
   });
 
   it('fails the whole run, naming the path, when the sessions root or the central DB cannot be read', async () => {
@@ -496,7 +516,7 @@ describe('ncl sessions check', () => {
   });
 
   it('retries a read that lands mid-write (a live journal, a torn page) until the writer finishes', async () => {
-    // Sessions are read in key order: the torn page first (healed at 200 ms), then the journal (at 400 ms).
+    // Sessions are read in key order: the torn page first (healed at 500 ms), then the journal (at 800 ms).
     await addSession('ag-1', 's-1');
     await addSession('ag-1', 's-2');
     const torn = outboundDbPath('ag-1', 's-1');
@@ -509,8 +529,8 @@ describe('ncl sessions check', () => {
     hotJournal(journaled);
     const writer = inChild(
       `const fs = require('fs'); console.log('started'); ` +
-        `setTimeout(() => { fs.copyFileSync(${json(intact)}, ${json(torn)}); console.log(Date.now()); }, 200); ` +
-        `setTimeout(() => { fs.rmSync(${json(`${journaled}-journal`)}); console.log(Date.now()); }, 400)`,
+        `setTimeout(() => { fs.copyFileSync(${json(intact)}, ${json(torn)}); console.log(Date.now()); }, 500); ` +
+        `setTimeout(() => { fs.rmSync(${json(`${journaled}-journal`)}); console.log(Date.now()); }, 800)`,
     );
     await writer.started;
 

@@ -8,7 +8,8 @@
  *
  * Every file is opened directly with `{ readonly: true }`: never through
  * openInboundDb (it sets the journal mode) or the mailbox layer's session()
- * (it runs the lazy ALTERs). The scan is synchronous and runs inside the host.
+ * (it runs the lazy ALTERs). Each read is synchronous and runs inside the host;
+ * the retry on a file caught mid-write waits between tries without holding it.
  */
 import fs from 'fs';
 import path from 'path';
@@ -119,11 +120,7 @@ const MID_WRITE_ERRORS = new Set<unknown>(['SQLITE_READONLY_ROLLBACK', 'SQLITE_C
 const MID_WRITE_RETRY_MS = 1000;
 const MID_WRITE_BACKOFF_MS = 10;
 
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
-
-function readDb<T>(file: string, read: (db: Database.Database) => T): T {
+async function readDb<T>(file: string, read: (db: Database.Database) => T): Promise<T> {
   const deadline = Date.now() + MID_WRITE_RETRY_MS;
   for (;;) {
     // better-sqlite3's default `timeout` sets busy_timeout to 5000 ms.
@@ -136,8 +133,21 @@ function readDb<T>(file: string, read: (db: Database.Database) => T): T {
     } finally {
       db.close();
     }
-    sleepSync(MID_WRITE_BACKOFF_MS);
+    // Wait without holding the host's thread: delivery polls run meanwhile.
+    await new Promise((resolve) => setTimeout(resolve, MID_WRITE_BACKOFF_MS));
   }
+}
+
+/** Whether the file's header asks for WAL (byte 19, the read version, is 2): opening it then creates a -wal and a -shm. */
+function inWalMode(file: string): boolean {
+  const header = Buffer.alloc(20);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, header, 0, header.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return header[19] === 2;
 }
 
 function countRows(db: Database.Database): Record<string, number> {
@@ -192,11 +202,16 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
   }
   const byKey = new Map(rows.map((r) => [`${r.agent_group_id}/${r.id}`, r]));
 
-  // Dot entries are not sessions: `.inbound-moved` in the root; `.inbound`, `.context`, `.claude-shared` per group.
-  const visible = (dir: string) => fs.readdirSync(dir).filter((name) => !name.startsWith('.'));
+  // Groups and sessions are directories. Dot entries are not sessions: `.inbound-moved` in the root;
+  // `.inbound`, `.context`, `.claude-shared` per group.
+  const dirs = (dir: string) =>
+    fs
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+      .map((e) => e.name);
   const folders = new Set<string>();
-  for (const g of visible(root).filter((name) => !group || name === group)) {
-    for (const s of visible(path.join(root, g))) folders.add(`${g}/${s}`);
+  for (const g of dirs(root).filter((name) => !group || name === group)) {
+    for (const s of dirs(path.join(root, g))) folders.add(`${g}/${s}`);
   }
 
   const expected = { inbound: schemaShape(INBOUND_SCHEMA), outbound: schemaShape(OUTBOUND_SCHEMA) };
@@ -218,9 +233,9 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
 
     // Files left with a hot journal after the retry window.
     const hot = new Set<string>();
-    const read = <T>(file: string, fn: (db: Database.Database) => T): T | undefined => {
+    const read = async <T>(file: string, fn: (db: Database.Database) => T): Promise<T | undefined> => {
       try {
-        return readDb(file, fn);
+        return await readDb(file, fn);
       } catch (err) {
         // The readonly-rollback message reads like a permissions fault; name the state instead.
         const hotJournal = (err as { code?: unknown }).code === 'SQLITE_READONLY_ROLLBACK';
@@ -232,7 +247,7 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         return undefined;
       }
     };
-    const inspect = (file: string, shape: Shape): FileBlock => {
+    const inspect = async (file: string, shape: Shape): Promise<FileBlock> => {
       const fileBlock = statFile(file);
       block.files.push(fileBlock);
       if ('-wal' in fileBlock.sidecars) {
@@ -240,7 +255,11 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         note(`${fileBlock.file}: a -wal file beside it; not read, since opening it can create a -shm`, PROTECTS.wal);
         return fileBlock;
       }
-      const facts = read(file, (db) => ({ shape: shapeOf(db), rows: countRows(db) }));
+      if (inWalMode(file)) {
+        note(`${fileBlock.file}: in WAL mode; not read, since opening it can create a -wal`, PROTECTS.wal);
+        return fileBlock;
+      }
+      const facts = await read(file, (db) => ({ shape: shapeOf(db), rows: countRows(db) }));
       if (facts) {
         fileBlock.rows = facts.rows;
         for (const line of shapeLines(shape, facts.shape)) note(`${fileBlock.file}: ${line}`, PROTECTS.shape);
@@ -262,15 +281,15 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
     // Whether inbound.db holds the task row `tasks delete` looks up; undefined when it was not read.
     let taskRow: boolean | undefined = false;
     if (fs.existsSync(inbound)) {
-      const fileBlock = inspect(inbound, expected.inbound);
+      const fileBlock = await inspect(inbound, expected.inbound);
       // A file that would not open has its error line already.
       const facts =
         fileBlock.rows &&
-        read(inbound, (db) => ({
+        (await read(inbound, (db) => ({
           waited: seconds(db.prepare(OLDEST_PENDING_IN).pluck().get()),
           delivered: getDeliveredIds(db),
           taskRow: Boolean(db.prepare(TASK_ROW).get(series, series)),
-        }));
+        })));
       taskRow = facts ? facts.taskRow : undefined;
       if (facts) {
         age(fileBlock, facts.waited);
@@ -278,10 +297,10 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       }
     }
     if (fs.existsSync(outbound)) {
-      const fileBlock = inspect(outbound, expected.outbound);
+      const fileBlock = await inspect(outbound, expected.outbound);
       // Without inbound.db's delivered rows, every outbound row would read as undelivered.
       if (fileBlock.rows && delivered) {
-        const waited = read(outbound, (db) => {
+        const waited = await read(outbound, (db) => {
           const waiting = getDueOutboundMessages(db).filter((m) => !delivered.has(m.id));
           return db
             .prepare(SINCE_EARLIEST)
