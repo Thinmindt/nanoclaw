@@ -35,11 +35,19 @@ import {
   outboundDbPath,
 } from '../../mailbox/sqlite/paths.js';
 import { INBOUND_SCHEMA, OUTBOUND_SCHEMA } from '../../mailbox/sqlite/schema.js';
-import { migrateDeliveredTable, migrateMessagesInTable } from '../../mailbox/sqlite/session-db.js';
+import { countDueMessages, migrateDeliveredTable, migrateMessagesInTable } from '../../mailbox/sqlite/session-db.js';
 import { initSessionFolder, sessionDir, writeSessionContext } from '../../session-manager.js';
 import { dispatch } from '../dispatch.js';
 import type { CallerContext } from '../frame.js';
-import { schemaShape, shapeLines, shapeOf, type CheckReport } from './sessions-check.js';
+import {
+  classifySession,
+  DUE_INBOUND,
+  schemaShape,
+  shapeLines,
+  shapeOf,
+  type CheckReport,
+  type SessionFacts,
+} from './sessions-check.js';
 import './sessions.js';
 import './tasks.js';
 
@@ -297,6 +305,81 @@ describe('ncl sessions check', () => {
     const expected = schemaShape(OUTBOUND_SCHEMA);
     const container = schemaShape(ddl.join('\n'));
     expect(shapeLines(new Map([...container.keys()].map((t) => [t, expected.get(t)!])), container)).toEqual([]);
+    // Columns the container adds to older files by ALTER are in the shape too.
+    const altered = [...source.matchAll(/ALTER TABLE (session_state|container_state) ADD COLUMN (\w+)/g)];
+    expect(altered.length).toBeGreaterThan(0);
+    for (const [, table, column] of altered) expect(expected.get(table)).toContain(column);
+  });
+
+  it("counts as due exactly the inbound rows the host's countDueMessages counts", () => {
+    const db = new Database(':memory:');
+    db.exec(INBOUND_SCHEMA);
+    const insert = db.prepare(
+      "INSERT INTO messages_in (id, seq, kind, timestamp, content, status, trigger, process_after) VALUES (?, ?, 'chat', ?, '{}', ?, ?, ?)",
+    );
+    let seq = 0;
+    for (const status of ['pending', 'completed']) {
+      for (const trigger of [0, 1]) {
+        for (const after of [null, hoursAgo(1), hoursAgo(-1)])
+          insert.run(`m${seq}`, (seq += 2), hoursAgo(2), status, trigger, after);
+      }
+    }
+    expect(countDueMessages(db)).toBe(2);
+    expect(db.prepare(`SELECT COUNT(*) FROM messages_in WHERE ${DUE_INBOUND}`).pluck().get()).toBe(2);
+    db.close();
+  });
+
+  it('classifies a session from plain facts: status, leftovers, spent sessions and the fix', () => {
+    const base: SessionFacts = {
+      session: 's',
+      row: { status: 'closed', thread_id: taskThreadId('ser') },
+      folder: true,
+      inboundDir: true,
+      context: true,
+      outbound: true,
+      legacyInbound: false,
+      taskRow: true,
+      inboundHot: false,
+    };
+    const v = (over: Partial<SessionFacts>) => {
+      const r = classifySession({ ...base, ...over });
+      return [r.status, r.spent, ...r.notes.map((n) => n.text)];
+    };
+    const spent = (end: string, remain = 'folder, .inbound, .context') =>
+      `spent task session; remain: ${remain}, central row; ${end}`;
+    const fix = 'fix: ncl tasks delete ser --session s';
+    const notRead = 'inbound.db not read, see its own line';
+    const noVerb = 'no verb removes this session yet; see nanoclaw-54';
+    const legacyThread = { status: 'closed', thread_id: TASKS_SYSTEM_THREAD_ID };
+
+    expect(v({})).toEqual(['closed task', true, spent(fix)]);
+    // A hot journal on inbound.db: delete's read-write open rolls it back, then finds the row.
+    expect(v({ taskRow: undefined, inboundHot: true })).toEqual(['closed task', true, spent(fix)]);
+    expect(v({ taskRow: undefined })).toEqual(['closed task', true, spent(notRead)]);
+    expect(v({ taskRow: false })).toEqual(['closed task', true, spent(noVerb)]);
+    expect(v({ outbound: false })).toEqual(['closed task', true, spent(noVerb)]);
+    expect(v({ row: legacyThread, taskRow: undefined, inboundHot: true })).toEqual([
+      'closed task',
+      true,
+      spent(notRead),
+    ]);
+    expect(v({ folder: false })).toEqual(['closed task', true, spent(fix, '.inbound, .context')]);
+    expect(v({ inboundDir: false })).toEqual(['closed task', true, spent(fix, 'folder, .context')]);
+    expect(v({ context: false })).toEqual(['closed task', true, spent(fix, 'folder, .inbound')]);
+    expect(v({ folder: false, inboundDir: false, context: false })).toEqual(['closed task', false]);
+    expect(v({ row: { status: 'closed', thread_id: null } })).toEqual(['closed', false]);
+    expect(v({ row: { status: 'active', thread_id: taskThreadId('ser') } })).toEqual(['active task', false]);
+    expect(v({ row: { status: 'active', thread_id: null }, folder: false })).toEqual([
+      'active',
+      false,
+      'active central row with no session folder',
+    ]);
+    expect(v({ row: undefined })).toEqual(['no central row', false, 'session folder with no central row']);
+    expect(v({ row: { status: 'active', thread_id: null }, legacyInbound: true })).toEqual([
+      'active',
+      false,
+      'a legacy inbound.db left in the session folder',
+    ]);
   });
 
   it('names a dropped column and a backdated pending row, and nothing else', async () => {
@@ -342,25 +425,11 @@ describe('ncl sessions check', () => {
 
     await addSession('ag-1', 'no-inbound', { thread: taskThreadId('gone'), status: 'closed' });
     fs.rmSync(inboundMailboxDir({ agentGroupId: 'ag-1', sessionId: 'no-inbound' }), { recursive: true });
-    await addSession('ag-1', 'all-gone', { thread: taskThreadId('gone-too'), status: 'closed' });
-    fs.rmSync(inboundMailboxDir({ agentGroupId: 'ag-1', sessionId: 'all-gone' }), { recursive: true });
-    fs.rmSync(sessionDir('ag-1', 'all-gone'), { recursive: true });
-    await addSession('ag-1', 'chat-closed', { status: 'closed' }); // not a task session
-    await addSession('ag-1', 'task-active', { thread: taskThreadId('live') }); // not spent: still active
     // A newer task session in the same group whose inbound.db is broken.
     const broken = await closedTask();
     fs.writeFileSync(inboundDbPath('ag-1', broken.session_id), 'not a database');
-    // The legacy shared task thread names no series for delete to take, hot journal or not.
-    await addSession('ag-1', 'legacy', { thread: TASKS_SYSTEM_THREAD_ID, status: 'closed' });
-    hotJournal(inboundDbPath('ag-1', 'legacy'));
 
     const { data } = await report();
-    const status = (id: string) => data.sessions.find((b) => b.session === `ag-1/${id}`)!.status;
-    expect([status(session_id), status('chat-closed'), status('task-active')]).toEqual([
-      'closed task',
-      'closed',
-      'active task',
-    ]);
     // The printed command works from the host on the closed session, past the broken one.
     const fix = data.findings.find((f) => f.session === `ag-1/${session_id}`)!.text;
     const [, id, flag, value] = fix.match(/fix: ncl tasks delete (\S+) --(group|session) (\S+)$/)!;
@@ -376,12 +445,10 @@ describe('ncl sessions check', () => {
         `ag-1/${session_id} ${remain} fix: ncl tasks delete ${series_id} --session ${session_id}`,
         `ag-1/${broken.session_id} inbound.db: error: file is not a database`,
         `ag-1/${broken.session_id} ${remain} inbound.db not read, see its own line`,
-        `ag-1/legacy inbound.db: ${HOT_JOURNAL}`,
-        'ag-1/legacy spent task session; remain: folder, .inbound, central row; inbound.db not read, see its own line',
       ].sort(),
     );
-    expect(data.spent_task_sessions).toBe(5);
-    expect((await report()).data.spent_task_sessions).toBe(4);
+    expect(data.spent_task_sessions).toBe(4);
+    expect((await report()).data.spent_task_sessions).toBe(3);
   });
 
   it('a spent session with a hot journal on inbound.db: one retry window, then the delete that rolls it back', async () => {
@@ -439,7 +506,6 @@ describe('ncl sessions check', () => {
       'ag-2/ghost session folder with no central row',
       'ag-2/lost active central row with no session folder',
     ]);
-    expect(data.sessions.find((s) => s.session === 'ag-2/ghost')!.status).toBe('no central row');
     expect((await report({ group: 'ag-1' })).data.sessions.map((s) => s.session)).toEqual(['ag-1/s-1']);
   });
 
@@ -474,7 +540,6 @@ describe('ncl sessions check', () => {
     expect(data.sessions.map((s) => s.session)).toEqual(['ag-1/s-1']);
     expect(texts(data)).toEqual([]);
   });
-
   it('fails the whole run, naming the path, when the sessions root or the central DB cannot be read', async () => {
     await getDb().run('ALTER TABLE sessions RENAME TO sessions_moved');
     const noTable = await check();

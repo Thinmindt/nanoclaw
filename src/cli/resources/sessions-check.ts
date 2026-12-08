@@ -10,6 +10,7 @@
  * openInboundDb (it sets the journal mode) or the mailbox layer's session()
  * (it runs the lazy ALTERs). Each read is synchronous and runs inside the host;
  * the retry on a file caught mid-write waits between tries without holding it.
+ * What the reads find is decided on by classifySession, a pure function.
  */
 import fs from 'fs';
 import path from 'path';
@@ -78,6 +79,62 @@ interface SessionRow {
   agent_group_id: string;
   thread_id: string | null;
   status: string;
+}
+
+/** What the reads found for one session: plain values, decided on by classifySession. */
+export interface SessionFacts {
+  /** The session id. */
+  session: string;
+  row?: { status: string; thread_id: string | null };
+  folder: boolean;
+  inboundDir: boolean;
+  context: boolean;
+  outbound: boolean;
+  legacyInbound: boolean;
+  /** Whether inbound.db holds the task row `tasks delete` looks up; undefined when inbound.db was not read. */
+  taskRow: boolean | undefined;
+  /** inbound.db was left with a hot journal after the retry window. */
+  inboundHot: boolean;
+}
+
+export interface Verdict {
+  status: string;
+  notes: Array<{ text: string; protects: string }>;
+  spent: boolean;
+}
+
+/** The series a task session's thread names. The legacy shared thread `system:tasks` gives '', which no task row matches. */
+function seriesOf(thread: string | null): string {
+  return isTaskThread(thread) ? thread!.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length) : '';
+}
+
+/** A session's status label and its findings beyond the per-file ones: leftovers, orphans, spent task sessions. */
+export function classifySession(f: SessionFacts): Verdict {
+  const task = isTaskThread(f.row?.thread_id ?? null);
+  const notes: Verdict['notes'] = [];
+  const note = (text: string, protects: string) => notes.push({ text, protects });
+  let spent = false;
+
+  if (f.legacyInbound) note('a legacy inbound.db left in the session folder', PROTECTS.leftover);
+  if (!f.row) note('session folder with no central row', PROTECTS.leftover);
+  else if (f.row.status === 'active' && !f.folder) note('active central row with no session folder', PROTECTS.leftover);
+  else if (f.row.status === 'closed' && task) {
+    const remain = [f.folder && 'folder', f.inboundDir && '.inbound', f.context && '.context'].filter(Boolean);
+    if (remain.length > 0) {
+      spent = true;
+      const series = seriesOf(f.row.thread_id);
+      // `tasks delete` reaches a closed session through its task row, and opens a mailbox only when both files
+      // are there; its read-write open of inbound.db rolls a hot journal back before the lookup.
+      const fix =
+        series && f.outbound && (f.taskRow || f.inboundHot)
+          ? `fix: ncl tasks delete ${series} --session ${f.session}`
+          : f.taskRow === undefined
+            ? 'inbound.db not read, see its own line'
+            : 'no verb removes this session yet; see nanoclaw-54';
+      note(`spent task session; remain: ${[...remain, 'central row'].join(', ')}; ${fix}`, PROTECTS.spent);
+    }
+  }
+  return { status: f.row ? `${f.row.status}${task ? ' task' : ''}` : 'no central row', notes, spent };
 }
 
 type Shape = Map<string, string[]>;
@@ -160,12 +217,14 @@ function countRows(db: Database.Database): Record<string, number> {
   return rows;
 }
 
-// Undelivered inbound: a due row that would wake the agent (countDueMessages' terms) and is still pending.
-const OLDEST_PENDING_IN = `
+/** Inbound rows the host counts as due (countDueMessages' terms; a test holds the two in step). */
+export const DUE_INBOUND = `status = 'pending' AND trigger = 1
+     AND (process_after IS NULL OR datetime(process_after) <= datetime('now'))`;
+
+const OLDEST_DUE_IN = `
   SELECT (julianday('now') - MIN(julianday(COALESCE(process_after, timestamp)))) * 86400
     FROM messages_in
-   WHERE status = 'pending' AND trigger = 1
-     AND (process_after IS NULL OR julianday(process_after) <= julianday('now'))`;
+   WHERE ${DUE_INBOUND}`;
 
 // Seconds since the earliest of a JSON array of times, in SQLite's own date terms.
 const SINCE_EARLIEST = "SELECT (julianday('now') - MIN(julianday(value))) * 86400 FROM json_each(?)";
@@ -222,13 +281,8 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
   for (const key of [...new Set([...byKey.keys(), ...folders])].sort()) {
     const [g, s] = key.split('/');
     const row = byKey.get(key);
-    const task = isTaskThread(row?.thread_id ?? null);
     const note = (text: string, protects: string) => findings.push({ session: key, text, protects });
-    const block: SessionBlock = {
-      session: key,
-      status: row ? `${row.status}${task ? ' task' : ''}` : 'no central row',
-      files: [],
-    };
+    const block: SessionBlock = { session: key, status: '', files: [] };
     sessions.push(block);
 
     // Files left with a hot journal after the retry window.
@@ -273,12 +327,10 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       }
     };
 
-    // The legacy shared thread `system:tasks` gives '', which no task row matches.
-    const series = task ? row!.thread_id!.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length) : '';
+    const series = seriesOf(row?.thread_id ?? null);
     const inbound = inboundDbPath(g, s);
     const outbound = outboundDbPath(g, s);
     let delivered: Set<string> | undefined;
-    // Whether inbound.db holds the task row `tasks delete` looks up; undefined when it was not read.
     let taskRow: boolean | undefined = false;
     if (fs.existsSync(inbound)) {
       const fileBlock = await inspect(inbound, expected.inbound);
@@ -286,7 +338,7 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
       const facts =
         fileBlock.rows &&
         (await read(inbound, (db) => ({
-          waited: seconds(db.prepare(OLDEST_PENDING_IN).pluck().get()),
+          waited: seconds(db.prepare(OLDEST_DUE_IN).pluck().get()),
           delivered: getDeliveredIds(db),
           taskRow: Boolean(db.prepare(TASK_ROW).get(series, series)),
         })));
@@ -310,33 +362,21 @@ export async function checkSessions(args: Record<string, unknown>): Promise<Chec
         if (waited !== undefined) age(fileBlock, seconds(waited));
       }
     }
-    if (fs.existsSync(legacyInboundDbPath({ agentGroupId: g, sessionId: s }))) {
-      note('a legacy inbound.db left in the session folder', PROTECTS.leftover);
-    }
 
-    const folder = folders.has(key);
-    if (!row) note('session folder with no central row', PROTECTS.leftover);
-    else if (row.status === 'active' && !folder) note('active central row with no session folder', PROTECTS.leftover);
-    else if (row.status === 'closed' && task) {
-      const remain = [
-        folder && 'folder',
-        fs.existsSync(inboundMailboxDir({ agentGroupId: g, sessionId: s })) && '.inbound',
-        fs.existsSync(sessionContextPath(g, s)) && '.context',
-      ].filter(Boolean);
-      if (remain.length > 0) {
-        spent += 1;
-        const remains = [...remain, 'central row'].join(', ');
-        // `tasks delete` reaches a closed session through its task row, and opens a mailbox only when both files
-        // are there; its read-write open of inbound.db rolls a hot journal back before the lookup.
-        const fix =
-          series && fs.existsSync(outbound) && (taskRow || hot.has(inbound))
-            ? `fix: ncl tasks delete ${series} --session ${s}`
-            : taskRow === undefined
-              ? 'inbound.db not read, see its own line'
-              : 'no verb removes this session yet; see nanoclaw-54';
-        note(`spent task session; remain: ${remains}; ${fix}`, PROTECTS.spent);
-      }
-    }
+    const verdict = classifySession({
+      session: s,
+      row,
+      folder: folders.has(key),
+      inboundDir: fs.existsSync(inboundMailboxDir({ agentGroupId: g, sessionId: s })),
+      context: fs.existsSync(sessionContextPath(g, s)),
+      outbound: fs.existsSync(outbound),
+      legacyInbound: fs.existsSync(legacyInboundDbPath({ agentGroupId: g, sessionId: s })),
+      taskRow,
+      inboundHot: hot.has(inbound),
+    });
+    block.status = verdict.status;
+    for (const n of verdict.notes) note(n.text, n.protects);
+    if (verdict.spent) spent += 1;
   }
 
   return { root, sessions, findings, spent_task_sessions: spent, anomalies: findings.length };
