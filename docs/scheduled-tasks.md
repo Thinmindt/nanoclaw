@@ -99,9 +99,11 @@ The allowed list lives in one place, `src/task-scope.ts`.
 
 Each refusal adds one line to the run log naming what was refused and where it
 was going. A refused `ncl` command fails with that reason and raises no approval
-card. A refused send is marked failed once and not retried; its tool has
-already answered, so the host also tells the run in a notice it receives while
-it is still running. `ask_user_question` answers with an error.
+card. A refused send is marked failed once and not retried. Its tool has
+already answered, so while the run's container is up the host also writes the
+agent a notice, once per run, which the agent reads in a turn of its own after
+the run's turn. A refusal after the container stops is in the run log only.
+`ask_user_question` answers with an error.
 
 It does not stop shell commands, writes to local files (the agent's folder and
 any mounted folder), or requests through the credential gateway, such as mail
@@ -110,7 +112,10 @@ labels.
 The scope is stored with the task series, so every run of a recurring task
 keeps it, and `ncl tasks get` and `ncl tasks list` show `scope: read-only` or
 `scope: full`. `--scope full` clears it; from an agent that needs admin
-approval. A task on the legacy shared task thread cannot be made read-only.
+approval. The hold covers only that update: an agent that may create, cancel or
+delete tasks can replace a read-only task with a full one, and `ncl tasks list`
+shows which scope each task has. A task on the legacy shared task thread cannot
+be made read-only.
 
 ## Script gates
 

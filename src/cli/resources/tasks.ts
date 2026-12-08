@@ -603,7 +603,7 @@ registerResource({
         { name: 'script', type: 'string', description: 'New pre-task script; "null"/"none" removes it.' },
         {
           ...SCOPE_ARG,
-          description: `${SCOPE_ARG.description} From an agent, --scope full needs admin approval. Refused for a task on the legacy shared task thread.`,
+          description: `${SCOPE_ARG.description} From an agent, --scope full needs admin approval; recreating the task is not held. Refused for a task on the legacy shared task thread.`,
         },
         {
           name: 'group',
