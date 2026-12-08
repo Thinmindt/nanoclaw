@@ -25,13 +25,14 @@
  * action alike:
  *   - `PENDING_CARDS_PER_GROUP` cards waiting at once per agent group, counted
  *     from `pending_approvals`. A pending card never expires, so one nobody
- *     answers holds its slot until somebody does.
+ *     answers holds its slot until somebody does. Gateway cards, which skip
+ *     `requestApproval`, have their own cap and expire, are not counted.
  *   - `CARDS_PER_DAY` cards delivered to one approver per local day
  *     (`TIMEZONE`), counted in memory, so a host restart resets it.
  * Both are read before the awaits that deliver a card, and up to 8 sessions
- * are delivered at once (an `ncl` write comes in beside them), so either count
- * can run over by a few cards. A refused request writes no row and sends no
- * card, and the session gets one note per cap until that cap resets.
+ * are delivered at once, so either count can run over by a few cards. A
+ * refused request writes no row and sends no card; each refusal is logged, and
+ * the session gets one note per cap until that cap resets.
  */
 import {
   CardTooLongError,
@@ -306,10 +307,19 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<App
     await notifyAgent(session, `${action} failed: ${reason}`);
     return { sent: false, reason };
   };
-  /** A cap's refusal: the note goes once per session until `told` is cleared. */
+  /** A cap's refusal: logged every time; the note goes once per session until `told` is cleared. */
   const refuse = async (told: Set<string>, reason: string): Promise<ApprovalRequestResult> => {
+    log.warn('Approval request refused: card limit', {
+      action,
+      agentGroupId: session.agent_group_id,
+      sessionId: session.id,
+      reason,
+    });
     if (!told.has(session.id)) {
-      await notifyAgent(session, `Not sent: ${action} needs an approval card, and ${reason}`);
+      await notifyAgent(
+        session,
+        `Not sent: ${action} needs an approval card, and ${reason}, and this note is not repeated before then.`,
+      );
       told.add(session.id);
     }
     return { sent: false, reason };
@@ -325,7 +335,7 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<App
     toldPendingCap.set(group, told);
     return refuse(
       told,
-      `your agent group already has ${PENDING_CARDS_PER_GROUP} cards waiting for an answer, the limit. New requests are refused until one of them is answered, and this note is not repeated before then.`,
+      `your agent group already has ${PENDING_CARDS_PER_GROUP} cards waiting for an answer, the limit. New requests are refused until one of them is answered`,
     );
   }
   toldPendingCap.delete(group);
@@ -343,7 +353,7 @@ export async function requestApproval(opts: RequestApprovalOptions): Promise<App
   if (day.cards >= CARDS_PER_DAY) {
     return refuse(
       day.told,
-      `the approver has been sent ${CARDS_PER_DAY} cards today, the limit for one day. New requests are refused until midnight (${TIMEZONE}), and this note is not repeated before then.`,
+      `the approver has been sent ${CARDS_PER_DAY} cards today, the limit for one day. New requests are refused until midnight (${TIMEZONE})`,
     );
   }
 

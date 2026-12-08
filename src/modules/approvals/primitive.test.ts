@@ -21,12 +21,16 @@ import { initTestDb, closeDb, runMigrations } from '../../db/index.js';
 import { createAgentGroup } from '../../db/agent-groups.js';
 import { createMessagingGroup } from '../../db/messaging-groups.js';
 import {
+  createPendingApproval,
   createSession,
   deletePendingApproval,
   getPendingApprovalsByAction,
   markApprovalAwaitingReason,
+  transitionPendingApprovalStatus,
 } from '../../db/sessions.js';
 import { setDeliveryAdapter, type ChannelDeliveryAdapter } from '../../delivery.js';
+import { GATEWAY_APPROVAL_ACTION } from '../../gateway-approval-coordinator.js';
+import { log } from '../../log.js';
 import { writeSessionMessage } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 import { upsertUser } from '../permissions/db/users.js';
@@ -40,7 +44,12 @@ vi.mock('../../container-runner.js', () => ({
 
 vi.mock('../../config.js', async () => {
   const actual = await vi.importActual('../../config.js');
-  return { ...actual, DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-approval-primitive` };
+  return {
+    ...actual,
+    DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-approval-primitive`,
+    // A zone off UTC, so the day cap's local midnight differs from the UTC date change.
+    TIMEZONE: 'America/Los_Angeles',
+  };
 });
 
 vi.mock('../../session-manager.js', async () => {
@@ -311,11 +320,26 @@ describe('requestApproval caps', () => {
   }
 
   it("counts a group's open cards across its sessions, notes each session once, and frees a slot per answer", async () => {
-    // Another group's open card takes none of this group's slots.
+    // Another group's open card takes none of this group's slots, nor do its gateway cards (capped on their own).
     await createAgentGroup({ id: 'ag-2', name: 'Other', folder: 'other', agent_provider: null, created_at: now() });
     await createSession({ ...session, id: 'sess-other', agent_group_id: 'ag-2' });
     expect(await request({ ...session, id: 'sess-other', agent_group_id: 'ag-2' })).toEqual({ sent: true });
+    for (let i = 0; i < PENDING_CARDS_PER_GROUP; i++) {
+      await createPendingApproval({
+        approval_id: `gw-${i}`,
+        session_id: 'sess-1',
+        agent_group_id: 'ag-1',
+        request_id: `gw-${i}`,
+        action: GATEWAY_APPROVAL_ACTION,
+        payload: '{}',
+        created_at: now(),
+        expires_at: new Date(Date.now() + 120_000).toISOString(),
+        title: 'Gateway',
+        options_json: '[]',
+      });
+    }
     deliver.mockClear();
+    const warn = vi.spyOn(log, 'warn');
 
     for (let i = 0; i < PENDING_CARDS_PER_GROUP; i++) {
       expect(await request(i % 2 ? session2 : session)).toEqual({ sent: true });
@@ -327,11 +351,19 @@ describe('requestApproval caps', () => {
     const over = await request(session2);
     await request(session2);
     expect(over).toMatchObject({ sent: false, reason: expect.stringContaining(`${PENDING_CARDS_PER_GROUP} cards`) });
+    // The reason goes back on every refusal; only the one note says it is not repeated.
+    expect(over).not.toMatchObject({ reason: expect.stringContaining('not repeated') });
     expect(deliver).toHaveBeenCalledTimes(PENDING_CARDS_PER_GROUP);
     expect(await getPendingApprovalsByAction('test_action')).toHaveLength(PENDING_CARDS_PER_GROUP + 1);
-    expect(notesTo('sess-2')).toEqual([expect.stringMatching(/^Not sent: test_action needs an approval card/)]);
+    expect(notesTo('sess-2')).toEqual([
+      expect.stringMatching(/^Not sent: test_action needs an approval card, .*this note is not repeated/),
+    ]);
+    // Every refusal reaches the host log.
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/^Approval request refused/), expect.anything());
 
-    await deletePendingApproval(first.approval_id);
+    // A rejected card leaves its row in an answered status; that frees the slot.
+    await transitionPendingApprovalStatus(first.approval_id, 'awaiting_reason', 'rejected');
     expect(await request(session2)).toEqual({ sent: true });
     await request(session2);
     expect(notesTo('sess-2')).toHaveLength(2);
@@ -366,7 +398,39 @@ describe('requestApproval caps', () => {
       expect(await getPendingApprovalsByAction('test_action')).toHaveLength(0);
       expect(notesTo('sess-1').filter((t) => t.startsWith('Not sent:'))).toHaveLength(1);
 
-      vi.setSystemTime(new Date('2026-12-09T20:00:00.000Z'));
+      // The count is the chosen approver's: another approver still gets cards.
+      await upsertUser({ id: 'slack:admin-2', kind: 'slack', display_name: 'Admin 2', created_at: now() });
+      await createMessagingGroup({
+        id: 'mg-dm-2',
+        channel_type: DM_CHANNEL,
+        platform_id: 'D-admin-2',
+        name: 'Admin 2 DM',
+        is_group: 0,
+        unknown_sender_policy: 'strict',
+        created_at: now(),
+      });
+      await upsertUserDm({
+        user_id: 'slack:admin-2',
+        channel_type: DM_CHANNEL,
+        messaging_group_id: 'mg-dm-2',
+        resolved_at: now(),
+      });
+      expect(
+        await requestApproval({
+          session,
+          agentName: 'Agent',
+          action: 'test_action',
+          payload: {},
+          title: 'Test Approval',
+          question: 'Approve the thing?',
+          approverUserId: 'slack:admin-2',
+        }),
+      ).toEqual({ sent: true });
+
+      // 2026-12-09T02:00Z is a new UTC date but still 12-08 in the approver's zone.
+      vi.setSystemTime(new Date('2026-12-09T02:00:00.000Z'));
+      expect(await request()).toMatchObject({ sent: false });
+      vi.setSystemTime(new Date('2026-12-09T08:30:00.000Z'));
       expect(await request()).toEqual({ sent: true });
     } finally {
       vi.useRealTimers();

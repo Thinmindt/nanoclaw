@@ -322,11 +322,14 @@ export async function deletePendingApproval(approvalId: string): Promise<void> {
   await getDb().run('DELETE FROM pending_approvals WHERE approval_id = ?', approvalId);
 }
 
-/** Approvals from one agent group's sessions still waiting on the approver: pending, or rejected and awaiting a reason. */
+/**
+ * Approvals from one agent group's sessions still waiting on the approver: pending, or rejected and awaiting a
+ * reason. Gateway cards (GATEWAY_APPROVAL_ACTION) are left out; they have their own cap and expire.
+ */
 export async function countOpenApprovalsOfAgentGroup(agentGroupId: string): Promise<number> {
   const row = await getDb().get<{ n: number }>(
     `SELECT COUNT(*) AS n FROM pending_approvals pa JOIN sessions s ON s.id = pa.session_id
-      WHERE s.agent_group_id = ? AND pa.status IN ('pending', 'awaiting_reason')`,
+      WHERE s.agent_group_id = ? AND pa.status IN ('pending', 'awaiting_reason') AND pa.action <> 'gateway_request'`,
     agentGroupId,
   );
   return row?.n ?? 0;
