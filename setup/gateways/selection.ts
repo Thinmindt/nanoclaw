@@ -17,7 +17,7 @@ function runDetector(projectRoot: string, script: string): boolean {
   try {
     return (
       // --silent: a nested pnpm prints workspace warnings to stdout.
-      execFileSync('pnpm', ['--silent', 'exec', 'tsx', script], {
+      execFileSync('pnpm', ['exec', 'tsx', script], {
         cwd: projectRoot,
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'ignore'],
