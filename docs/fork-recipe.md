@@ -139,8 +139,6 @@ that fails is a finding. Remove a row when its job passes.
 
 | Job | Why it fails |
 |-----|--------------|
-| `test (add-cursor, …)` | Upstream's `add-cursor` payload reads `additionalDirectories`, which #33 removed, so it cannot be installed here (nanoclaw-170). |
-| `combined-providers` | The same `add-cursor` install. |
 | `old-provider-refresh` | Install mode deletes the archive files on a trunk that already has the current `add-codex`. |
 | `provider-promotion` | Collects the jobs above. |
 | `registry gate` | Collects the jobs above. |
