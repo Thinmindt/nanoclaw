@@ -227,13 +227,15 @@ describe('loadPlaygroundConfig', () => {
     delete process.env.PLAYGROUND_SLOTS;
   });
 
-  it('takes the slot count from PLAYGROUND_SLOTS, 1 when unset, and refuses one that is not a whole number', () => {
+  it('takes the slot count from PLAYGROUND_SLOTS, 1 when unset, and refuses one that is not a number or below 1', () => {
     process.env.PLAYGROUND_AGENT_GROUPS = 'ag';
     expect(loadPlaygroundConfig()?.slots).toBe(1);
     process.env.PLAYGROUND_SLOTS = '3';
     expect(loadPlaygroundConfig()?.slots).toBe(3);
-    process.env.PLAYGROUND_SLOTS = 'two';
-    expect(() => loadPlaygroundConfig()).toThrow(/PLAYGROUND_SLOTS/);
+    for (const bad of ['two', '0']) {
+      process.env.PLAYGROUND_SLOTS = bad;
+      expect(() => loadPlaygroundConfig()).toThrow(/PLAYGROUND_SLOTS/);
+    }
   });
 });
 
@@ -332,8 +334,9 @@ describe('runPlayground', () => {
       runPlayground(two, group, PROJECT, OPTS, { runner }),
       runPlayground(two, group, PROJECT, OPTS, { runner }),
     ];
-    expect(playgroundBusy(two)).toBe(true);
     await expect(runPlayground(two, group, PROJECT, OPTS, { runner })).rejects.toThrow(BUSY);
+    // The refused run took no slot, so it gave none back.
+    expect(playgroundBusy(two)).toBe(true);
     finish();
     await Promise.all(runs);
   });
@@ -368,5 +371,17 @@ describe('runPlayground', () => {
     endSweep();
     await Promise.all(runs);
     expect(calls).toEqual(['ps', 'rm', 'run', 'run']);
+  });
+
+  it('runs on when the leftover sweep fails, now and on every later run', async () => {
+    vi.resetModules();
+    const fresh = await import('./playground-tool.js');
+    const runner: Runner = async (_bin, args) => {
+      if (args[0] === 'ps') throw new Error('docker is not answering');
+      return result();
+    };
+    for (let i = 0; i < 2; i++) {
+      await expect(fresh.runPlayground(config, group, PROJECT, OPTS, { runner })).resolves.toMatchObject({ exit: 0 });
+    }
   });
 });

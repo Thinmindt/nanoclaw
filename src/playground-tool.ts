@@ -71,9 +71,10 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
     .map((s) => s.trim())
     .filter(Boolean);
   if (groups.length === 0) return null;
-  // A value that is not a whole number compares false against every count, which would lift the limit.
+  // Not a number would compare false against every count and lift the limit; below 1 would refuse every
+  // run as busy with none going.
   const slots = Number(get('PLAYGROUND_SLOTS') || 1);
-  if (!Number.isInteger(slots)) throw new Error('PLAYGROUND_SLOTS must be a whole number');
+  if (!(slots >= 1)) throw new Error('PLAYGROUND_SLOTS must be a number of at least 1; the operator sets it in .env.');
   return {
     agentGroups: new Set(groups),
     image: get('PLAYGROUND_IMAGE') || DEFAULT_IMAGE,
@@ -455,7 +456,9 @@ function pruneRuns(results: AnchoredDir): void {
 
 /**
  * Run one project and write its results to `<groupDir>/playground/<run>/`, in one of the configured
- * slots; with every slot taken it is refused with BUSY.
+ * slots; with every slot taken it is refused with BUSY. The first call in a process first removes every
+ * leftover `nanoclaw-playground-*` container through `runner`, and every run waits for that before it
+ * starts its sandbox.
  *
  * The script and the runner share a user inside the sandbox, so the script can forge the runner's
  * output or kill it. That only lets it lie about its own run, which it controls anyway: every line
