@@ -430,15 +430,17 @@ export interface PlaygroundResult {
 }
 
 /**
- * Remove runs past the newest KEEP_RUNS. Only names this tool makes are touched, and only their
- * files; a run folder the agent has put anything else in is left alone.
+ * Remove runs past the newest KEEP_RUNS, never `finished`, the run whose results were just written: runs
+ * are named by when they started, so one that outlasts newer runs would otherwise be the oldest. Only
+ * names this tool makes are touched, and only their files; a run folder the agent has put anything else
+ * in is left alone.
  */
-function pruneRuns(results: AnchoredDir): void {
+function pruneRuns(results: AnchoredDir, finished: string): void {
   const runs = results
     .entries()
-    .filter((n) => RUN_RE.test(n))
+    .filter((n) => RUN_RE.test(n) && n !== finished)
     .sort();
-  for (const name of runs.slice(0, Math.max(0, runs.length - KEEP_RUNS))) {
+  for (const name of runs.slice(0, Math.max(0, runs.length - (KEEP_RUNS - 1)))) {
     try {
       const d = results.openDir(name);
       if (!d) continue;
@@ -510,7 +512,7 @@ export async function runPlayground(
       } finally {
         out.close();
       }
-      pruneRuns(results);
+      pruneRuns(results, run);
     } finally {
       results.close();
     }
