@@ -36,9 +36,10 @@ temporary folder, and starts a fresh container from the `nanoclaw-playground` im
 
 The image is Node 22 with its standard library, nothing else for the script, and ffmpeg for the
 runner. The script runs as `node /work/<entry>` with `/out` as its working folder, for the time
-limit (default 60 seconds, at most 1800), after which everything it started is killed. Only one run
-happens at a time. The host machine needs the memory to spare: a run can use 8 GB on top of the
-running agents.
+limit (default 60 seconds, at most 1800), after which everything it started is killed. Runs from
+every agent share `PLAYGROUND_SLOTS` slots (1 unless the operator sets more); with every slot taken
+the command is refused. The host machine needs the memory to spare: each run can use 8 GB on top of
+the running agents.
 
 The command returns at once with the run's name. Runs can last far longer than an `ncl` call waits,
 and holding the host's delivery loop that long would stall every agent's replies, so the result
@@ -127,6 +128,8 @@ PLAYGROUND_AGENT_GROUPS=<group-id>[,<group-id>...]
 ```
 
 `PLAYGROUND_IMAGE` and `PLAYGROUND_DOCKER_BIN` override the image tag and the docker binary.
+`PLAYGROUND_SLOTS` is how many runs may go at once across every agent, 1 by default; each slot needs
+8 GB of the host's memory to spare.
 
 ### 6. Mark the install reviewed and restart
 
@@ -164,7 +167,8 @@ run's folder, so faking only misleads about that run.
 
 - **"not allowed to use the playground"**: the group id is not in `PLAYGROUND_AGENT_GROUPS`.
 - **"Unable to find image"**: step 4 was not run on this host.
-- **"another playground run is in progress"**: one run at a time; ask again when it finishes.
+- **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when
+  one finishes.
 - **No frames**: the script must save them in its working folder (`/out`), not a subfolder, as
   `frame-NNNN.png`, PNG only. Stills over 1 MB are left out; they still go into the video.
 - **Video stops early**: it reached its 10 MB cap. Use a smaller frame, a lower `--fps`, or fewer
