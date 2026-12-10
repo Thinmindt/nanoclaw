@@ -310,13 +310,17 @@ describe('runPlayground', () => {
     expect(left.filter((n) => n !== 'mine')).toHaveLength(KEEP_RUNS);
   });
 
-  it('keeps the folder of a run that ends after newer runs, so its result still points at files', async () => {
+  it('keeps the folder of a run that ends after newer runs, through the next run to end too', async () => {
     const results = path.join(group, 'playground');
     for (let i = 0; i < KEEP_RUNS; i++)
       fs.mkdirSync(path.join(results, `2030-01-01T00-00-0${i}-000Z-00000${i}`), { recursive: true });
-    const run = '2026-01-01T00-00-00-000Z-abcdef';
-    await runPlayground(config, group, PROJECT, OPTS, { runner: async () => result(), run });
-    expect(fs.existsSync(path.join(results, run, 'log.txt'))).toBe(true);
+    const long = '2026-01-01T00-00-00-000Z-abcdef';
+    await runPlayground(config, group, PROJECT, OPTS, { runner: async () => result(), run: long });
+    await runPlayground(config, group, PROJECT, OPTS, {
+      runner: async () => result(),
+      run: '2031-01-01T00-00-00-000Z-abcdef',
+    });
+    expect(fs.existsSync(path.join(results, long, 'log.txt'))).toBe(true);
     expect(fs.readdirSync(results)).toHaveLength(KEEP_RUNS);
   });
 

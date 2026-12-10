@@ -430,17 +430,20 @@ export interface PlaygroundResult {
 }
 
 /**
- * Remove runs past the newest KEEP_RUNS, never `finished`, the run whose results were just written: runs
- * are named by when they started, so one that outlasts newer runs would otherwise be the oldest. Only
- * names this tool makes are touched, and only their files; a run folder the agent has put anything else
- * in is left alone.
+ * Remove runs past the newest KEEP_RUNS to finish. A run's folder is made and filled when it ends, so its
+ * modified time is its finish; runs in several slots end in a different order from the one they started
+ * in, which their names record, so ordering by name would remove a long run's results just after they
+ * were handed back. Only names this tool makes are touched, and only their files; a run folder the agent
+ * has put anything else in is left alone.
  */
-function pruneRuns(results: AnchoredDir, finished: string): void {
+function pruneRuns(results: AnchoredDir): void {
   const runs = results
     .entries()
-    .filter((n) => RUN_RE.test(n) && n !== finished)
-    .sort();
-  for (const name of runs.slice(0, Math.max(0, runs.length - (KEEP_RUNS - 1)))) {
+    .filter((n) => RUN_RE.test(n))
+    .map((n) => ({ n, finished: results.lstat(n).mtimeMs }))
+    .sort((a, b) => a.finished - b.finished || (a.n < b.n ? -1 : 1))
+    .map((r) => r.n);
+  for (const name of runs.slice(0, Math.max(0, runs.length - KEEP_RUNS))) {
     try {
       const d = results.openDir(name);
       if (!d) continue;
@@ -512,7 +515,7 @@ export async function runPlayground(
       } finally {
         out.close();
       }
-      pruneRuns(results, run);
+      pruneRuns(results);
     } finally {
       results.close();
     }
