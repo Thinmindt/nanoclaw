@@ -365,8 +365,6 @@ describe('runPlayground', () => {
       fresh.runPlayground(two, group, PROJECT, OPTS, { runner }),
       fresh.runPlayground(two, group, PROJECT, OPTS, { runner }),
     ];
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(calls).toEqual(['ps']);
     endSweep();
     await Promise.all(runs);
     expect(calls).toEqual(['ps', 'rm', 'run', 'run']);

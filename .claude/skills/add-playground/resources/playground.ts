@@ -41,8 +41,8 @@ register({
     'stills. Other files left in /out (a census, a contact sheet) come back too if they are .png, .json, ' +
     '.csv or .txt; anything else is dropped and named in the result. The command returns at ' +
     'once; when the run ends you get a message with the exit code, the last 4000 characters of output, ' +
-    'and where everything was saved. Runs from all agents share a few slots the operator sets; when ' +
-    'every slot is taken the command is refused, and you can try again when a run finishes.',
+    'and where everything was saved. Runs from all agents share the slots the operator sets (one by ' +
+    'default); when every slot is taken the command is refused, and you can try again when a run finishes.',
   parseArgs: (raw) => raw,
   handler: async (args, ctx) => {
     const config = loadPlaygroundConfig();
