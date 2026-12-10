@@ -32,6 +32,7 @@ import {
   sandboxArgs,
   type Runner,
 } from './playground-tool.js';
+import { AnchoredDir } from './anchored-dir.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const line = (o: unknown) => JSON.stringify(o);
@@ -53,7 +54,10 @@ beforeEach(() => {
   fs.writeFileSync(path.join(shared, 'engine.js'), '// engine\n');
   fs.writeFileSync(path.join(dir, 'secret.env'), 'TOKEN=x\n');
 });
-afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(dir, { recursive: true, force: true });
+});
 
 describe('readProject', () => {
   const roots = () => [
@@ -310,10 +314,19 @@ describe('runPlayground', () => {
     expect(left.filter((n) => n !== 'mine')).toHaveLength(KEEP_RUNS);
   });
 
-  it('keeps the folder of a run that ends after newer runs, through the next run to end too', async () => {
+  /** KEEP_RUNS run folders that started after any run a test makes, last written at `at`. */
+  function seedRuns(at: Date): string {
     const results = path.join(group, 'playground');
-    for (let i = 0; i < KEEP_RUNS; i++)
-      fs.mkdirSync(path.join(results, `2030-01-01T00-00-0${i}-000Z-00000${i}`), { recursive: true });
+    for (let i = 0; i < KEEP_RUNS; i++) {
+      const d = path.join(results, `2030-01-01T00-00-0${i}-000Z-00000${i}`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.utimesSync(d, at, at);
+    }
+    return results;
+  }
+
+  it('keeps the folder of a run that ends after newer runs, through the next run to end too', async () => {
+    const results = seedRuns(new Date(2020, 0, 1));
     const long = '2026-01-01T00-00-00-000Z-abcdef';
     await runPlayground(config, group, PROJECT, OPTS, { runner: async () => result(), run: long });
     await runPlayground(config, group, PROJECT, OPTS, {
@@ -321,7 +334,27 @@ describe('runPlayground', () => {
       run: '2031-01-01T00-00-00-000Z-abcdef',
     });
     expect(fs.existsSync(path.join(results, long, 'log.txt'))).toBe(true);
-    expect(fs.readdirSync(results)).toHaveLength(KEEP_RUNS);
+  });
+
+  it('keeps the folder a run just wrote when the clock has gone back past the other runs', async () => {
+    const results = seedRuns(new Date(Date.now() + 3_600_000));
+    const run = '2026-01-01T00-00-00-000Z-abcdef';
+    await runPlayground(config, group, PROJECT, OPTS, { runner: async () => result(), run });
+    expect(fs.existsSync(path.join(results, run, 'log.txt'))).toBe(true);
+  });
+
+  it('finishes a run whose agent removes a run folder while it prunes', async () => {
+    const results = seedRuns(new Date(2020, 0, 1));
+    const gone = '2030-01-01T00-00-00-000Z-000000';
+    const entries = AnchoredDir.prototype.entries;
+    vi.spyOn(AnchoredDir.prototype, 'entries').mockImplementation(function (this: AnchoredDir) {
+      const names = entries.call(this);
+      if (names.includes(gone)) fs.rmdirSync(path.join(results, gone));
+      return names;
+    });
+    const run = '2026-01-01T00-00-00-000Z-abcdef';
+    await runPlayground(config, group, PROJECT, OPTS, { runner: async () => result(), run });
+    expect(fs.existsSync(path.join(results, run, 'log.txt'))).toBe(true);
   });
 
   it('removes a container the run left behind when it fails', async () => {

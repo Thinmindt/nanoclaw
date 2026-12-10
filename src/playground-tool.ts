@@ -430,20 +430,27 @@ export interface PlaygroundResult {
 }
 
 /**
- * Remove runs past the newest KEEP_RUNS to finish. A run's folder is made and filled when it ends, so its
- * modified time is its finish; runs in several slots end in a different order from the one they started
- * in, which their names record, so ordering by name would remove a long run's results just after they
- * were handed back. Only names this tool makes are touched, and only their files; a run folder the agent
- * has put anything else in is left alone.
+ * Keep `finished`, the run whose results were just written, and the newest KEEP_RUNS - 1 others to finish.
+ * A run's folder is made and filled when it ends, so its modified time is its finish; runs in several
+ * slots end in a different order from the one they started in, which their names record, so ordering by
+ * name would remove a long run's results just after they were handed back. `finished` is kept by name
+ * because the clock can step back. Only names this tool makes are touched, and only their files; a run
+ * folder the agent has put anything else in is left alone.
  */
-function pruneRuns(results: AnchoredDir): void {
+function pruneRuns(results: AnchoredDir, finished: string): void {
   const runs = results
     .entries()
-    .filter((n) => RUN_RE.test(n))
-    .map((n) => ({ n, finished: results.lstat(n).mtimeMs }))
-    .sort((a, b) => a.finished - b.finished || (a.n < b.n ? -1 : 1))
+    .filter((n) => RUN_RE.test(n) && n !== finished)
+    .flatMap((n) => {
+      try {
+        return [{ n, ended: results.lstat(n).mtimeMs }];
+      } catch {
+        return []; // Removed by the agent since the listing.
+      }
+    })
+    .sort((a, b) => a.ended - b.ended || (a.n < b.n ? -1 : 1))
     .map((r) => r.n);
-  for (const name of runs.slice(0, Math.max(0, runs.length - KEEP_RUNS))) {
+  for (const name of runs.slice(0, Math.max(0, runs.length - (KEEP_RUNS - 1)))) {
     try {
       const d = results.openDir(name);
       if (!d) continue;
@@ -515,7 +522,7 @@ export async function runPlayground(
       } finally {
         out.close();
       }
-      pruneRuns(results);
+      pruneRuns(results, run);
     } finally {
       results.close();
     }
