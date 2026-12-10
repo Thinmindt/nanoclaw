@@ -20,12 +20,9 @@ import {
   AGENT_DIR,
   type ProjectRoot,
   readProject,
-  removeLeftoverSandboxes,
   runPlayground,
 } from '../../playground-tool.js';
 import { register } from '../registry.js';
-
-let leftoversRemoved = false;
 
 register({
   name: 'playground-run',
@@ -44,7 +41,8 @@ register({
     'stills. Other files left in /out (a census, a contact sheet) come back too if they are .png, .json, ' +
     '.csv or .txt; anything else is dropped and named in the result. The command returns at ' +
     'once; when the run ends you get a message with the exit code, the last 4000 characters of output, ' +
-    'and where everything was saved. One run at a time.',
+    'and where everything was saved. Runs from all agents share a few slots the operator sets; when ' +
+    'every slot is taken the command is refused, and you can try again when a run finishes.',
   parseArgs: (raw) => raw,
   handler: async (args, ctx) => {
     const config = loadPlaygroundConfig();
@@ -63,7 +61,7 @@ register({
     const row = await getContainerConfig(group.id);
     const mounts = row ? validateAdditionalMounts(configFromDb(row, group).additionalMounts, group.name) : [];
     const roots: ProjectRoot[] = [{ containerPath: AGENT_DIR, hostPath: groupDir }, ...mounts];
-    if (playgroundBusy()) throw new Error(BUSY);
+    if (playgroundBusy(config)) throw new Error(BUSY);
     const project = readProject(roots, a.dir);
     const opts = {
       entry: parseEntry(a.entry, project),
@@ -71,12 +69,6 @@ register({
       fps: parseFps(a.fps),
       args: parseScriptArgs(a.args),
     };
-    if (!leftoversRemoved) {
-      leftoversRemoved = true;
-      await removeLeftoverSandboxes(config).catch((err: unknown) =>
-        log.warn('Could not remove leftover playground sandboxes', { err }),
-      );
-    }
     const run = newRunId();
     const sessionId = ctx.sessionId;
     // Runs last up to 30 minutes, far longer than an `ncl` call waits or the delivery poll may be

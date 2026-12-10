@@ -17,6 +17,7 @@ import path from 'path';
 import { AnchoredDir } from './anchored-dir.js';
 import { CONTAINER_RUNTIME_BIN } from './container-runtime.js';
 import { readEnvFile } from './env.js';
+import { log } from './log.js';
 
 const DEFAULT_IMAGE = 'nanoclaw-playground:latest';
 const DEFAULT_TIMEOUT_S = 60;
@@ -57,10 +58,12 @@ export interface PlaygroundConfig {
   agentGroups: Set<string>;
   image: string;
   dockerBin: string;
+  /** How many runs may go at once, across every agent. */
+  slots: number;
 }
 
 export function loadPlaygroundConfig(): PlaygroundConfig | null {
-  const keys = ['PLAYGROUND_AGENT_GROUPS', 'PLAYGROUND_IMAGE', 'PLAYGROUND_DOCKER_BIN'];
+  const keys = ['PLAYGROUND_AGENT_GROUPS', 'PLAYGROUND_IMAGE', 'PLAYGROUND_DOCKER_BIN', 'PLAYGROUND_SLOTS'];
   const file = readEnvFile(keys);
   const get = (k: string) => process.env[k] || file[k];
   const groups = (get('PLAYGROUND_AGENT_GROUPS') ?? '')
@@ -68,10 +71,14 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
     .map((s) => s.trim())
     .filter(Boolean);
   if (groups.length === 0) return null;
+  // A value that is not a whole number compares false against every count, which would lift the limit.
+  const slots = Number(get('PLAYGROUND_SLOTS') || 1);
+  if (!Number.isInteger(slots)) throw new Error('PLAYGROUND_SLOTS must be a whole number');
   return {
     agentGroups: new Set(groups),
     image: get('PLAYGROUND_IMAGE') || DEFAULT_IMAGE,
     dockerBin: get('PLAYGROUND_DOCKER_BIN') || CONTAINER_RUNTIME_BIN,
+    slots,
   };
 }
 
@@ -367,22 +374,28 @@ const defaultRunner: Runner = (bin, args, timeoutMs) =>
     });
   });
 
-let running = false;
-export const BUSY = 'Another playground run is in progress; try again when it finishes.';
+let running = 0;
+export const BUSY = 'Every playground slot is taken by another run; try again when one finishes.';
 
 /**
  * Remove sandboxes a previous host process left running: their results have nowhere to go, and each
- * holds up to 8 GB until its own time limit. Called once, before this process's first run.
+ * holds up to 8 GB until its own time limit.
  */
-export async function removeLeftoverSandboxes(config: PlaygroundConfig, runner: Runner = defaultRunner): Promise<void> {
+async function removeLeftoverSandboxes(config: PlaygroundConfig, runner: Runner): Promise<void> {
   const out = await runner(config.dockerBin, ['ps', '-aq', '--filter', 'name=^nanoclaw-playground-'], 30_000);
   const ids = out.split('\n').filter((id) => /^[0-9a-f]{12,64}$/.test(id));
   if (ids.length) await runner(config.dockerBin, ['rm', '-f', ...ids], 30_000);
 }
 
-/** True while a run is in progress; only one runs at a time. */
-export function playgroundBusy(): boolean {
-  return running;
+/**
+ * The leftover sweep, started by this process's first run. Every run waits for it before starting its
+ * sandbox, so a run that starts while the sweep is going is not swept away.
+ */
+let leftoverSweep: Promise<void> | undefined;
+
+/** True while every slot holds a run. */
+export function playgroundBusy(config: PlaygroundConfig): boolean {
+  return running >= config.slots;
 }
 
 export function newRunId(): string {
@@ -441,7 +454,8 @@ function pruneRuns(results: AnchoredDir): void {
 }
 
 /**
- * Run one project and write its results to `<groupDir>/playground/<run>/`. One run at a time.
+ * Run one project and write its results to `<groupDir>/playground/<run>/`, in one of the configured
+ * slots; with every slot taken it is refused with BUSY.
  *
  * The script and the runner share a user inside the sandbox, so the script can forge the runner's
  * output or kill it. That only lets it lie about its own run, which it controls anyway: every line
@@ -454,10 +468,14 @@ export async function runPlayground(
   opts: RunOptions,
   { runner = defaultRunner, run = newRunId() }: { runner?: Runner; run?: string } = {},
 ): Promise<PlaygroundResult> {
-  if (running) throw new Error(BUSY);
+  if (playgroundBusy(config)) throw new Error(BUSY);
+  running++;
   let tmp: string | undefined;
   try {
-    running = true;
+    leftoverSweep ??= removeLeftoverSandboxes(config, runner).catch((err: unknown) =>
+      log.warn('Could not remove leftover playground sandboxes', { err }),
+    );
+    await leftoverSweep;
     const name = `nanoclaw-playground-${run.toLowerCase()}`;
     // mkdtemp makes the folder 0700, so other host users can't read the copy; the sandbox reaches the
     // project through its bind mount, which needs only the project folder itself to be readable.
@@ -508,6 +526,6 @@ export async function runPlayground(
     };
   } finally {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
-    running = false;
+    running--;
   }
 }

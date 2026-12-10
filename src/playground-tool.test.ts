@@ -7,11 +7,16 @@ import os from 'os';
 import path from 'path';
 import { execFileSync } from 'child_process';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Hermetic: never read the install's real .env.
+vi.mock('./env.js', () => ({ readEnvFile: () => ({}) }));
 
 import {
+  BUSY,
   formatPlaygroundResult,
   KEEP_RUNS,
+  loadPlaygroundConfig,
   MAX_OUTPUT_FILES,
   MAX_PROJECT_FILE_BYTES,
   MAX_STILLS,
@@ -21,6 +26,7 @@ import {
   parseScriptArgs,
   parseRunnerOutput,
   parseTimeout,
+  playgroundBusy,
   readProject,
   runPlayground,
   sandboxArgs,
@@ -215,10 +221,33 @@ describe('parseRunnerOutput', () => {
   });
 });
 
+describe('loadPlaygroundConfig', () => {
+  afterEach(() => {
+    delete process.env.PLAYGROUND_AGENT_GROUPS;
+    delete process.env.PLAYGROUND_SLOTS;
+  });
+
+  it('takes the slot count from PLAYGROUND_SLOTS, 1 when unset, and refuses one that is not a whole number', () => {
+    process.env.PLAYGROUND_AGENT_GROUPS = 'ag';
+    expect(loadPlaygroundConfig()?.slots).toBe(1);
+    process.env.PLAYGROUND_SLOTS = '3';
+    expect(loadPlaygroundConfig()?.slots).toBe(3);
+    process.env.PLAYGROUND_SLOTS = 'two';
+    expect(() => loadPlaygroundConfig()).toThrow(/PLAYGROUND_SLOTS/);
+  });
+});
+
 describe('runPlayground', () => {
   const OPTS = { entry: 'main.js', timeoutS: 5, fps: 30, args: [] };
   const PROJECT = [{ rel: 'main.js', data: Buffer.from('x') }];
-  const config = { agentGroups: new Set(['ag']), image: 'img', dockerBin: 'docker' };
+  const config = { agentGroups: new Set(['ag']), image: 'img', dockerBin: 'docker', slots: 1 };
+
+  // A process's first run sweeps leftover sandboxes; it happens here, so each test's runner sees only its own run.
+  beforeAll(async () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'playground-sweep-'));
+    await runPlayground(config, d, PROJECT, OPTS, { runner: async () => result() });
+    fs.rmSync(d, { recursive: true, force: true });
+  });
 
   it('runs a host-owned copy of the project and writes the results into the agent folder', async () => {
     let mounted = '';
@@ -289,5 +318,57 @@ describe('runPlayground', () => {
     await expect(runPlayground(config, group, PROJECT, OPTS, { runner })).rejects.toThrow(/killed/);
     expect(calls[1].slice(0, 2)).toEqual(['rm', '-f']);
     expect(calls[1][2]).toBe(calls[0][calls[0].indexOf('--name') + 1]);
+  });
+
+  it('runs as many at once as there are slots and refuses the next with BUSY', async () => {
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const runner: Runner = async () => {
+      await held;
+      return result();
+    };
+    const two = { ...config, slots: 2 };
+    const runs = [
+      runPlayground(two, group, PROJECT, OPTS, { runner }),
+      runPlayground(two, group, PROJECT, OPTS, { runner }),
+    ];
+    expect(playgroundBusy(two)).toBe(true);
+    await expect(runPlayground(two, group, PROJECT, OPTS, { runner })).rejects.toThrow(BUSY);
+    finish();
+    await Promise.all(runs);
+  });
+
+  it('frees the slot of a run that fails', async () => {
+    const failing: Runner = async () => {
+      throw new Error('killed');
+    };
+    await expect(runPlayground(config, group, PROJECT, OPTS, { runner: failing })).rejects.toThrow(/killed/);
+    await expect(runPlayground(config, group, PROJECT, OPTS, { runner: async () => result() })).resolves.toMatchObject({
+      exit: 0,
+    });
+  });
+
+  it('starts no sandbox until the leftover sweep is done, so a run begun during it is not swept away', async () => {
+    vi.resetModules();
+    const fresh = await import('./playground-tool.js');
+    let endSweep!: () => void;
+    const sweeping = new Promise<void>((resolve) => (endSweep = resolve));
+    const calls: string[] = [];
+    const runner: Runner = async (_bin, args) => {
+      calls.push(args[0]);
+      if (args[0] !== 'ps') return result();
+      await sweeping;
+      return 'abcdef012345\n';
+    };
+    const two = { ...config, slots: 2 };
+    const runs = [
+      fresh.runPlayground(two, group, PROJECT, OPTS, { runner }),
+      fresh.runPlayground(two, group, PROJECT, OPTS, { runner }),
+    ];
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(calls).toEqual(['ps']);
+    endSweep();
+    await Promise.all(runs);
+    expect(calls).toEqual(['ps', 'rm', 'run', 'run']);
   });
 });
