@@ -45,6 +45,10 @@ export interface MessageRetry {
   id: string;
   tries: number;
   processAfter: string | null;
+  /** The message's route and content, for the notice the sweep leaves when it gives the message up. */
+  channelType: string | null;
+  platformId: string | null;
+  content: string;
 }
 
 export interface ProcessingClaim {

@@ -39,8 +39,9 @@ import { log } from './log.js';
 import { heartbeatPath, withExistingMailboxSession } from './session-manager.js';
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
 import { requestWake } from './request-wake.js';
+import { failureNotice } from './delivery.js';
 import type { Session } from './types.js';
-import type { ContainerState, InboundMailbox, OutboundMailbox } from './mailbox/index.js';
+import type { ContainerState, InboundMailbox, MessageRetry, OutboundMailbox } from './mailbox/index.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -196,7 +197,7 @@ async function maintainSessionMailbox(
     await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId);
   }
   if (!alive) {
-    resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
+    await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
   }
 
   // MODULE-HOOK:scheduling-recurrence:start
@@ -290,7 +291,7 @@ async function enforceRunningContainerSla(
       log.warn('Killing container past absolute ceiling', { ...fields, claimsInFlight: gatedClaims.length });
     }
     killContainer(session.id, 'absolute-ceiling');
-    resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
+    await resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
     return;
   }
 
@@ -301,7 +302,7 @@ async function enforceRunningContainerSla(
     toleranceMs: decision.toleranceMs,
   });
   killContainer(session.id, 'claim-stuck');
-  resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
+  await resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
 }
 
 export function _resetStuckProcessingRowsForTesting(
@@ -309,16 +310,16 @@ export function _resetStuckProcessingRowsForTesting(
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): void {
-  resetStuckProcessingRows(inDb, outDb, session, reason);
+): Promise<void> {
+  return resetStuckProcessingRows(inDb, outDb, session, reason);
 }
 
-function resetStuckProcessingRows(
+async function resetStuckProcessingRows(
   inDb: InboundMailbox,
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): void {
+): Promise<void> {
   const claims = outDb.getProcessingClaims();
   const now = Date.now();
   for (const { messageId } of claims) {
@@ -337,6 +338,7 @@ function resetStuckProcessingRows(
         sessionId: session.id,
         reason,
       });
+      await noticeGiveUp(inDb, session, msg, reason);
     } else {
       const backoffMs = BACKOFF_BASE_MS * Math.pow(2, msg.tries);
       const backoffSec = Math.floor(backoffMs / 1000);
@@ -361,5 +363,19 @@ function resetStuckProcessingRows(
     }
   } catch (err) {
     log.warn('Failed to clear orphan processing claims', { sessionId: session.id, err });
+  }
+}
+
+/**
+ * Never throws. Leaves the session one line about a message the sweep gave up on, unless that message was itself
+ * such a line: a notice is never the subject of a notice.
+ */
+async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
+  const text = `Not answered: the message from ${msg.channelType}/${msg.platformId} was given up after ${msg.tries} tries (${reason}).`;
+  try {
+    if (JSON.parse(msg.content).failureNotice === true) return;
+    await inDb.insertMessage(failureNotice(session.agent_group_id, text));
+  } catch (err) {
+    log.warn('Failed to tell the session a row was given up', { messageId: msg.id, sessionId: session.id, err });
   }
 }
