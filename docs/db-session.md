@@ -78,7 +78,7 @@ CREATE TABLE delivered (
 
 Writer: `markDelivered()` / `markDeliveryFailed()` in `src/mailbox/sqlite/session-db.ts`. Older session DBs are brought up to schema lazily by `migrateDeliveredTable()`.
 
-A `failed` row is one the host gave up on: after three failed sends, or at once when no send can deliver it (no delivery adapter, or no channel or address). Each leaves the sending session one line in `messages_in` naming the destination, the attempt count and the error: a `chat` row from sender `system` with `trigger = 0`, so it wakes nothing ([architecture.md](architecture.md#a-message-given-up-on)).
+A `failed` row is one the host gave up on. After three failed sends, or at once when no send can deliver it (no delivery adapter, or no channel or address), the sending session gets one line in `messages_in` naming the message, the destination, the attempt count and the error: a `chat` row from sender `system` with `trigger = 0`, so it wakes nothing. A read-only run's refused send (its own notice) and a parked send that never settles (`OVERDUE_GIVE_UP_MS`, no line) are also `failed` ([architecture.md](architecture.md#a-message-given-up-on)).
 
 ### 2.3 `destinations`
 
