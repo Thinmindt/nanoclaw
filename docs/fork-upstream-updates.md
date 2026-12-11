@@ -82,12 +82,13 @@ first real run.
 - **When each item is done.** An item that needs the new code on live before the host starts is done by hand
   with the host down, as the updater does it: it stops the service and drains the containers
   (`scripts/update/transaction.ts:1019-1021`), resets (`:1024`) and starts the host only after the items
-  (`:1084-1085`). Run `deploy-live --no-restart`, then stop the service and this install's agent containers,
-  which the host's own stop leaves running (`scripts/update/service.ts:395-397`; the drain's filter is the
-  install label, `:417-419`). Do the item, then start the host with `setup/lib/restart.sh` from the live checkout,
-  whatever `deploy-live` planned: it restarts the service and waits for the new host
-  (`setup/lib/restart.sh:59`, `:94-96`). Every other item is done before the merge or after the deploy, and its
-  line says which.
+  (`:1084-1085`). In the same order: stop the service, then this install's agent containers, which the host's
+  own stop leaves running (`scripts/update/service.ts:395-397`; the drain's filter is the install label,
+  `:417-419`). Then run `deploy-live --no-restart`, which needs no running host, do the item, and start the host
+  with `setup/lib/restart.sh` from the live checkout, whatever `deploy-live` planned: it restarts the service and
+  waits for the new host (`setup/lib/restart.sh:59`, `:94-96`). If `deploy-live` stops before it fast-forwards,
+  the checkout is unchanged and the same script starts the old host; if a step fails after, follow the way back
+  it prints first. Every other item is done before the merge or after the deploy, and its line says which.
 - **Merge commit only, never squash or rebase.** Stable measures the fork's upstream history by
   `git merge-base HEAD <upstream>/main` (`scripts/update/channel.ts:184`). A squash or rebase leaves no upstream
   commit in the fork's history, so the merge-base stays where it was and the next run takes the merged release
