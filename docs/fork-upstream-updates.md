@@ -39,6 +39,9 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
 
 ## Running an update
 
+No update has gone through these steps yet: they, and the timing of breaking items below, are untried until the
+first real run.
+
 1. **Use a clone of the fork at `origin/main`, never the live checkout.** A run adds a backup branch, a tag and
    a staging worktree to the repository it runs in (`scripts/update/transaction.ts:340-342`) until `abandon`
    removes them (`:1202-1204`). The clone needs:
@@ -76,12 +79,15 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
   `git diff --unified=0 origin/main...<branch> -- CHANGELOG.md` and finds one checklist line for each. That is
   the `requirements` list (`scripts/update/transaction.ts:235-240`, `:301`), because the run measured from the
   clone's `HEAD` at prepare (`:325`), the pull request's merge-base with `main`.
-- **When each item is done.** An item that needs the new code on live before the host starts is done with the
-  host down, as the updater does it: it stops the service (`scripts/update/transaction.ts:1019`), resets
-  (`:1024`) and starts the host only after the items (`:1084-1085`). Run `deploy-live --no-restart`, stop the
-  service, do the item, then run `deploy-live --from <base>`, whose restart starts the stopped service and waits
-  for the new host (`setup/lib/restart.sh:59`, `:94-96`). Every other item is done before the merge or after the
-  deploy, and its line says which.
+- **When each item is done.** An item that needs the new code on live before the host starts is done by hand
+  with the host down, as the updater does it: it stops the service and drains the containers
+  (`scripts/update/transaction.ts:1019-1021`), resets (`:1024`) and starts the host only after the items
+  (`:1084-1085`). Run `deploy-live --no-restart`, then stop the service and this install's agent containers,
+  which the host's own stop leaves running (`scripts/update/service.ts:395-397`; the drain's filter is the
+  install label, `:417-419`). Do the item, then start the host with `setup/lib/restart.sh` from the live checkout,
+  whatever `deploy-live` planned: it restarts the service and waits for the new host
+  (`setup/lib/restart.sh:59`, `:94-96`). Every other item is done before the merge or after the deploy, and its
+  line says which.
 - **Merge commit only, never squash or rebase.** Stable measures the fork's upstream history by
   `git merge-base HEAD <upstream>/main` (`scripts/update/channel.ts:184`). A squash or rebase leaves no upstream
   commit in the fork's history, so the merge-base stays where it was and the next run takes the merged release
@@ -118,8 +124,7 @@ cutover and finish would have done:
   host exits at start (`src/upgrade-state.ts:159`, `:218`); the stamp is the step `docs/upgrade-recovery.md:53-61`
   asks of any upgrade flow of one's own.
 - It restarts when it built, through `setup/lib/restart.sh`, which waits for a response from the new host
-  (`:94-96`). With `--no-restart` it holds the restart and prints the `deploy-live --from <base>` that finishes
-  it.
+  (`:94-96`). With `--no-restart` it still builds and stamps but leaves the old host running.
 
 What cutover and finish do that it does not: the mutable-state snapshot and automatic rollback
 (`scripts/update/transaction.ts:1022`, `:1038`), draining agent containers before the change (`:1021`; running
