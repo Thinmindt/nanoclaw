@@ -23,7 +23,9 @@ The skill extracts `scripts/` from the upstream remote's `main` with `git archiv
 controller, never the checkout's own (`.claude/skills/update-nanoclaw/SKILL.md:88`, `:102-104`). A change to
 this fork's `scripts/` therefore never runs in an update; only the fork's tests reach it. A fix to the updater
 belongs upstream. Each run executes upstream's controller as it is that day, so check its phase names against
-this page before relying on them.
+this page before relying on them. The fork's `scripts/skill-apply.ts` and `scripts/update-skills.ts` differ from
+upstream's (the fork's registry-remote rule, `scripts/registry-remote.ts`), so this page cites upstream's copy of
+those two at `7189cc58`, the upstream commit the fork last merged.
 
 ## The channel
 
@@ -42,9 +44,11 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
    removes them (`:1202-1204`). The clone needs:
    - `node_modules` (`pnpm install --frozen-lockfile`), so `pnpm exec tsx` can start the controller
      (`.claude/skills/update-nanoclaw/SKILL.md:102-104`);
-   - `origin` set to the fork, as `git clone` leaves it: the refresh copies `add-discord`'s files from the
-     first remote that carries `channels`, origin first (`.claude/skills/add-discord/SKILL.md:33-36`). The
-     skill adds the `upstream` remote itself when it is missing (`.claude/skills/update-nanoclaw/SKILL.md:47-58`);
+   - `origin` set to the fork, as `git clone` leaves it, and no `NANOCLAW_REGISTRY_REMOTE` or
+     `NANOCLAW_CHANNELS_REMOTE` exported that names another remote: upstream's refresh takes the exported name
+     first, else the first remote that carries `channels`, origin first (upstream's `scripts/update-skills.ts:205-225`),
+     and `add-discord` copies its files from that remote's `channels` (`.claude/skills/add-discord/SKILL.md:23-27`).
+     The skill adds the `upstream` remote itself when it is missing (`.claude/skills/update-nanoclaw/SKILL.md:47-58`);
    - network access, for those fetches;
    - a `.env` with `NANOCLAW_GATEWAY_PROVIDER` set as on live. When gateway code changed, `validate` selects a
      gateway (`scripts/update/transaction.ts:511-523`) from that key in the clone's `.env`
@@ -57,7 +61,7 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
    `[BREAKING]` line the merged range adds to `CHANGELOG.md` (`:235-240`, `:301`).
 4. **Push and open the pull request.** The staging branch is `update-nanoclaw/<id>`
    (`scripts/update/transaction.ts:334`), holding the upstream merge (`:369`), the payload refresh commit
-   (`:499`) and, when gateway code changed, the gateway commit (`:539`). Push it to the fork as a `feature/*`
+   (`:499`) and, when gateway code or the selected gateway's skill changed, the gateway commit (`:539`). Push it to the fork as a `feature/*`
    branch and open the pull request against the fork's `main`.
 5. **Then `abandon`.** It deletes the staging branch (`scripts/update/transaction.ts:1202`, `:1120`), so it comes
    after the push, never before.
@@ -65,10 +69,17 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
 ## The pull request
 
 - **The breaking-items checklist.** One line per `requirements` entry from step 3, each marked done or not
-  applicable, with what was done on live. The reviewer checks the list against the `status` output before
-  merging. The updater's own gate needs cutover (`ack` at `scripts/update/transaction.ts:1052`, `finish` at
-  `:1067`), and the next run measures from the checkout's new `HEAD` (`:325`, `:301`), so after the merge nothing
-  lists these items again.
+  applicable, with what was done on live. The updater's own gate needs cutover (`ack` at
+  `scripts/update/transaction.ts:1052`, `finish` at `:1067`), and the next run measures from the checkout's new
+  `HEAD` (`:325`, `:301`), so after the merge nothing lists these items again.
+- **The reviewer's check.** Before merging, the reviewer lists the `+` lines containing `[BREAKING]` in
+  `git diff --unified=0 origin/main...<branch> -- CHANGELOG.md` and finds one checklist line for each. That is
+  the `requirements` list (`scripts/update/transaction.ts:235-240`, `:301`), because the run measured from the
+  clone's `HEAD` at prepare (`:325`), the pull request's merge-base with `main`.
+- **When each item is done.** An item that needs the new code on live before the host starts (the updater
+  does these after the reset and before the start, `scripts/update/transaction.ts:1024`, `:1084-1085`) is done
+  between `deploy-live --no-restart` and `deploy-live --from <base>`, which builds again, stamps and restarts.
+  Every other item is done before the merge or after the deploy, and its line says which.
 - **Merge commit only, never squash or rebase.** Stable measures the fork's upstream history by
   `git merge-base HEAD <upstream>/main` (`scripts/update/channel.ts:184`). A squash or rebase leaves no upstream
   commit in the fork's history, so the merge-base stays where it was and the next run takes the merged release
@@ -77,9 +88,9 @@ asks whether to switch to edge (`.claude/skills/update-nanoclaw/SKILL.md:115-119
 ## Payload twins
 
 The refresh copies each skill's payload over the installed file, with no merge: in refresh mode every copy
-applies (`scripts/skill-apply.ts:181-182`), from the registry branch or from the skill's own folder
-(`:676-698`). It refreshes every installed channel and provider, found from the barrel imports
-(`scripts/update-skills.ts:169-198`), and the selected gateway when gateway code or that gateway's own skill
+applies (upstream's `scripts/skill-apply.ts:181-182`), from the registry branch or from the skill's own folder
+(`:698-723`). It refreshes every installed channel and provider, found from the barrel imports
+(upstream's `scripts/update-skills.ts:173-202`), and the selected gateway when gateway code or that gateway's own skill
 changed (`scripts/update/transaction.ts:504-539`). On this fork that is `add-discord` (`src/channels/index.ts:10`),
 `add-codex` (`src/providers/index.ts:7`) and `add-onecli`, the gateway the fork runs.
 
@@ -105,7 +116,8 @@ cutover and finish would have done:
   host exits at start (`src/upgrade-state.ts:159`, `:218`); the stamp is the step `docs/upgrade-recovery.md:53-61`
   asks of any upgrade flow of one's own.
 - It restarts when it built, through `setup/lib/restart.sh`, which waits for a response from the new host
-  (`:94-96`).
+  (`:94-96`). With `--no-restart` it holds the restart and prints the `deploy-live --from <base>` that finishes
+  it.
 
 What cutover and finish do that it does not: the mutable-state snapshot and automatic rollback
 (`scripts/update/transaction.ts:1022`, `:1038`), draining agent containers before the change (`:1021`; running
