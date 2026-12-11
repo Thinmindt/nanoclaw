@@ -78,6 +78,8 @@ CREATE TABLE delivered (
 
 Writer: `markDelivered()` / `markDeliveryFailed()` in `src/mailbox/sqlite/session-db.ts`. Older session DBs are brought up to schema lazily by `migrateDeliveredTable()`.
 
+A `failed` row is one the host gave up on: after three failed sends, or at once when no send can deliver it (no delivery adapter, or no channel or address). Each leaves the sending session one line in `messages_in` naming the destination, the attempt count and the error: a `chat` row from sender `system` with `trigger = 0`, so it wakes nothing ([architecture.md](architecture.md#a-message-given-up-on)).
+
 ### 2.3 `destinations`
 
 Projection of the central `agent_destinations` table (see [db-central.md §1.10](db-central.md#110-agent_destinations)) for this session's agent. The container resolves `to="name"` against this table; if the row is absent, the send is rejected as `unknown destination`.

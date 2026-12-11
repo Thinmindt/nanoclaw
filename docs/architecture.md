@@ -514,7 +514,7 @@ reads that and mirrors completion back.
 - **pending**: Host writes the `messages_in` row. Ready to be picked up (if `process_after` is null or past).
 - **processing**: Agent-runner upserts a `processing_ack` row (`status = 'processing'`) when it claims the message. Subsequent polls skip any id already in `processing_ack`, so it isn't re-picked.
 - **completed**: Agent-runner sets `processing_ack.status = 'completed'` once the turn that carried the message produced a result or a terminal failure status. A provider error in a turn that sent nothing leaves the row `processing`, so the host retries it after it kills the container ([db-session.md §4.2](db-session.md#42-processing_ack)); either way, on a chat route, the error is surfaced to the user as an error chat message in `messages_out`. The host's `applyProcessingAcks` copies it onto `messages_in.status`.
-- **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container.
+- **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container. The sweep then leaves the session one line naming the message's route and the reason (see [A message given up on](#a-message-given-up-on)).
 
 **Liveness / stale detection**: The container touches a `/workspace/.heartbeat` file rather
 than writing the DB. The host sweep watches that mtime (widening its tolerance when
@@ -536,6 +536,12 @@ Retries use `process_after` with exponential backoff. Each retry increments `tri
 The host computes this — not the agent-runner. When the host detects a stale `processing` message or the container exits with an error, it increments `tries`, computes the next `process_after`, and resets status to `pending`.
 
 **Output-sent protection**: If messages_out already has delivered rows for a batch, don't retry (prevents duplicate messages to user).
+
+### A message given up on
+
+The host gives up on a message in three places: the sweep, at its last retry of an inbound message; delivery, after the third failed send of an outbound row; and delivery again, at once, for an outbound row no send can deliver (no delivery adapter, or no channel or address). Each marks the row `failed` and then leaves the session one line saying so: a `chat` row in `messages_in` from sender `system`, with `trigger = 0` and the content flag `failureNotice`. The line names the route and the reason, or for an outbound row the destination, the attempt count and the error. For an outbound row the session is the one that sent it.
+
+The line never wakes the session: no wake is requested and a `trigger = 0` row starts no turn, so the agent reads it on its next real turn and a notice can never start a chain. The `failureNotice` flag keeps the runner from taking a reply route from it, and the sweep leaves no line about a notice it gave up on. If the line cannot be written, the host logs that and the row stays `failed`.
 
 ### Host Polling
 
