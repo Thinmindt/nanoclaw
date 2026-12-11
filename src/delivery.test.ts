@@ -47,6 +47,7 @@ import { getDeliveredIds } from './mailbox/sqlite/session-db.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
 import { resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
 import {
+  _resetDeliveryStateForTesting,
   deliverSessionMessages,
   registerDeliveryBatchPreview,
   registerPostDeliveryHook,
@@ -358,6 +359,149 @@ describe('deliverSessionMessages — retry and permanent failure', () => {
     // Attempt 3 — not called, message already delivered
     await deliverSessionMessages(session);
     expect(callCount).toBe(2);
+  });
+});
+
+describe('deliverSessionMessages — a row given up on tells its sender', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** The failure notices in a session's inbound mailbox. */
+  function notices(sessionId: string): Array<{ kind: string; trigger: number; content: Record<string, unknown> }> {
+    const db = openInboundDb('ag-1', sessionId);
+    const rows = db
+      .prepare("SELECT kind, trigger, content FROM messages_in WHERE json_extract(content, '$.failureNotice') = 1")
+      .all() as Array<{ kind: string; trigger: number; content: string }>;
+    db.close();
+    return rows.map((row) => ({ ...row, content: JSON.parse(row.content) }));
+  }
+
+  function deliveryStatus(sessionId: string, msgId: string): string | undefined {
+    const db = openInboundDb('ag-1', sessionId);
+    const row = db.prepare('SELECT status FROM delivered WHERE message_out_id = ?').get(msgId) as
+      { status: string } | undefined;
+    db.close();
+    return row?.status;
+  }
+
+  /** Makes the next call of one mailbox method throw, once. */
+  function failOnce(method: string): { mockRestore(): void } {
+    const store = getAgentMailbox();
+    const open = store.session.bind(store);
+    let failNext = true;
+    return vi.spyOn(store, 'session').mockImplementation(((key: never, action: (m: object) => unknown) =>
+      open(key, (mailbox) =>
+        action(
+          new Proxy(mailbox, {
+            get: (target, prop) =>
+              prop === method && failNext
+                ? () => {
+                    failNext = false;
+                    throw new Error('database is locked');
+                  }
+                : Reflect.get(target, prop),
+          }),
+        ),
+      )) as never);
+  }
+
+  async function sessionWithFailingRow(msgId: string) {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    insertOutbound('ag-1', session.id, msgId, 'doomed');
+    setDeliveryAdapter({
+      async deliver(_ct, _pid, _tid, _kind, content) {
+        if (content.includes('doomed')) throw new Error('network timeout');
+        return 'plat-ok';
+      },
+    });
+    return session;
+  }
+
+  it('a delivery give-up leaves one notice that wakes nothing; a delivered row leaves none', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    insertOutbound('ag-1', session.id, 'out-ok', 'fine');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 4; tick++) await deliverSessionMessages(session);
+
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(deliveryStatus(session.id, 'out-ok')).toBe('delivered');
+    expect(notices(session.id)).toEqual([
+      {
+        kind: 'chat',
+        trigger: 0,
+        content: expect.objectContaining({
+          sender: 'system',
+          text: expect.stringMatching(/telegram\/telegram:123.*attempts: 3.*network timeout/),
+        }),
+      },
+    ]);
+  });
+
+  it('a give-up whose failed mark is not recorded leaves no notice until a later tick records it', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+
+    const failing = failOnce('markDeliveryFailed');
+    await deliverSessionMessages(session);
+    failing.mockRestore();
+    expect(notices(session.id)).toHaveLength(0);
+
+    await deliverSessionMessages(session);
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(1);
+  });
+
+  it('a notice that cannot be written is logged once and the row stays failed', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+
+    const failing = failOnce('insertMessage');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    failing.mockRestore();
+
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(0);
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'Failed to tell the session a row was given up'),
+    ).toHaveLength(1);
+  });
+
+  it('a row with no delivery adapter is marked failed at once and tells the sender', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    insertOutbound('ag-1', session.id, 'out-no-adapter');
+    _resetDeliveryStateForTesting();
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    expect(deliveryStatus(session.id, 'out-no-adapter')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(1);
+  });
+
+  it('a row with no route is marked failed at once and tells the sender', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-no-route', datetime('now'), 'chat', ?)`,
+    ).run(JSON.stringify({ text: 'nowhere' }));
+    db.close();
+    const deliver = vi.fn().mockResolvedValue('plat-msg');
+    setDeliveryAdapter({ deliver });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    expect(deliver).not.toHaveBeenCalled();
+    expect(deliveryStatus(session.id, 'out-no-route')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(1);
   });
 });
 

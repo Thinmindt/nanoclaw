@@ -33,11 +33,11 @@ import { mapConcurrent } from './concurrency.js';
 import { fanOutboundMessage } from './modules/cross-session-context/index.js';
 import { log } from './log.js';
 import { normalizeOptions } from './channels/ask-question.js';
-import { clearOutbox, readOutboxFiles, withExistingMailboxSession } from './session-manager.js';
+import { clearOutbox, readOutboxFiles, withExistingMailboxSession, writeSessionMessage } from './session-manager.js';
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
 import type { OutboundFile } from './channels/adapter.js';
 import type { AgentGroup, PendingApproval, Session } from './types.js';
-import type { OutboundMessage } from './mailbox/index.js';
+import type { InboundMessage, OutboundMessage } from './mailbox/index.js';
 
 const ACTIVE_POLL_MS = 1000;
 const SWEEP_POLL_MS = 60_000;
@@ -152,6 +152,7 @@ function unparkDelivery(sessionId: string, messageId: string): void {
 const backgroundDrains = new Set<Promise<void>>();
 
 export function _resetDeliveryStateForTesting(): void {
+  deliveryAdapter = null;
   inflightDeliveries.clear();
   overdueDeliveries.clear();
   backgroundDrains.clear();
@@ -470,6 +471,11 @@ async function failDelivery(
     /* eslint-enable no-catch-all/no-catch-all */
     return;
   }
+  if (err instanceof Undeliverable) {
+    log.error('Message cannot be delivered, giving up', { messageId: msg.id, sessionId: session.id, err });
+    await giveUp(msg, session, agentGroup, 1, err);
+    return;
+  }
   const attempts = await recordAttemptRow(msg.id, session.id, err);
   if (attempts !== null && attempts >= MAX_DELIVERY_ATTEMPTS) {
     log.error('Message delivery failed permanently, giving up', {
@@ -478,7 +484,7 @@ async function failDelivery(
       attempts,
       err,
     });
-    await markFailed(msg, session, agentGroup);
+    await giveUp(msg, session, agentGroup, attempts, err);
   } else {
     log.warn('Message delivery failed, will retry', {
       messageId: msg.id,
@@ -489,6 +495,54 @@ async function failDelivery(
       err,
     });
   }
+}
+
+/** A row no retry can send: it is given up at once. */
+class Undeliverable extends Error {}
+
+/**
+ * Never throws. Marks the row failed, then leaves the sending session one line saying so. Only a recorded mark is
+ * told: an unrecorded row comes back next tick and is told then.
+ */
+async function giveUp(
+  msg: OutboundMessage,
+  session: Session,
+  agentGroup: AgentGroup,
+  attempts: number,
+  err: unknown,
+): Promise<void> {
+  if (!(await markFailed(msg, session, agentGroup))) return;
+  const text = `Not delivered: your message to ${msg.channelType}/${msg.platformId} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
+  try {
+    await writeSessionMessage(session.agent_group_id, session.id, failureNotice(session.agent_group_id, text));
+  } catch (noticeErr) {
+    log.warn('Failed to tell the session a row was given up', {
+      messageId: msg.id,
+      sessionId: session.id,
+      err: noticeErr,
+    });
+  }
+}
+
+/**
+ * A system line for a session about a message the host gave up on. It never wakes the session (trigger false), so
+ * the agent reads it on its next real turn. It carries the runner's failureNotice flag
+ * (container/agent-runner/src/formatter.ts): the runner never takes a reply route from it, and the sweep never
+ * tells a session about a notice it gave up on, so a notice can never cause another.
+ */
+export function failureNotice(agentGroupId: string, text: string): InboundMessage {
+  return {
+    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'chat',
+    timestamp: new Date().toISOString(),
+    platformId: agentGroupId,
+    channelType: 'agent',
+    threadId: null,
+    content: JSON.stringify({ text, sender: 'system', senderId: 'system', failureNotice: true }),
+    processAfter: null,
+    recurrence: null,
+    trigger: false,
+  };
 }
 
 /** Never throws. True when the row was recorded as failed. */
@@ -575,10 +629,7 @@ async function deliverMessage(
   },
   session: Session,
 ): Promise<string | undefined> {
-  if (!deliveryAdapter) {
-    log.warn('No delivery adapter configured, dropping message', { id: msg.id });
-    return;
-  }
+  if (!deliveryAdapter) throw new Undeliverable('no delivery adapter configured');
 
   const content = JSON.parse(msg.content);
 
@@ -731,10 +782,7 @@ async function deliverMessage(
   }
 
   // Channel delivery
-  if (!msg.channelType || !msg.platformId) {
-    log.warn('Message missing routing fields', { id: msg.id });
-    return;
-  }
+  if (!msg.channelType || !msg.platformId) throw new Undeliverable('the message has no channel or address');
 
   // Read file attachments from outbox if the content declares files.
   // File I/O lives in session-manager.ts (symmetric with inbound
