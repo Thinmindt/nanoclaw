@@ -367,13 +367,15 @@ async function resetStuckProcessingRows(
 }
 
 /**
- * Never throws. Leaves the session one line about a message the sweep gave up on, unless that message was itself
- * such a line: a notice is never the subject of a notice.
+ * Never throws. Leaves the session one line about a message the sweep gave up on, by the seq the agent saw it under.
+ * Only a message that asked for a turn is told: the trigger-0 rows claimed with it (earlier chat lines, echoes, and
+ * failure notices themselves) asked for no answer, so a stuck batch leaves one line and a notice is never the subject
+ * of a notice.
  */
 async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
-  const text = `Not answered: the message from ${msg.channelType}/${msg.platformId} was given up after ${msg.tries} tries (${reason}).`;
+  if (!msg.trigger) return;
+  const text = `Not answered: the message id="${msg.seq}" from ${msg.channelType}/${msg.platformId} was given up after ${msg.tries} tries (${reason}).`;
   try {
-    if (JSON.parse(msg.content).failureNotice === true) return;
     await inDb.insertMessage(failureNotice(session.agent_group_id, text));
   } catch (err) {
     log.warn('Failed to tell the session a row was given up', { messageId: msg.id, sessionId: session.id, err });

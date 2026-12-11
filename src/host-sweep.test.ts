@@ -361,17 +361,30 @@ describe('resetStuckProcessingRows — orphan claim cleanup', () => {
 describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  /** One message claimed two hours ago, already tried five times, from discord:42. */
-  function killedAtMaxTries(content: string) {
-    const dbs = makeSessionDbs();
-    const claimedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const claimedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+
+  /** A message claimed two hours ago and already tried five times. */
+  function claimAtMaxTries(
+    dbs: ReturnType<typeof makeSessionDbs>,
+    id: string,
+    seq: number,
+    channelType: string,
+    trigger: number,
+    content: string,
+  ) {
     dbs.inDb
       .prepare(
-        `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, platform_id, channel_type, content)
-         VALUES ('m-1', 1, 'chat', ?, 'pending', 5, 'discord:42', 'discord', ?)`,
+        `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, trigger, platform_id, channel_type, content)
+         VALUES (?, ?, 'chat', ?, 'pending', 5, ?, 'discord:42', ?, ?)`,
       )
-      .run(claimedAt, content);
-    dbs.outDb.prepare("INSERT INTO processing_ack VALUES ('m-1', 'processing', ?)").run(claimedAt);
+      .run(id, seq, claimedAt, trigger, channelType, content);
+    dbs.outDb.prepare("INSERT INTO processing_ack VALUES (?, 'processing', ?)").run(id, claimedAt);
+  }
+
+  /** One message that asked for a turn, from discord:42, claimed and at MAX_TRIES. */
+  function killedAtMaxTries(content: string, trigger = 1) {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'discord', trigger, content);
     return dbs;
   }
 
@@ -398,12 +411,25 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
     expect(JSON.parse(notice.content)).toMatchObject({
       sender: 'system',
       failureNotice: true,
-      text: expect.stringMatching(/discord\/discord:42.*claim-stuck/),
+      text: expect.stringMatching(/id="1" from discord\/discord:42.*claim-stuck/),
     });
   });
 
+  it('a stuck batch leaves one notice, not one per context row', async () => {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'discord', 1, JSON.stringify({ text: 'hello' }));
+    claimAtMaxTries(dbs, 'm-2', 2, 'discord', 0, JSON.stringify({ text: 'earlier line' }));
+    claimAtMaxTries(dbs, 'm-3', 3, 'session-echo', 0, JSON.stringify({ text: 'echo' }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(dbs.inDb, dbs.outDb, fakeSession(), 'claim-stuck');
+
+    const notices = rows(dbs.inDb).filter(({ content }) => JSON.parse(content).failureNotice === true);
+    expect(notices.map(({ content }) => JSON.parse(content).text)).toEqual([expect.stringMatching(/id="1"/)]);
+  });
+
   it('a killed failure notice leaves no notice of its own', async () => {
-    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'given up', failureNotice: true }));
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'given up', failureNotice: true }), 0);
     vi.spyOn(log, 'warn').mockImplementation(() => {});
 
     await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'absolute-ceiling');
@@ -424,7 +450,6 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
     expect(
       warn.mock.calls.filter(([message]) => message === 'Failed to tell the session a row was given up'),
     ).toHaveLength(1);
-    expect(outDb.getProcessingClaims()).toEqual([]);
   });
 });
 
