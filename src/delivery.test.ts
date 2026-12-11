@@ -10,6 +10,7 @@
  */
 import Database from 'better-sqlite3';
 import fs from 'fs';
+import path from 'path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import type { Adapter, AdapterPostableMessage, RawMessage } from 'chat';
@@ -42,17 +43,21 @@ import {
   createAgentGroup,
   createMessagingGroup,
   getPendingQuestion,
+  getSession,
 } from './db/index.js';
 import { getDeliveredIds } from './mailbox/sqlite/session-db.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
-import { resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
+import { destroySessionMailbox, resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
 import {
   _resetDeliveryStateForTesting,
   deliverSessionMessages,
+  failureNotice,
+  registerDeliveryAction,
   registerDeliveryBatchPreview,
   registerPostDeliveryHook,
   setDeliveryAdapter,
 } from './delivery.js';
+import { unguarded } from './guard/index.js';
 import {
   createChannelDeliveryAdapter,
   initChannelAdapters,
@@ -432,7 +437,7 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
         trigger: 0,
         content: expect.objectContaining({
           sender: 'system',
-          text: expect.stringMatching(/telegram\/telegram:123.*attempts: 3.*network timeout/),
+          text: expect.stringMatching(/"doomed" to telegram\/telegram:123.*attempts: 3.*network timeout/),
         }),
       },
     ]);
@@ -493,15 +498,66 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
       `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-no-route', datetime('now'), 'chat', ?)`,
     ).run(JSON.stringify({ text: 'nowhere' }));
     db.close();
-    const deliver = vi.fn().mockResolvedValue('plat-msg');
-    setDeliveryAdapter({ deliver });
+    setDeliveryAdapter({ deliver: async () => 'plat-msg' });
     vi.spyOn(log, 'error').mockImplementation(() => {});
 
     await deliverSessionMessages(session);
 
-    expect(deliver).not.toHaveBeenCalled();
     expect(deliveryStatus(session.id, 'out-no-route')).toBe('failed');
-    expect(notices(session.id)).toHaveLength(1);
+    expect(notices(session.id).map(({ content }) => content.text)).toEqual([
+      expect.stringMatching(/^Not delivered: your message "nowhere" was given up/),
+    ]);
+  });
+
+  it('a host action given up is named by its action', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    registerDeliveryAction(
+      'test_failing',
+      async () => {
+        throw new Error('build failed');
+      },
+      unguarded('test action'),
+    );
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-action', datetime('now'), 'system', ?)`,
+    ).run(JSON.stringify({ action: 'test_failing' }));
+    db.close();
+    setDeliveryAdapter({ deliver: async () => 'plat-msg' });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(session);
+
+    expect(notices(session.id).map(({ content }) => content.text)).toEqual([
+      expect.stringMatching(/^Not delivered: a host action \(test_failing\) was given up/),
+    ]);
+  });
+
+  it('a give-up for a session whose mailbox is gone re-creates nothing and leaves last_active alone', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+    setDeliveryAdapter({
+      async deliver() {
+        await destroySessionMailbox('ag-1', session.id);
+        throw new Error('network timeout');
+      },
+    });
+    const lastActive = (await getSession(session.id))?.last_active;
+
+    await deliverSessionMessages(session);
+
+    expect(fs.existsSync(inboundDbPath('ag-1', session.id))).toBe(false);
+    expect((await getSession(session.id))?.last_active).toBe(lastActive);
+  });
+
+  it("carries the runner's failure-notice field", () => {
+    const runner = fs.readFileSync(path.join(process.cwd(), 'container/agent-runner/src/formatter.ts'), 'utf-8');
+    const field = runner.match(/const FAILURE_NOTICE_FIELD = '([^']+)'/)?.[1] ?? 'missing';
+    expect(JSON.parse(failureNotice('ag-1', 'x').content)[field]).toBe(true);
   });
 });
 

@@ -33,7 +33,7 @@ import { mapConcurrent } from './concurrency.js';
 import { fanOutboundMessage } from './modules/cross-session-context/index.js';
 import { log } from './log.js';
 import { normalizeOptions } from './channels/ask-question.js';
-import { clearOutbox, readOutboxFiles, withExistingMailboxSession, writeSessionMessage } from './session-manager.js';
+import { clearOutbox, readOutboxFiles, withExistingMailboxSession } from './session-manager.js';
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
 import type { OutboundFile } from './channels/adapter.js';
 import type { AgentGroup, PendingApproval, Session } from './types.js';
@@ -501,8 +501,9 @@ async function failDelivery(
 class Undeliverable extends Error {}
 
 /**
- * Never throws. Marks the row failed, then leaves the sending session one line saying so. Only a recorded mark is
- * told: an unrecorded row comes back next tick and is told then.
+ * Never throws. Marks the row failed, then leaves the sending session one line saying which message it was. Only a
+ * recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into an existing
+ * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays).
  */
 async function giveUp(
   msg: OutboundMessage,
@@ -512,9 +513,17 @@ async function giveUp(
   err: unknown,
 ): Promise<void> {
   if (!(await markFailed(msg, session, agentGroup))) return;
-  const text = `Not delivered: your message to ${msg.channelType}/${msg.platformId} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
   try {
-    await writeSessionMessage(session.agent_group_id, session.id, failureNotice(session.agent_group_id, text));
+    const content = JSON.parse(msg.content);
+    const what =
+      msg.kind === 'system'
+        ? `a host action (${content.action})`
+        : `your message "${String(content.text).slice(0, 60)}"`;
+    const to = msg.channelType && msg.platformId ? ` to ${msg.channelType}/${msg.platformId}` : '';
+    const text = `Not delivered: ${what}${to} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
+    await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
+      mailbox.insertMessage(failureNotice(session.agent_group_id, text)),
+    );
   } catch (noticeErr) {
     log.warn('Failed to tell the session a row was given up', {
       messageId: msg.id,
