@@ -554,6 +554,26 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
     expect((await getSession(session.id))?.last_active).toBe(lastActive);
   });
 
+  it('a give-up in a task session goes to its run log, not its inbound', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveTaskSession('ag-1', 'daily-digest-a1b2');
+    insertOutbound('ag-1', session.id, 'out-flaky', 'doomed');
+    setDeliveryAdapter({
+      async deliver() {
+        throw new Error('network timeout');
+      },
+    });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(session);
+
+    expect(notices(session.id)).toHaveLength(0);
+    expect(fs.readFileSync(`${TEST_DIR}/groups/test-agent/tasks/daily-digest-a1b2.md`, 'utf8')).toMatch(
+      /— Not delivered: your message "doomed" to telegram\/telegram:123/,
+    );
+  });
+
   it("carries the runner's failure-notice field", () => {
     const runner = fs.readFileSync(path.join(process.cwd(), 'container/agent-runner/src/formatter.ts'), 'utf-8');
     const field = runner.match(/const FAILURE_NOTICE_FIELD = '([^']+)'/)?.[1] ?? 'missing';

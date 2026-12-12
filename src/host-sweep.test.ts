@@ -13,6 +13,7 @@ vi.mock('./config.js', async () => ({
   ABSOLUTE_CEILING_MS_RAW: '',
   CLAIM_STUCK_MS_RAW: '',
 }));
+vi.mock('./modules/scheduling/run-log.js', () => ({ appendRunLog: vi.fn().mockResolvedValue(undefined) }));
 
 import {
   ABSOLUTE_CEILING_MS,
@@ -22,6 +23,7 @@ import {
   shouldCloseTaskSession,
 } from './host-sweep.js';
 import { log } from './log.js';
+import { appendRunLog } from './modules/scheduling/run-log.js';
 import type { Session } from './types.js';
 import { parseIsoTimestamp } from './mailbox/model.js';
 import { wrapSqliteInbound, wrapSqliteOutbound } from './mailbox/sqlite/index.js';
@@ -413,6 +415,25 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
       failureNotice: true,
       text: expect.stringMatching(/id="1" from discord\/discord:42.*claim-stuck/),
     });
+  });
+
+  it('a kill in a task session goes to its run log, not its inbound', async () => {
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(
+      inDb,
+      outDb,
+      { ...fakeSession(), thread_id: 'system:tasks:daily-digest' },
+      'claim-stuck',
+    );
+
+    expect(rows(inDb).map(({ id }) => id)).toEqual(['m-1']);
+    expect(appendRunLog).toHaveBeenCalledWith(
+      'ag-test',
+      'daily-digest',
+      expect.stringMatching(/^Not answered: the message id="1" from discord\/discord:42.*claim-stuck/),
+    );
   });
 
   it('a stuck batch leaves one notice, not one per context row', async () => {

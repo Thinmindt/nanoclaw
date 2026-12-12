@@ -509,7 +509,8 @@ class Undeliverable extends Error {}
 /**
  * Never throws. Marks the row failed, then leaves the sending session one line saying which message it was. Only a
  * recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into an existing
- * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays).
+ * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays). A task
+ * session gets it in its series run log instead: an inbound chat row would turn its next run into a chat turn.
  */
 async function giveUp(
   msg: OutboundMessage,
@@ -527,9 +528,12 @@ async function giveUp(
         : `your message "${String(content.text).slice(0, 60)}"`;
     const to = msg.channelType && msg.platformId ? ` to ${msg.channelType}/${msg.platformId}` : '';
     const text = `Not delivered: ${what}${to} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
-    await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
-      mailbox.insertMessage(failureNotice(session.agent_group_id, text)),
-    );
+    const series = taskSeries(session);
+    if (series !== null) await appendRunLog(session.agent_group_id, series, text);
+    else
+      await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
+        mailbox.insertMessage(failureNotice(session.agent_group_id, text)),
+      );
   } catch (noticeErr) {
     log.warn('Failed to tell the session a row was given up', {
       messageId: msg.id,
