@@ -142,7 +142,7 @@ afterEach(async () => {
 });
 
 // A host expected to come up gets a ceiling only a broken host reaches, as in restart.test.ts. Under two
-// suites at once a healthy start took up to about 600 ms, and a 1000 ms budget failed (nanoclaw-129).
+// suites at once a 1000 ms budget failed (nanoclaw-129).
 const READY_MS = 10_000;
 
 function env(): NodeJS.ProcessEnv {
