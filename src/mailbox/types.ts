@@ -45,11 +45,13 @@ export interface MessageRetry {
   id: string;
   tries: number;
   processAfter: string | null;
-  /** The message's seq, route and trigger (1 or 0), for the notice the sweep leaves when it gives the message up. */
+  /** The message's seq, kind, route, trigger (1 or 0) and content, for the line the sweep leaves when it gives the message up. */
   seq: number;
+  kind: string;
   channelType: string | null;
   platformId: string | null;
   trigger: number;
+  content: string;
 }
 
 export interface ProcessingClaim {

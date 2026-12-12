@@ -39,8 +39,7 @@ import { log } from './log.js';
 import { heartbeatPath, withExistingMailboxSession } from './session-manager.js';
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
 import { requestWake } from './request-wake.js';
-import { failureNotice, taskSeries } from './delivery.js';
-import { appendRunLog } from './modules/scheduling/run-log.js';
+import { routeClause, tellGiveUp } from './delivery.js';
 import type { Session } from './types.js';
 import type { ContainerState, InboundMailbox, MessageRetry, OutboundMailbox } from './mailbox/index.js';
 
@@ -368,18 +367,19 @@ async function resetStuckProcessingRows(
 }
 
 /**
- * Never throws. Leaves the session one line about a message the sweep gave up on, by the seq the agent saw it under.
- * Only a message that asked for a turn is told: the trigger-0 rows claimed with it (earlier chat lines, echoes, and
- * failure notices themselves) asked for no answer, so a stuck batch leaves one line and a notice is never the subject
- * of a notice. A task session gets the line in its series run log instead, as delivery's give-up does.
+ * Never throws. Leaves the session one line about a message the sweep gave up on: a chat message by the id the agent
+ * saw it under, a task row as a scheduled task run (the agent sees no id for one). Only a message that asked for a turn
+ * is told: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch leaves
+ * one line. A failure notice is never told about, whatever its trigger (a peer runner's arrives with trigger 1). The
+ * line goes where delivery's give-up line goes (tellGiveUp).
  */
 async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
   if (!msg.trigger) return;
-  const text = `Not answered: the message id="${msg.seq}" from ${msg.channelType}/${msg.platformId} was given up after ${msg.tries} tries (${reason}).`;
   try {
-    const series = taskSeries(session);
-    if (series !== null) await appendRunLog(session.agent_group_id, series, text);
-    else await inDb.insertMessage(failureNotice(session.agent_group_id, text));
+    if (JSON.parse(msg.content).failureNotice === true) return;
+    const what = msg.kind === 'task' ? 'a scheduled task run' : `the message id="${msg.seq}"`;
+    const text = `Not answered: ${what}${routeClause(' from ', msg)} was given up after ${msg.tries} tries (${reason}).`;
+    await tellGiveUp(session, text, (notice) => inDb.insertMessage(notice));
   } catch (err) {
     log.warn('Failed to tell the session a row was given up', { messageId: msg.id, sessionId: session.id, err });
   }

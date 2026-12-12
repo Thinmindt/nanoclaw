@@ -131,7 +131,8 @@ export function retryWithBackoff(db: Database.Database, messageId: string, backo
 export function getMessageForRetry(db: Database.Database, messageId: string, status: string): MessageRetry | undefined {
   return db
     .prepare(
-      `SELECT id, tries, process_after as processAfter, seq, channel_type as channelType, platform_id as platformId, trigger
+      `SELECT id, tries, process_after as processAfter, seq, kind, channel_type as channelType, platform_id as platformId,
+              trigger, content
        FROM messages_in WHERE id = ? AND status = ?`,
     )
     .get(messageId, status) as MessageRetry | undefined;

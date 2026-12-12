@@ -417,22 +417,29 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
     });
   });
 
-  it('a kill in a task session goes to its run log, not its inbound', async () => {
-    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+  it('a killed task run in a task session goes to its run log, naming no route and no unseen id', async () => {
+    const dbs = makeSessionDbs();
+    dbs.inDb
+      .prepare(
+        `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, trigger, content)
+         VALUES ('t-1', 2, 'task', ?, 'pending', 5, 1, ?)`,
+      )
+      .run(claimedAt, JSON.stringify({ prompt: 'digest' }));
+    dbs.outDb.prepare("INSERT INTO processing_ack VALUES ('t-1', 'processing', ?)").run(claimedAt);
     vi.spyOn(log, 'warn').mockImplementation(() => {});
 
     await _resetStuckProcessingRowsForTesting(
-      inDb,
-      outDb,
+      dbs.inDb,
+      dbs.outDb,
       { ...fakeSession(), thread_id: 'system:tasks:daily-digest' },
       'claim-stuck',
     );
 
-    expect(rows(inDb).map(({ id }) => id)).toEqual(['m-1']);
+    expect(rows(dbs.inDb).map(({ id }) => id)).toEqual(['t-1']);
     expect(appendRunLog).toHaveBeenCalledWith(
       'ag-test',
       'daily-digest',
-      expect.stringMatching(/^Not answered: the message id="1" from discord\/discord:42.*claim-stuck/),
+      'Not answered: a scheduled task run was given up after 5 tries (claim-stuck).',
     );
   });
 
@@ -456,6 +463,16 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
     await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'absolute-ceiling');
 
     expect(rows(inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
+  });
+
+  it("a killed peer's failure notice, which wakes its reader, leaves no notice of its own", async () => {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'agent', 1, JSON.stringify({ text: 'peer failed', failureNotice: true }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(dbs.inDb, dbs.outDb, fakeSession(), 'claim-stuck');
+
+    expect(rows(dbs.inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
   });
 
   it('a notice that cannot be written is logged once and the row stays failed', async () => {
