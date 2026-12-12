@@ -384,9 +384,9 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
   }
 
   /** One message that asked for a turn, from discord:42, claimed and at MAX_TRIES. */
-  function killedAtMaxTries(content: string, trigger = 1) {
+  function killedAtMaxTries(content: string) {
     const dbs = makeSessionDbs();
-    claimAtMaxTries(dbs, 'm-1', 1, 'discord', trigger, content);
+    claimAtMaxTries(dbs, 'm-1', 1, 'discord', 1, content);
     return dbs;
   }
 
@@ -456,13 +456,23 @@ describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', (
     expect(notices.map(({ content }) => JSON.parse(content).text)).toEqual([expect.stringMatching(/id="1"/)]);
   });
 
-  it('a killed failure notice leaves no notice of its own', async () => {
-    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'given up', failureNotice: true }), 0);
-    vi.spyOn(log, 'warn').mockImplementation(() => {});
+  it('a kill in the legacy shared task session is logged and writes no row', async () => {
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+    vi.mocked(appendRunLog).mockClear();
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
 
-    await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'absolute-ceiling');
+    await _resetStuckProcessingRowsForTesting(
+      inDb,
+      outDb,
+      { ...fakeSession(), thread_id: 'system:tasks' },
+      'claim-stuck',
+    );
 
     expect(rows(inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
+    expect(appendRunLog).not.toHaveBeenCalled();
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'Give-up in the shared task thread, logged only'),
+    ).toHaveLength(1);
   });
 
   it("a killed peer's failure notice, which wakes its reader, leaves no notice of its own", async () => {

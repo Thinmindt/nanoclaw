@@ -10,7 +10,13 @@
  * slow tick (remote mailbox, many sessions) neither serializes every
  * session's latency nor adds a full interval of dead time after it.
  */
-import { getRunningSessions, getActiveSessions, createPendingQuestion, TASKS_SYSTEM_THREAD_ID } from './db/sessions.js';
+import {
+  getRunningSessions,
+  getActiveSessions,
+  createPendingQuestion,
+  isTaskThread,
+  TASKS_SYSTEM_THREAD_ID,
+} from './db/sessions.js';
 import { appendRunLog } from './modules/scheduling/run-log.js';
 import { logRefusal, noticeRefusal, ReadOnlyRefusal, readOnlyRun, refusedRow } from './task-scope.js';
 import { getAgentGroup } from './db/agent-groups.js';
@@ -511,7 +517,8 @@ export function routeClause(
 
 /**
  * Leaves a session the line about a message the host gave up on: in its series run log for a per-series task session
- * (an inbound chat row would make its next run a chat turn), else as a failure notice through `insert`.
+ * (an inbound chat row would make its next run a chat turn), only in the host log for the legacy shared task thread
+ * (no run log, and the same chat-turn problem), else as a failure notice through `insert`.
  */
 export async function tellGiveUp(
   session: Session,
@@ -520,6 +527,8 @@ export async function tellGiveUp(
 ): Promise<void> {
   const series = taskSeries(session);
   if (series !== null) await appendRunLog(session.agent_group_id, series, text);
+  else if (isTaskThread(session.thread_id))
+    log.warn('Give-up in the shared task thread, logged only', { sessionId: session.id, text });
   else await insert(failureNotice(session.agent_group_id, text));
 }
 
@@ -581,6 +590,11 @@ export function failureNotice(agentGroupId: string, text: string): InboundMessag
     recurrence: null,
     trigger: false,
   };
+}
+
+/** True when a message's content carries the failureNotice flag that failureNotice() writes. Throws on content that is not JSON. */
+export function isFailureNotice(content: string): boolean {
+  return JSON.parse(content).failureNotice === true;
 }
 
 /** Never throws. True when the row was recorded as failed. */

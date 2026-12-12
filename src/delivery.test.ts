@@ -52,6 +52,7 @@ import {
   _resetDeliveryStateForTesting,
   deliverSessionMessages,
   failureNotice,
+  isFailureNotice,
   registerDeliveryAction,
   registerDeliveryBatchPreview,
   registerPostDeliveryHook,
@@ -574,15 +575,24 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
     );
   });
 
-  it('a give-up in the legacy shared task session reaches its inbound', async () => {
+  it('a give-up in the legacy shared task session is logged and writes no row', async () => {
     const session = await sessionWithFailingRow('out-flaky');
     const shared = { ...session, messaging_group_id: null, thread_id: 'system:tasks' };
     vi.spyOn(log, 'error').mockImplementation(() => {});
-    vi.spyOn(log, 'warn').mockImplementation(() => {});
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
 
     for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(shared);
 
-    expect(notices(session.id)).toHaveLength(1);
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(0);
+    expect(warn.mock.calls.filter(([message]) => message === 'Give-up in the shared task thread, logged only')).toEqual(
+      [
+        [
+          expect.any(String),
+          expect.objectContaining({ text: expect.stringMatching(/^Not delivered: your message "doomed"/) }),
+        ],
+      ],
+    );
   });
 
   it('a row with no text is named by what it was, and an excerpt never splits a character', async () => {
@@ -616,6 +626,8 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
     const runner = fs.readFileSync(path.join(process.cwd(), 'container/agent-runner/src/formatter.ts'), 'utf-8');
     const field = runner.match(/const FAILURE_NOTICE_FIELD = '([^']+)'/)?.[1] ?? 'missing';
     expect(JSON.parse(failureNotice('ag-1', 'x').content)[field]).toBe(true);
+    expect(isFailureNotice(JSON.stringify({ [field]: true }))).toBe(true);
+    expect(isFailureNotice(JSON.stringify({ text: 'hello' }))).toBe(false);
   });
 });
 

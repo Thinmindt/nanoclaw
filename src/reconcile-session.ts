@@ -39,7 +39,7 @@ import { log } from './log.js';
 import { heartbeatPath, withExistingMailboxSession } from './session-manager.js';
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
 import { requestWake } from './request-wake.js';
-import { routeClause, tellGiveUp } from './delivery.js';
+import { isFailureNotice, routeClause, tellGiveUp } from './delivery.js';
 import type { Session } from './types.js';
 import type { ContainerState, InboundMailbox, MessageRetry, OutboundMailbox } from './mailbox/index.js';
 
@@ -376,7 +376,7 @@ async function resetStuckProcessingRows(
 async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
   if (!msg.trigger) return;
   try {
-    if (JSON.parse(msg.content).failureNotice === true) return;
+    if (isFailureNotice(msg.content)) return;
     const what = msg.kind === 'task' ? 'a scheduled task run' : `the message id="${msg.seq}"`;
     const text = `Not answered: ${what}${routeClause(' from ', msg)} was given up after ${msg.tries} tries (${reason}).`;
     await tellGiveUp(session, text, (notice) => inDb.insertMessage(notice));
