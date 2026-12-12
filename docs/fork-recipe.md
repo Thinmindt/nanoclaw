@@ -134,12 +134,16 @@ only here.
 | `stale.yml` | Runs daily with no repository guard; its `answered` job is live, with write access to issues and pull requests. |
 | `registry-skills.yml` | Red on every pull request with the failures below. Run by hand at each upstream pull instead, and compared with the list. |
 
-Expected failures when `registry-skills.yml` is run by hand, as read at #70's run. A job not listed here
-that fails is a finding. Remove a row when its job passes.
+To run it, enable the workflow, push a temporary branch at the core commit under test, and dispatch on
+that branch with `core_sha` and `providers_sha` as full commit ids; then switch the workflow off and
+delete the branch. A dispatch on `main` lands its jobs on `main`'s head, whose status then reads failed.
+
+Expected failures when `registry-skills.yml` is run by hand, as read at nanoclaw-157's b10 run (core
+`407f8f8b`). A job not listed here that fails is a finding. Remove a row when its job passes.
 
 | Job | Why it fails |
 |-----|--------------|
-| `old-provider-refresh` | Install mode deletes the archive files on a trunk that already has the current `add-codex`. |
+| `provider-payload-switch` | Install mode deletes the archive files on a trunk that already has the current `add-codex`. |
 | `provider-promotion` | Collects the jobs above. |
 | `registry gate` | Collects the jobs above. |
 
