@@ -37,7 +37,7 @@ import { clearOutbox, readOutboxFiles, withExistingMailboxSession } from './sess
 import { pauseTypingRefreshAfterDelivery, setTypingAdapter } from './modules/typing/index.js';
 import type { OutboundFile } from './channels/adapter.js';
 import type { AgentGroup, PendingApproval, Session } from './types.js';
-import type { OutboundMessage } from './mailbox/index.js';
+import type { InboundMessage, OutboundMessage } from './mailbox/index.js';
 
 const ACTIVE_POLL_MS = 1000;
 const SWEEP_POLL_MS = 60_000;
@@ -152,6 +152,7 @@ function unparkDelivery(sessionId: string, messageId: string): void {
 const backgroundDrains = new Set<Promise<void>>();
 
 export function _resetDeliveryStateForTesting(): void {
+  deliveryAdapter = null;
   inflightDeliveries.clear();
   overdueDeliveries.clear();
   backgroundDrains.clear();
@@ -470,6 +471,11 @@ async function failDelivery(
     /* eslint-enable no-catch-all/no-catch-all */
     return;
   }
+  if (err instanceof Undeliverable) {
+    log.error('Message cannot be delivered, giving up', { messageId: msg.id, sessionId: session.id, err });
+    await giveUp(msg, session, agentGroup, 1, err);
+    return;
+  }
   const attempts = await recordAttemptRow(msg.id, session.id, err);
   if (attempts !== null && attempts >= MAX_DELIVERY_ATTEMPTS) {
     log.error('Message delivery failed permanently, giving up', {
@@ -478,7 +484,7 @@ async function failDelivery(
       attempts,
       err,
     });
-    await markFailed(msg, session, agentGroup);
+    await giveUp(msg, session, agentGroup, attempts, err);
   } else {
     log.warn('Message delivery failed, will retry', {
       messageId: msg.id,
@@ -489,6 +495,106 @@ async function failDelivery(
       err,
     });
   }
+}
+
+/**
+ * The series a per-series task session (`system:tasks:<series>`) runs, or null for any other session, the legacy
+ * shared task thread included. Its runs report through the series run log.
+ */
+export function taskSeries(session: Session): string | null {
+  const prefix = `${TASKS_SYSTEM_THREAD_ID}:`;
+  if (session.messaging_group_id !== null || !session.thread_id?.startsWith(prefix)) return null;
+  return session.thread_id.slice(prefix.length);
+}
+
+/** `<preposition><channel>/<address>`, or nothing for a row with no route. */
+export function routeClause(
+  preposition: string,
+  row: { channelType: string | null; platformId: string | null },
+): string {
+  return row.channelType && row.platformId ? `${preposition}${row.channelType}/${row.platformId}` : '';
+}
+
+/**
+ * Leaves a session the line about a message the host gave up on: in its series run log for a per-series task session
+ * (an inbound chat row would make its next run a chat turn), only in the host log for the legacy shared task thread
+ * (no run log, and the same chat-turn problem), else as a failure notice through `insert`.
+ */
+export async function tellGiveUp(
+  session: Session,
+  text: string,
+  insert: (notice: InboundMessage) => Promise<unknown>,
+): Promise<void> {
+  const series = taskSeries(session);
+  if (series !== null) await appendRunLog(session.agent_group_id, series, text);
+  else if (isTaskThread(session.thread_id))
+    log.warn('Give-up in the shared task thread, logged only', { sessionId: session.id, text });
+  else await insert(failureNotice(session.agent_group_id, text));
+}
+
+/** What an outbound row was, for its sender: the start of its text in whole characters, its host action, or its operation (a reaction). */
+function describeOutbound(msg: OutboundMessage): string {
+  const content = JSON.parse(msg.content);
+  if (msg.kind === 'system') return `a host action (${content.action})`;
+  if (typeof content.text === 'string' && content.text)
+    return `your message "${Array.from(content.text).slice(0, 60).join('')}"`;
+  return `your ${content.operation ?? 'message'}`;
+}
+
+/** A row no retry can send: it is given up at once. */
+class Undeliverable extends Error {}
+
+/**
+ * Never throws. Marks the row failed, then leaves the sending session one line saying which message it was. Only a
+ * recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into an existing
+ * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays).
+ */
+async function giveUp(
+  msg: OutboundMessage,
+  session: Session,
+  agentGroup: AgentGroup,
+  attempts: number,
+  err: unknown,
+): Promise<void> {
+  if (!(await markFailed(msg, session, agentGroup))) return;
+  try {
+    const text = `Not delivered: ${describeOutbound(msg)}${routeClause(' to ', msg)} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
+    await tellGiveUp(session, text, (notice) =>
+      withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => mailbox.insertMessage(notice)),
+    );
+  } catch (noticeErr) {
+    log.warn('Failed to tell the session a row was given up', {
+      messageId: msg.id,
+      sessionId: session.id,
+      err: noticeErr,
+    });
+  }
+}
+
+/**
+ * A system line for a session about a message the host gave up on. It never wakes the session (trigger false), so
+ * the agent reads it on its next real turn. It carries the runner's failureNotice flag
+ * (container/agent-runner/src/formatter.ts): the runner never takes a reply route from it. The sweep writes no line
+ * about a killed row that carries the flag, nor about a trigger-0 row, so a notice can never cause another.
+ */
+export function failureNotice(agentGroupId: string, text: string): InboundMessage {
+  return {
+    id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    kind: 'chat',
+    timestamp: new Date().toISOString(),
+    platformId: agentGroupId,
+    channelType: 'agent',
+    threadId: null,
+    content: JSON.stringify({ text, sender: 'system', senderId: 'system', failureNotice: true }),
+    processAfter: null,
+    recurrence: null,
+    trigger: false,
+  };
+}
+
+/** True when a message's content carries the failureNotice flag that failureNotice() writes. Throws on content that is not JSON. */
+export function isFailureNotice(content: string): boolean {
+  return JSON.parse(content).failureNotice === true;
 }
 
 /** Never throws. True when the row was recorded as failed. */
@@ -575,10 +681,7 @@ async function deliverMessage(
   },
   session: Session,
 ): Promise<string | undefined> {
-  if (!deliveryAdapter) {
-    log.warn('No delivery adapter configured, dropping message', { id: msg.id });
-    return;
-  }
+  if (!deliveryAdapter) throw new Undeliverable('no delivery adapter configured');
 
   const content = JSON.parse(msg.content);
 
@@ -601,8 +704,8 @@ async function deliverMessage(
   // the only delivery path from a task session). Append to the series log,
   // never deliver. The caller marks it delivered so it isn't retried.
   if (msg.kind === 'task_log') {
-    if (session.messaging_group_id === null && isTaskThread(session.thread_id) && session.thread_id) {
-      const series = session.thread_id.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length);
+    const series = taskSeries(session);
+    if (series !== null) {
       try {
         await appendRunLog(session.agent_group_id, series, typeof content.text === 'string' ? content.text : '');
       } catch (err) {
@@ -731,10 +834,7 @@ async function deliverMessage(
   }
 
   // Channel delivery
-  if (!msg.channelType || !msg.platformId) {
-    log.warn('Message missing routing fields', { id: msg.id });
-    return;
-  }
+  if (!msg.channelType || !msg.platformId) throw new Undeliverable('the message has no channel or address');
 
   // Read file attachments from outbox if the content declares files.
   // File I/O lives in session-manager.ts (symmetric with inbound
