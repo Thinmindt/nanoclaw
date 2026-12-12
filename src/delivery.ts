@@ -497,6 +497,12 @@ async function failDelivery(
   }
 }
 
+/** The series a per-series task session runs, or null for any other session. Its runs report through the series run log. */
+export function taskSeries(session: Session): string | null {
+  if (session.messaging_group_id !== null || !isTaskThread(session.thread_id) || !session.thread_id) return null;
+  return session.thread_id.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length);
+}
+
 /** A row no retry can send: it is given up at once. */
 class Undeliverable extends Error {}
 
@@ -661,8 +667,8 @@ async function deliverMessage(
   // the only delivery path from a task session). Append to the series log,
   // never deliver. The caller marks it delivered so it isn't retried.
   if (msg.kind === 'task_log') {
-    if (session.messaging_group_id === null && isTaskThread(session.thread_id) && session.thread_id) {
-      const series = session.thread_id.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length);
+    const series = taskSeries(session);
+    if (series !== null) {
       try {
         await appendRunLog(session.agent_group_id, series, typeof content.text === 'string' ? content.text : '');
       } catch (err) {
