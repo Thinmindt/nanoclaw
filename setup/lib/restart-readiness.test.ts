@@ -141,11 +141,15 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+// A host expected to come up gets a ceiling only a broken host reaches, as in restart.test.ts. Under two
+// suites at once a healthy start took up to about 600 ms, and a 1000 ms budget failed (nanoclaw-129).
+const READY_MS = 10_000;
+
 function env(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     PATH: `${binDir}:${process.env.PATH}`,
-    NANOCLAW_READY_TIMEOUT_MS: '1000',
+    NANOCLAW_READY_TIMEOUT_MS: String(READY_MS),
   };
 }
 
@@ -154,14 +158,15 @@ async function startHost(): Promise<{ pid: number; instance_id: string }> {
   const pid = Number(readFileSync(join(root, 'nanoclaw.pid'), 'utf8').trim());
   ownedPids.add(pid);
   try {
-    return await waitForHost(root, { pid, timeoutMs: 1000 });
+    return await waitForHost(root, { pid, timeoutMs: READY_MS });
   } catch (error) {
     const stderr = readFileSync(join(root, 'logs/nanoclaw.error.log'), 'utf8').trim();
     throw new Error(`${error instanceof Error ? error.message : String(error)}${stderr ? `: ${stderr}` : ''}`);
   }
 }
 
-describe('restart host identity and readiness', () => {
+// A restart expected to succeed can spend startHost's wait and the restart's, each READY_MS.
+describe('restart host identity and readiness', { timeout: 3 * READY_MS }, () => {
   it('restarts the fallback from another directory and requires the requested channel', async () => {
     const first = await startHost();
     writeFileSync(join(binDir, 'systemctl'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -214,9 +219,12 @@ esac
 `,
       { mode: 0o755 },
     );
-    await expect(execFileAsync('bash', [join(root, 'setup/lib/restart.sh')], { env: env() })).rejects.toThrow(
-      'did not start after the restart request',
-    );
+    // The old host keeps answering, so restart.sh waits out its whole budget: keep it short.
+    await expect(
+      execFileAsync('bash', [join(root, 'setup/lib/restart.sh')], {
+        env: { ...env(), NANOCLAW_READY_TIMEOUT_MS: '1000' },
+      }),
+    ).rejects.toThrow('did not start after the restart request');
   });
 
   it('recovers from a failed status query when the launcher actually replaces the process', async () => {
