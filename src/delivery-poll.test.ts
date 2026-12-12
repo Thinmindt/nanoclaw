@@ -104,6 +104,8 @@ afterEach(async () => {
 });
 
 describe('deliverToSessions', () => {
+  // Its own timeout: under two suites at once this test passed vitest's 5000 ms default
+  // (nanoclaw-129). The ceiling is one only a hang reaches.
   it('drains up to DELIVERY_CONCURRENCY sessions at once, all of them exactly once', async () => {
     // One past the cap: enough to show the ninth waits, without the file I/O
     // of a large batch that timed out on a contended CI disk.
@@ -133,7 +135,7 @@ describe('deliverToSessions', () => {
     expect(peak).toBe(CONCURRENCY);
     expect(delivered).toHaveLength(CONCURRENCY + 1);
     expect(new Set(delivered).size).toBe(CONCURRENCY + 1);
-  });
+  }, 30_000);
 
   it('a session whose drain throws is logged and skipped; the rest still deliver this tick', async () => {
     const good = await seedSessions(3);
