@@ -514,7 +514,7 @@ reads that and mirrors completion back.
 - **pending**: Host writes the `messages_in` row. Ready to be picked up (if `process_after` is null or past).
 - **processing**: Agent-runner upserts a `processing_ack` row (`status = 'processing'`) when it claims the message. Subsequent polls skip any id already in `processing_ack`, so it isn't re-picked.
 - **completed**: Agent-runner sets `processing_ack.status = 'completed'` once the turn that carried the message produced a result or a terminal failure status. A provider error in a turn that sent nothing leaves the row `processing`, so the host retries it after it kills the container ([db-session.md §4.2](db-session.md#42-processing_ack)); either way, on a chat route, the error is surfaced to the user as an error chat message in `messages_out`. The host's `applyProcessingAcks` copies it onto `messages_in.status`.
-- **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container.
+- **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container. For a message that asked for a turn and is not itself a failure notice, the sweep then tells the session, with the reason (see [A message given up on](#a-message-given-up-on)).
 
 **Liveness / stale detection**: The container touches a `/workspace/.heartbeat` file rather
 than writing the DB. The host sweep watches that mtime (widening its tolerance when
@@ -536,6 +536,19 @@ Retries use `process_after` with exponential backoff. Each retry increments `tri
 The host computes this — not the agent-runner. When the host detects a stale `processing` message or the container exits with an error, it increments `tries`, computes the next `process_after`, and resets status to `pending`.
 
 **Output-sent protection**: If messages_out already has delivered rows for a batch, don't retry (prevents duplicate messages to user).
+
+### A message given up on
+
+Three give-ups leave the session one line: the sweep, at its last retry of an inbound message that asked for a turn; delivery, after the third failed send of an outbound row; and delivery again, at once, for an outbound row no send can deliver (no delivery adapter, or no channel or address). Each marks the row `failed`, then writes the line where the session keeps it:
+
+- A per-series task session (`system:tasks:<series>`) gets it in its series run log (`groups/<folder>/tasks/<series>.md`): a `chat` row in `messages_in` would ride into the next run's batch and make it a chat turn, not a task run. The agent there sees the line only when it reads its run log.
+- The legacy shared task thread (`system:tasks`) has no run log and the same chat-turn problem, so the host only logs the line (a warning, "Give-up in the shared task thread, logged only").
+- Every other session gets a `chat` row in `messages_in` from sender `system`, with `trigger = 0` and the content flag `failureNotice`.
+ For an inbound message the line gives its `id` (the seq the agent saw it under; a task row is "a scheduled task run", since the agent sees no id for one), its route when it has one, and the reason. For an outbound row it goes to the session that sent it and gives the start of its text (or the host action it asked for, or the kind of send, such as a reaction), its destination when it has one, the attempt count and the error.
+
+Two other paths mark an outbound row `failed` without this line. A read-only task run's refused send writes its own notice to the run, and only while the container runs. A send parked past its deadline that never settles (`OVERDUE_GIVE_UP_MS`) leaves no line.
+
+The line never wakes the session: no wake is requested and a `trigger = 0` row starts no turn, so the agent reads it on its next real turn and a notice can never start a chain. The sweep tells only a message that asked for a turn; the `trigger = 0` rows claimed with it (earlier chat lines, echoes, this host's notices) leave none, so a stuck batch leaves one line. It also leaves none for a row carrying the `failureNotice` flag, whatever its trigger (a peer runner's failure notice arrives with `trigger = 1`), so a notice is never the subject of a notice. The `failureNotice` flag keeps the runner from taking a reply route from the line. The line goes into the session's existing mailbox only, so it never re-creates a deleted session. If it cannot be written, the host logs that and the row stays `failed`.
 
 ### Host Polling
 

@@ -4,7 +4,7 @@
  * don't have to mock the filesystem or the container runner.
  */
 import Database from 'better-sqlite3';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // Pin the sweep-timer overrides to unset: these cases assert the built-in
 // 30 min / 60 s defaults, not whatever a developer's .env or shell sets.
@@ -13,6 +13,7 @@ vi.mock('./config.js', async () => ({
   ABSOLUTE_CEILING_MS_RAW: '',
   CLAIM_STUCK_MS_RAW: '',
 }));
+vi.mock('./modules/scheduling/run-log.js', () => ({ appendRunLog: vi.fn().mockResolvedValue(undefined) }));
 
 import {
   ABSOLUTE_CEILING_MS,
@@ -21,6 +22,8 @@ import {
   decideStuckAction,
   shouldCloseTaskSession,
 } from './host-sweep.js';
+import { log } from './log.js';
+import { appendRunLog } from './modules/scheduling/run-log.js';
 import type { Session } from './types.js';
 import { parseIsoTimestamp } from './mailbox/model.js';
 import { wrapSqliteInbound, wrapSqliteOutbound } from './mailbox/sqlite/index.js';
@@ -240,7 +243,9 @@ function makeSessionDbs() {
       platform_id   TEXT,
       channel_type  TEXT,
       thread_id     TEXT,
-      content       TEXT NOT NULL
+      content       TEXT NOT NULL,
+      source_session_id TEXT,
+      on_wake       INTEGER NOT NULL DEFAULT 0
     );
   `);
   const rawOut = new Database(':memory:');
@@ -296,7 +301,7 @@ describe('deleteOrphanProcessingClaims', () => {
 });
 
 describe('resetStuckProcessingRows — orphan claim cleanup', () => {
-  it('deletes orphan processing_ack rows so next sweep tick does not see them', () => {
+  it('deletes orphan processing_ack rows so next sweep tick does not see them', async () => {
     const { inDb, outDb } = makeSessionDbs();
     const claimedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(); // 2h ago
 
@@ -313,7 +318,7 @@ describe('resetStuckProcessingRows — orphan claim cleanup', () => {
     // Sanity: the orphan claim is what would trip claim-stuck.
     expect(outDb.getProcessingClaims()).toHaveLength(1);
 
-    _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'absolute-ceiling');
+    await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'absolute-ceiling');
 
     // Regression assertion: orphan claim is gone — next sweep tick will see
     // an empty claims list and not kill the freshly respawned container.
@@ -328,9 +333,11 @@ describe('resetStuckProcessingRows — orphan claim cleanup', () => {
     expect(row.status).toBe('pending');
     expect(row.tries).toBe(1);
     expect(row.process_after).not.toBeNull();
+    // A kill that only re-queues writes no notice.
+    expect(inDb.prepare('SELECT COUNT(*) AS n FROM messages_in').get()).toEqual({ n: 1 });
   });
 
-  it('still clears orphan claims even when the inbound message has already been retried (skip path)', () => {
+  it('still clears orphan claims even when the inbound message has already been retried (skip path)', async () => {
     // Edge case: the inbound row was already rescheduled (process_after in
     // future), so the per-message retry loop skips it. The orphan in
     // processing_ack must still be removed — otherwise the bug remains.
@@ -345,11 +352,152 @@ describe('resetStuckProcessingRows — orphan claim cleanup', () => {
       .run(claimedAt, future);
     outDb.prepare("INSERT INTO processing_ack VALUES ('m-2', 'processing', ?)").run(claimedAt);
 
-    _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'claim-stuck');
+    await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'claim-stuck');
 
     expect(outDb.getProcessingClaims()).toEqual([]);
     const row = inDb.prepare('SELECT tries FROM messages_in WHERE id = ?').get('m-2') as { tries: number };
     expect(row.tries).toBe(1); // not bumped, the skip path held
+  });
+});
+
+describe('resetStuckProcessingRows — a kill at MAX_TRIES tells the session', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const claimedAt = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+
+  /** A message claimed two hours ago and already tried five times. */
+  function claimAtMaxTries(
+    dbs: ReturnType<typeof makeSessionDbs>,
+    id: string,
+    seq: number,
+    channelType: string,
+    trigger: number,
+    content: string,
+  ) {
+    dbs.inDb
+      .prepare(
+        `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, trigger, platform_id, channel_type, content)
+         VALUES (?, ?, 'chat', ?, 'pending', 5, ?, 'discord:42', ?, ?)`,
+      )
+      .run(id, seq, claimedAt, trigger, channelType, content);
+    dbs.outDb.prepare("INSERT INTO processing_ack VALUES (?, 'processing', ?)").run(id, claimedAt);
+  }
+
+  /** One message that asked for a turn, from discord:42, claimed and at MAX_TRIES. */
+  function killedAtMaxTries(content: string) {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'discord', 1, content);
+    return dbs;
+  }
+
+  function rows(inDb: ReturnType<typeof makeSessionDbs>['inDb']) {
+    return inDb.prepare('SELECT id, status, kind, trigger, content FROM messages_in ORDER BY seq').all() as Array<{
+      id: string;
+      status: string;
+      kind: string;
+      trigger: number;
+      content: string;
+    }>;
+  }
+
+  it('leaves one notice naming the route and the reason, waking nothing', async () => {
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'claim-stuck');
+
+    const [killed, notice, ...rest] = rows(inDb);
+    expect(killed.status).toBe('failed');
+    expect(rest).toEqual([]);
+    expect(notice).toMatchObject({ kind: 'chat', trigger: 0 });
+    expect(JSON.parse(notice.content)).toMatchObject({
+      sender: 'system',
+      failureNotice: true,
+      text: expect.stringMatching(/id="1" from discord\/discord:42.*claim-stuck/),
+    });
+  });
+
+  it('a killed task run in a task session goes to its run log, naming no route and no unseen id', async () => {
+    const dbs = makeSessionDbs();
+    dbs.inDb
+      .prepare(
+        `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, trigger, content)
+         VALUES ('t-1', 2, 'task', ?, 'pending', 5, 1, ?)`,
+      )
+      .run(claimedAt, JSON.stringify({ prompt: 'digest' }));
+    dbs.outDb.prepare("INSERT INTO processing_ack VALUES ('t-1', 'processing', ?)").run(claimedAt);
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(
+      dbs.inDb,
+      dbs.outDb,
+      { ...fakeSession(), thread_id: 'system:tasks:daily-digest' },
+      'claim-stuck',
+    );
+
+    expect(rows(dbs.inDb).map(({ id }) => id)).toEqual(['t-1']);
+    expect(appendRunLog).toHaveBeenCalledWith(
+      'ag-test',
+      'daily-digest',
+      'Not answered: a scheduled task run was given up after 5 tries (claim-stuck).',
+    );
+  });
+
+  it('a stuck batch leaves one notice, not one per context row', async () => {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'discord', 1, JSON.stringify({ text: 'hello' }));
+    claimAtMaxTries(dbs, 'm-2', 2, 'discord', 0, JSON.stringify({ text: 'earlier line' }));
+    claimAtMaxTries(dbs, 'm-3', 3, 'session-echo', 0, JSON.stringify({ text: 'echo' }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(dbs.inDb, dbs.outDb, fakeSession(), 'claim-stuck');
+
+    const notices = rows(dbs.inDb).filter(({ content }) => JSON.parse(content).failureNotice === true);
+    expect(notices.map(({ content }) => JSON.parse(content).text)).toEqual([expect.stringMatching(/id="1"/)]);
+  });
+
+  it('a kill in the legacy shared task session is logged and writes no row', async () => {
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+    vi.mocked(appendRunLog).mockClear();
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(
+      inDb,
+      outDb,
+      { ...fakeSession(), thread_id: 'system:tasks' },
+      'claim-stuck',
+    );
+
+    expect(rows(inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
+    expect(appendRunLog).not.toHaveBeenCalled();
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'Give-up in the shared task thread, logged only'),
+    ).toHaveLength(1);
+  });
+
+  it("a killed peer's failure notice, which wakes its reader, leaves no notice of its own", async () => {
+    const dbs = makeSessionDbs();
+    claimAtMaxTries(dbs, 'm-1', 1, 'agent', 1, JSON.stringify({ text: 'peer failed', failureNotice: true }));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(dbs.inDb, dbs.outDb, fakeSession(), 'claim-stuck');
+
+    expect(rows(dbs.inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
+  });
+
+  it('a notice that cannot be written is logged once and the row stays failed', async () => {
+    const { inDb, outDb } = killedAtMaxTries(JSON.stringify({ text: 'hello' }));
+    inDb.insertMessage = async () => {
+      throw new Error('database is locked');
+    };
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    await _resetStuckProcessingRowsForTesting(inDb, outDb, fakeSession(), 'claim-stuck');
+
+    expect(rows(inDb).map(({ id, status }) => ({ id, status }))).toEqual([{ id: 'm-1', status: 'failed' }]);
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'Failed to tell the session a row was given up'),
+    ).toHaveLength(1);
   });
 });
 

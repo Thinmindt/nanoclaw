@@ -78,6 +78,8 @@ CREATE TABLE delivered (
 
 Writer: `markDelivered()` / `markDeliveryFailed()` in `src/mailbox/sqlite/session-db.ts`. Older session DBs are brought up to schema lazily by `migrateDeliveredTable()`.
 
+A `failed` row is one the host gave up on. After three failed sends, or at once when no send can deliver it (no delivery adapter, or no channel or address), the sending session gets one line in `messages_in` naming the message, the destination, the attempt count and the error: a `chat` row from sender `system` with `trigger = 0`, so it wakes nothing. A per-series task session (`system:tasks:<series>`) gets the line in its run log instead, and the legacy shared task thread (`system:tasks`) only in the host log. The sweep's give-up of an inbound message that asked for a turn and is not itself a failure notice leaves a line of its own the same way, naming the message and the reason. A read-only run's refused send (its own notice) and a parked send that never settles (`OVERDUE_GIVE_UP_MS`, no line) are also `failed` ([architecture.md](architecture.md#a-message-given-up-on)).
+
 ### 2.3 `destinations`
 
 Projection of the central `agent_destinations` table (see [db-central.md §1.10](db-central.md#110-agent_destinations)) for this session's agent. The container resolves `to="name"` against this table; if the row is absent, the send is rejected as `unknown destination`.

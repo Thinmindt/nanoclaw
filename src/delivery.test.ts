@@ -10,6 +10,7 @@
  */
 import Database from 'better-sqlite3';
 import fs from 'fs';
+import path from 'path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 import type { Adapter, AdapterPostableMessage, RawMessage } from 'chat';
@@ -42,16 +43,22 @@ import {
   createAgentGroup,
   createMessagingGroup,
   getPendingQuestion,
+  getSession,
 } from './db/index.js';
 import { getDeliveredIds } from './mailbox/sqlite/session-db.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
-import { resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
+import { destroySessionMailbox, resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
 import {
+  _resetDeliveryStateForTesting,
   deliverSessionMessages,
+  failureNotice,
+  isFailureNotice,
+  registerDeliveryAction,
   registerDeliveryBatchPreview,
   registerPostDeliveryHook,
   setDeliveryAdapter,
 } from './delivery.js';
+import { unguarded } from './guard/index.js';
 import {
   createChannelDeliveryAdapter,
   initChannelAdapters,
@@ -358,6 +365,267 @@ describe('deliverSessionMessages — retry and permanent failure', () => {
     // Attempt 3 — not called, message already delivered
     await deliverSessionMessages(session);
     expect(callCount).toBe(2);
+  });
+});
+
+describe('deliverSessionMessages — a row given up on tells its sender', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  /** The failure notices in a session's inbound mailbox. */
+  function notices(sessionId: string): Array<{ kind: string; trigger: number; content: Record<string, unknown> }> {
+    const db = openInboundDb('ag-1', sessionId);
+    const rows = db
+      .prepare("SELECT kind, trigger, content FROM messages_in WHERE json_extract(content, '$.failureNotice') = 1")
+      .all() as Array<{ kind: string; trigger: number; content: string }>;
+    db.close();
+    return rows.map((row) => ({ ...row, content: JSON.parse(row.content) }));
+  }
+
+  function deliveryStatus(sessionId: string, msgId: string): string | undefined {
+    const db = openInboundDb('ag-1', sessionId);
+    const row = db.prepare('SELECT status FROM delivered WHERE message_out_id = ?').get(msgId) as
+      { status: string } | undefined;
+    db.close();
+    return row?.status;
+  }
+
+  /** Makes the next call of one mailbox method throw, once. */
+  function failOnce(method: string): { mockRestore(): void } {
+    const store = getAgentMailbox();
+    const open = store.session.bind(store);
+    let failNext = true;
+    return vi.spyOn(store, 'session').mockImplementation(((key: never, action: (m: object) => unknown) =>
+      open(key, (mailbox) =>
+        action(
+          new Proxy(mailbox, {
+            get: (target, prop) =>
+              prop === method && failNext
+                ? () => {
+                    failNext = false;
+                    throw new Error('database is locked');
+                  }
+                : Reflect.get(target, prop),
+          }),
+        ),
+      )) as never);
+  }
+
+  async function sessionWithFailingRow(msgId: string) {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    insertOutbound('ag-1', session.id, msgId, 'doomed');
+    setDeliveryAdapter({
+      async deliver(_ct, _pid, _tid, _kind, content) {
+        if (content.includes('doomed')) throw new Error('network timeout');
+        return 'plat-ok';
+      },
+    });
+    return session;
+  }
+
+  it('a delivery give-up leaves one notice that wakes nothing; a delivered row leaves none', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    insertOutbound('ag-1', session.id, 'out-ok', 'fine');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 4; tick++) await deliverSessionMessages(session);
+
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(deliveryStatus(session.id, 'out-ok')).toBe('delivered');
+    expect(notices(session.id)).toEqual([
+      {
+        kind: 'chat',
+        trigger: 0,
+        content: expect.objectContaining({
+          sender: 'system',
+          text: expect.stringMatching(/"doomed" to telegram\/telegram:123.*attempts: 3.*network timeout/),
+        }),
+      },
+    ]);
+  });
+
+  it('a give-up whose failed mark is not recorded leaves no notice until a later tick records it', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+
+    const failing = failOnce('markDeliveryFailed');
+    await deliverSessionMessages(session);
+    failing.mockRestore();
+    expect(notices(session.id)).toHaveLength(0);
+
+    await deliverSessionMessages(session);
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(1);
+  });
+
+  it('a notice that cannot be written is logged once and the row stays failed', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+
+    const failing = failOnce('insertMessage');
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    failing.mockRestore();
+
+    expect(deliveryStatus(session.id, 'out-flaky')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(0);
+    expect(
+      warn.mock.calls.filter(([message]) => message === 'Failed to tell the session a row was given up'),
+    ).toHaveLength(1);
+  });
+
+  it('a row with no delivery adapter is marked failed at once and tells the sender', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    insertOutbound('ag-1', session.id, 'out-no-adapter');
+    _resetDeliveryStateForTesting();
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    expect(deliveryStatus(session.id, 'out-no-adapter')).toBe('failed');
+    expect(notices(session.id)).toHaveLength(1);
+  });
+
+  it('a row with no route is marked failed at once and tells the sender', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-no-route', datetime('now'), 'chat', ?)`,
+    ).run(JSON.stringify({ text: 'nowhere' }));
+    db.close();
+    setDeliveryAdapter({ deliver: async () => 'plat-msg' });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    expect(deliveryStatus(session.id, 'out-no-route')).toBe('failed');
+    expect(notices(session.id).map(({ content }) => content.text)).toEqual([
+      expect.stringMatching(/^Not delivered: your message "nowhere" was given up/),
+    ]);
+  });
+
+  it('a host action given up is named by its action', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    registerDeliveryAction(
+      'test_failing',
+      async () => {
+        throw new Error('build failed');
+      },
+      unguarded('test action'),
+    );
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, content) VALUES ('out-action', datetime('now'), 'system', ?)`,
+    ).run(JSON.stringify({ action: 'test_failing' }));
+    db.close();
+    setDeliveryAdapter({ deliver: async () => 'plat-msg' });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(session);
+
+    expect(notices(session.id).map(({ content }) => content.text)).toEqual([
+      expect.stringMatching(/^Not delivered: a host action \(test_failing\) was given up/),
+    ]);
+  });
+
+  it('a give-up for a session whose mailbox is gone re-creates nothing and leaves last_active alone', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+    setDeliveryAdapter({
+      async deliver() {
+        await destroySessionMailbox('ag-1', session.id);
+        throw new Error('network timeout');
+      },
+    });
+    const lastActive = (await getSession(session.id))?.last_active;
+
+    await deliverSessionMessages(session);
+
+    expect(fs.existsSync(inboundDbPath('ag-1', session.id))).toBe(false);
+    expect((await getSession(session.id))?.last_active).toBe(lastActive);
+  });
+
+  it('a give-up in a task session goes to its run log, not its inbound', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveTaskSession('ag-1', 'daily-digest-a1b2');
+    insertOutbound('ag-1', session.id, 'out-flaky', 'doomed');
+    setDeliveryAdapter({
+      async deliver() {
+        throw new Error('network timeout');
+      },
+    });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(session);
+
+    expect(notices(session.id)).toHaveLength(0);
+    expect(fs.readFileSync(`${TEST_DIR}/groups/test-agent/tasks/daily-digest-a1b2.md`, 'utf8')).toMatch(
+      /— Not delivered: your message "doomed" to telegram\/telegram:123/,
+    );
+  });
+
+  it('a give-up in the legacy shared task session is logged and writes no row', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    const shared = { ...session, messaging_group_id: null, thread_id: 'system:tasks' };
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(shared);
+
+    expect(notices(session.id)).toHaveLength(0);
+    expect(warn.mock.calls.filter(([message]) => message === 'Give-up in the shared task thread, logged only')).toEqual(
+      [
+        [
+          expect.any(String),
+          expect.objectContaining({ text: expect.stringMatching(/^Not delivered: your message "doomed"/) }),
+        ],
+      ],
+    );
+  });
+
+  it('a row with no text is named by what it was, and an excerpt never splits a character', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    const insert = db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, content)
+       VALUES (?, datetime('now'), 'chat', 'telegram:123', 'telegram', ?)`,
+    );
+    insert.run('out-reaction', JSON.stringify({ operation: 'reaction', messageId: 'p1', emoji: '👍' }));
+    insert.run('out-file', JSON.stringify({ text: '', files: ['a.txt'] }));
+    insert.run('out-long', JSON.stringify({ text: `${'a'.repeat(59)}😀 and more` }));
+    db.close();
+    _resetDeliveryStateForTesting();
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    const texts = notices(session.id).map(({ content }) => String(content.text));
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^Not delivered: your reaction to telegram/),
+        expect.stringMatching(/^Not delivered: your message to telegram/),
+        expect.stringMatching(new RegExp(`^Not delivered: your message "${'a'.repeat(59)}😀" to telegram`)),
+      ]),
+    );
+  });
+
+  it("carries the runner's failure-notice field", () => {
+    const runner = fs.readFileSync(path.join(process.cwd(), 'container/agent-runner/src/formatter.ts'), 'utf-8');
+    const field = runner.match(/const FAILURE_NOTICE_FIELD = '([^']+)'/)?.[1] ?? 'missing';
+    expect(JSON.parse(failureNotice('ag-1', 'x').content)[field]).toBe(true);
+    expect(isFailureNotice(JSON.stringify({ [field]: true }))).toBe(true);
   });
 });
 
