@@ -10,13 +10,7 @@
  * slow tick (remote mailbox, many sessions) neither serializes every
  * session's latency nor adds a full interval of dead time after it.
  */
-import {
-  getRunningSessions,
-  getActiveSessions,
-  createPendingQuestion,
-  isTaskThread,
-  TASKS_SYSTEM_THREAD_ID,
-} from './db/sessions.js';
+import { getRunningSessions, getActiveSessions, createPendingQuestion, TASKS_SYSTEM_THREAD_ID } from './db/sessions.js';
 import { appendRunLog } from './modules/scheduling/run-log.js';
 import { logRefusal, noticeRefusal, ReadOnlyRefusal, readOnlyRun, refusedRow } from './task-scope.js';
 import { getAgentGroup } from './db/agent-groups.js';
@@ -497,10 +491,45 @@ async function failDelivery(
   }
 }
 
-/** The series a per-series task session runs, or null for any other session. Its runs report through the series run log. */
+/**
+ * The series a per-series task session (`system:tasks:<series>`) runs, or null for any other session, the legacy
+ * shared task thread included. Its runs report through the series run log.
+ */
 export function taskSeries(session: Session): string | null {
-  if (session.messaging_group_id !== null || !isTaskThread(session.thread_id) || !session.thread_id) return null;
-  return session.thread_id.slice(`${TASKS_SYSTEM_THREAD_ID}:`.length);
+  const prefix = `${TASKS_SYSTEM_THREAD_ID}:`;
+  if (session.messaging_group_id !== null || !session.thread_id?.startsWith(prefix)) return null;
+  return session.thread_id.slice(prefix.length);
+}
+
+/** `<preposition><channel>/<address>`, or nothing for a row with no route. */
+export function routeClause(
+  preposition: string,
+  row: { channelType: string | null; platformId: string | null },
+): string {
+  return row.channelType && row.platformId ? `${preposition}${row.channelType}/${row.platformId}` : '';
+}
+
+/**
+ * Leaves a session the line about a message the host gave up on: in its series run log for a per-series task session
+ * (an inbound chat row would make its next run a chat turn), else as a failure notice through `insert`.
+ */
+export async function tellGiveUp(
+  session: Session,
+  text: string,
+  insert: (notice: InboundMessage) => Promise<unknown>,
+): Promise<void> {
+  const series = taskSeries(session);
+  if (series !== null) await appendRunLog(session.agent_group_id, series, text);
+  else await insert(failureNotice(session.agent_group_id, text));
+}
+
+/** What an outbound row was, for its sender: the start of its text in whole characters, its host action, or its operation (a reaction). */
+function describeOutbound(msg: OutboundMessage): string {
+  const content = JSON.parse(msg.content);
+  if (msg.kind === 'system') return `a host action (${content.action})`;
+  if (typeof content.text === 'string' && content.text)
+    return `your message "${Array.from(content.text).slice(0, 60).join('')}"`;
+  return `your ${content.operation ?? 'message'}`;
 }
 
 /** A row no retry can send: it is given up at once. */
@@ -509,8 +538,7 @@ class Undeliverable extends Error {}
 /**
  * Never throws. Marks the row failed, then leaves the sending session one line saying which message it was. Only a
  * recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into an existing
- * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays). A task
- * session gets it in its series run log instead: an inbound chat row would turn its next run into a chat turn.
+ * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays).
  */
 async function giveUp(
   msg: OutboundMessage,
@@ -521,19 +549,10 @@ async function giveUp(
 ): Promise<void> {
   if (!(await markFailed(msg, session, agentGroup))) return;
   try {
-    const content = JSON.parse(msg.content);
-    const what =
-      msg.kind === 'system'
-        ? `a host action (${content.action})`
-        : `your message "${String(content.text).slice(0, 60)}"`;
-    const to = msg.channelType && msg.platformId ? ` to ${msg.channelType}/${msg.platformId}` : '';
-    const text = `Not delivered: ${what}${to} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
-    const series = taskSeries(session);
-    if (series !== null) await appendRunLog(session.agent_group_id, series, text);
-    else
-      await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
-        mailbox.insertMessage(failureNotice(session.agent_group_id, text)),
-      );
+    const text = `Not delivered: ${describeOutbound(msg)}${routeClause(' to ', msg)} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
+    await tellGiveUp(session, text, (notice) =>
+      withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => mailbox.insertMessage(notice)),
+    );
   } catch (noticeErr) {
     log.warn('Failed to tell the session a row was given up', {
       messageId: msg.id,
@@ -546,8 +565,8 @@ async function giveUp(
 /**
  * A system line for a session about a message the host gave up on. It never wakes the session (trigger false), so
  * the agent reads it on its next real turn. It carries the runner's failureNotice flag
- * (container/agent-runner/src/formatter.ts): the runner never takes a reply route from it, and the sweep never
- * tells a session about a notice it gave up on, so a notice can never cause another.
+ * (container/agent-runner/src/formatter.ts): the runner never takes a reply route from it. The sweep writes no line
+ * about a killed row that carries the flag, nor about a trigger-0 row, so a notice can never cause another.
  */
 export function failureNotice(agentGroupId: string, text: string): InboundMessage {
   return {

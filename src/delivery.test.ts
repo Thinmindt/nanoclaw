@@ -574,6 +574,44 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
     );
   });
 
+  it('a give-up in the legacy shared task session reaches its inbound', async () => {
+    const session = await sessionWithFailingRow('out-flaky');
+    const shared = { ...session, messaging_group_id: null, thread_id: 'system:tasks' };
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+
+    for (let tick = 0; tick < 3; tick++) await deliverSessionMessages(shared);
+
+    expect(notices(session.id)).toHaveLength(1);
+  });
+
+  it('a row with no text is named by what it was, and an excerpt never splits a character', async () => {
+    await seedAgentAndChannel();
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    const insert = db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, content)
+       VALUES (?, datetime('now'), 'chat', 'telegram:123', 'telegram', ?)`,
+    );
+    insert.run('out-reaction', JSON.stringify({ operation: 'reaction', messageId: 'p1', emoji: '👍' }));
+    insert.run('out-file', JSON.stringify({ text: '', files: ['a.txt'] }));
+    insert.run('out-long', JSON.stringify({ text: `${'a'.repeat(59)}😀 and more` }));
+    db.close();
+    _resetDeliveryStateForTesting();
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    const texts = notices(session.id).map(({ content }) => String(content.text));
+    expect(texts).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^Not delivered: your reaction to telegram/),
+        expect.stringMatching(/^Not delivered: your message to telegram/),
+        expect.stringMatching(new RegExp(`^Not delivered: your message "${'a'.repeat(59)}😀" to telegram`)),
+      ]),
+    );
+  });
+
   it("carries the runner's failure-notice field", () => {
     const runner = fs.readFileSync(path.join(process.cwd(), 'container/agent-runner/src/formatter.ts'), 'utf-8');
     const field = runner.match(/const FAILURE_NOTICE_FIELD = '([^']+)'/)?.[1] ?? 'missing';
