@@ -31,9 +31,10 @@ register({
   // by the agent groups listed in PLAYGROUND_AGENT_GROUPS instead.
   access: 'open',
   description:
-    'Run a Node project in a sandbox with no network (Node 22 and its standard library only; 8 GB of ' +
-    'memory). --dir <project folder: under /workspace/agent, or one of your read-only mounts under ' +
-    '/workspace/extra> --entry <.js file in it> [--timeout <seconds, default 60, max ' +
+    'Run a Node project in a sandbox with no network (Node 22 and its standard library only). Its memory ' +
+    'and CPUs are operator settings, 8 GB and one CPU unless set; the result says what the run got, and ' +
+    "Node's heap is about three quarters of the memory. --dir <project folder: under /workspace/agent, or " +
+    'one of your read-only mounts under /workspace/extra> --entry <.js file in it> [--timeout <seconds, default 60, max ' +
     `${MAX_TIMEOUT_S}>] [--fps <video frame rate, default 30>] [--args <the script's own arguments>]. ` +
     'With --stdin-json, pass {"args": ["--seed", "3"]}, since a value starting with -- is read as a flag. ' +
     'The script runs with /out as its working folder; save frames there as frame-0001.png, frame-0002.png ' +

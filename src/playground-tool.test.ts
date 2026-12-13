@@ -39,6 +39,8 @@ const line = (o: unknown) => JSON.stringify(o);
 const result = (extra = {}) => line({ kind: 'result', exit: 0, timed_out: false, log: 'ok', ...extra });
 const frame = (name: string, data = PNG) => line({ kind: 'frame', name, b64: data.toString('base64') });
 const file = (name: string, data = Buffer.from('x')) => line({ kind: 'file', name, b64: data.toString('base64') });
+const config = { agentGroups: new Set(['ag']), image: 'img', dockerBin: 'docker', slots: 1, memory: '8g', cpus: '1' };
+const OPTS = { entry: 'main.js', timeoutS: 5, fps: 30, args: [] };
 
 let dir: string;
 let group: string;
@@ -137,7 +139,7 @@ describe('parseTimeout', () => {
 describe('sandboxArgs', () => {
   it('starts the sandbox with no network, no privileges and caps', () => {
     const args = sandboxArgs(
-      'img',
+      config,
       '/tmp/x/project',
       { entry: 'main.js', timeoutS: 60, fps: 24, args: ['--seed', '3'] },
       'n',
@@ -226,16 +228,82 @@ describe('parseRunnerOutput', () => {
 });
 
 describe('loadPlaygroundConfig', () => {
+  const KEYS = [
+    'PLAYGROUND_AGENT_GROUPS',
+    'PLAYGROUND_SLOTS',
+    'PLAYGROUND_MEMORY',
+    'PLAYGROUND_CPUS',
+    'PLAYGROUND_MEMORY_RESERVE',
+  ];
+  /** The memory and CPU arguments the sandbox gets under the current settings. */
+  const size = () => {
+    const args = sandboxArgs(loadPlaygroundConfig()!, '/p', OPTS, 'n');
+    return args.slice(args.indexOf('--memory'), args.indexOf('--cpus') + 2);
+  };
+  beforeEach(() => {
+    process.env.PLAYGROUND_AGENT_GROUPS = 'ag';
+    // About what a 24 GB WSL machine with 8 CPUs reports: a 20 GB one reports 20003 MiB.
+    vi.spyOn(os, 'totalmem').mockReturnValue(24_000 * 2 ** 20);
+    vi.spyOn(os, 'availableParallelism').mockReturnValue(8);
+  });
   afterEach(() => {
-    delete process.env.PLAYGROUND_AGENT_GROUPS;
-    delete process.env.PLAYGROUND_SLOTS;
+    for (const k of KEYS) delete process.env[k];
+  });
+
+  it('gives a run 8g of memory, no swap and one CPU when the size keys are unset', () => {
+    expect(size()).toEqual(['--memory', '8g', '--memory-swap', '8g', '--cpus', '1']);
+  });
+
+  it('takes the run size from PLAYGROUND_MEMORY and PLAYGROUND_CPUS', () => {
+    process.env.PLAYGROUND_MEMORY = '16g';
+    process.env.PLAYGROUND_CPUS = '8';
+    expect(size()).toEqual(['--memory', '16g', '--memory-swap', '16g', '--cpus', '8']);
+  });
+
+  it('refuses a bad size, naming the key and where the operator sets it', () => {
+    const bad: [string, string][] = [
+      ...['16', '0', '-1', 'Infinity', 'lots'].flatMap((v): [string, string][] => [
+        ['PLAYGROUND_MEMORY', v],
+        ['PLAYGROUND_CPUS', v],
+      ]),
+      ['PLAYGROUND_MEMORY_RESERVE', '7'],
+    ];
+    for (const [key, value] of bad) {
+      process.env[key] = value;
+      expect(() => loadPlaygroundConfig(), `${key}=${value}`).toThrow(
+        new RegExp(`^${key} must .*; the operator sets it in \\.env\\.$`),
+      );
+      delete process.env[key];
+    }
+    // Run memory has a floor; the reserve has none.
+    process.env.PLAYGROUND_MEMORY = '511m';
+    expect(() => loadPlaygroundConfig()).toThrow(
+      'PLAYGROUND_MEMORY must be a size with a g or m suffix (16g, 512m), at least 512m;',
+    );
+    process.env.PLAYGROUND_MEMORY = '512m';
+    process.env.PLAYGROUND_MEMORY_RESERVE = '7';
+    expect(() => loadPlaygroundConfig()).toThrow(
+      'PLAYGROUND_MEMORY_RESERVE must be a size with a g or m suffix (16g, 512m);',
+    );
+  });
+
+  it('refuses a setup where every slot full plus the reserve is more than the machine has', () => {
+    process.env.PLAYGROUND_MEMORY = '16g';
+    process.env.PLAYGROUND_MEMORY_RESERVE = '8g';
+    expect(() => loadPlaygroundConfig()).toThrow(
+      'PLAYGROUND_SLOTS (1) × PLAYGROUND_MEMORY (16g) + PLAYGROUND_MEMORY_RESERVE (8g) is 24576 MiB, ' +
+        'more than the 24000 MiB this machine has; the operator sets them in .env.',
+    );
+    process.env.PLAYGROUND_MEMORY_RESERVE = '7g';
+    expect(loadPlaygroundConfig()?.memory).toBe('16g');
+    process.env.PLAYGROUND_SLOTS = '2';
+    expect(() => loadPlaygroundConfig()).toThrow(/^PLAYGROUND_SLOTS \(2\)/);
   });
 
   it('takes the slot count from PLAYGROUND_SLOTS, 1 when unset, and refuses one that is not a number or below 1', () => {
-    process.env.PLAYGROUND_AGENT_GROUPS = 'ag';
     expect(loadPlaygroundConfig()?.slots).toBe(1);
-    process.env.PLAYGROUND_SLOTS = '3';
-    expect(loadPlaygroundConfig()?.slots).toBe(3);
+    process.env.PLAYGROUND_SLOTS = '2';
+    expect(loadPlaygroundConfig()?.slots).toBe(2);
     for (const bad of ['two', '0']) {
       process.env.PLAYGROUND_SLOTS = bad;
       expect(() => loadPlaygroundConfig()).toThrow(/PLAYGROUND_SLOTS/);
@@ -244,9 +312,7 @@ describe('loadPlaygroundConfig', () => {
 });
 
 describe('runPlayground', () => {
-  const OPTS = { entry: 'main.js', timeoutS: 5, fps: 30, args: [] };
   const PROJECT = [{ rel: 'main.js', data: Buffer.from('x') }];
-  const config = { agentGroups: new Set(['ag']), image: 'img', dockerBin: 'docker', slots: 1 };
 
   // A process's first run sweeps leftover sandboxes; it happens here, so each test's runner sees only its own run.
   beforeAll(async () => {
@@ -281,6 +347,12 @@ describe('runPlayground', () => {
     const r = await runPlayground(config, group, PROJECT, OPTS, { runner });
     expect(fs.readdirSync(path.join(group, 'playground', r.run)).sort()).toEqual(['census.json', 'log.txt']);
     expect(formatPlaygroundResult(r)).toContain('dropped (not png, json, csv or txt):\nCLAUDE.md\n');
+  });
+
+  it('says in its result the memory and CPUs the run got', async () => {
+    const big = { ...config, memory: '16g', cpus: '8' };
+    const r = await runPlayground(big, group, PROJECT, OPTS, { runner: async () => result() });
+    expect(formatPlaygroundResult(r)).toContain('\nsize: memory 16g (no swap), CPUs 8\n');
   });
 
   it('keeps the project copy in a folder only the host user can open', async () => {
