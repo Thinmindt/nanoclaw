@@ -142,13 +142,16 @@ Scripts run with Bash, a 30-second timeout, and a 1 MB output limit. The JSON
 decision must be the final line written to standard output. Keep `data` small
 and include only what the agent needs.
 
+A script may run twice for one fire (a task that comes due while the agent's
+last turn is closing is checked again in the next batch), so it must give the
+same answer both times: leave changes such as deleting a marker to the agent.
+
 For example, save this as `check-marker.sh`:
 
 ```bash
 marker=/workspace/agent/wake-next-task
 
 if [ -f "$marker" ]; then
-  rm -f "$marker"
   echo '{"wakeAgent": true, "data": {"reason": "marker found"}}'
 else
   echo '{"wakeAgent": false}'
@@ -164,7 +167,7 @@ ncl tasks create \
   --group <agent-group-id> \
   --name "marker check" \
   --recurrence "*/15 * * * *" \
-  --prompt "Handle the condition reported by the script" \
+  --prompt "Handle the condition reported by the script, then delete /workspace/agent/wake-next-task" \
   --script "$(cat check-marker.sh)"
 ```
 
