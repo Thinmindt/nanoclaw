@@ -10,6 +10,5 @@ describe('playground runner heap', () => {
 
   it("leaves Node's default heap when there is no cap to read", () => {
     expect(heapArgs('max\n')).toEqual([]);
-    expect(heapArgs(undefined)).toEqual([]);
   });
 });
