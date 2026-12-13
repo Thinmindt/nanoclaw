@@ -416,14 +416,20 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
   return out;
 }
 
-/** Runs a command and returns stdout; injectable for tests. */
+/** Runs a command and returns stdout; injectable for tests. A failure carries the command's exit code. */
 export type Runner = (bin: string, args: string[], timeoutMs: number) => Promise<string>;
 
-const defaultRunner: Runner = (bin, args, timeoutMs) =>
+/** Docker's exit code when the sandbox's runner was killed (128 + SIGKILL). */
+const RUNNER_KILLED = 137;
+
+export const defaultRunner: Runner = (bin, args, timeoutMs) =>
   new Promise((resolve, reject) => {
     execFile(bin, args, { timeout: timeoutMs, maxBuffer: MAX_STDOUT_BYTES }, (err, stdout, stderr) => {
-      if (err) reject(new Error(`sandbox run failed: ${stderr.trim().slice(-500) || err.message}`));
-      else resolve(stdout);
+      if (!err) return resolve(stdout);
+      const failed = new Error(`sandbox run failed: ${stderr.trim().slice(-500) || err.message}`);
+      // No exit code when Node killed the command itself (its time limit, too much output).
+      const exitCode = !err.killed && typeof err.code === 'number' ? err.code : null;
+      reject(Object.assign(failed, { exitCode }));
     });
   });
 
@@ -457,9 +463,16 @@ export function newRunId(): string {
 
 /** The message the agent gets when its run ends. */
 export function formatPlaygroundResult(r: PlaygroundResult): string {
+  const size = `size: memory ${r.memory} (no swap), CPUs ${r.cpus}\n`;
+  if (r.runner_killed) {
+    return (
+      `Playground run ${r.run}: killed with its runner, most likely at its memory cap; ` +
+      `its output, frames and files were lost\n${size}`
+    );
+  }
   return (
     `Playground run ${r.run}: ${r.timed_out ? 'stopped at the time limit' : `exit ${r.exit}`}\n` +
-    `size: memory ${r.memory} (no swap), CPUs ${r.cpus}\n` +
+    size +
     `${r.frame_count} frames${r.video_cut_short ? ' (the video stopped at its size limit)' : ''}\n` +
     (r.video ? `video: ${r.video}\n` : '') +
     (r.frames.length ? `stills:\n${r.frames.join('\n')}\n` : '') +
@@ -483,6 +496,8 @@ export interface PlaygroundResult {
   frames: string[];
   files: string[];
   dropped: string[];
+  /** The runner died with the script (the kernel kills both at the memory cap now and then). */
+  runner_killed?: boolean;
 }
 
 /**
@@ -564,7 +579,22 @@ export async function runPlayground(
     } catch (err) {
       // A run killed from outside leaves its container behind; --rm only cleans up on a normal exit.
       await runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
-      throw err;
+      if ((err as { exitCode?: unknown }).exitCode !== RUNNER_KILLED) throw err;
+      return {
+        run,
+        memory: config.memory,
+        cpus: config.cpus,
+        exit: null,
+        timed_out: false,
+        log: '',
+        frame_count: 0,
+        video_cut_short: false,
+        video: null,
+        frames: [],
+        files: [],
+        dropped: [],
+        runner_killed: true,
+      };
     }
     const output = parseRunnerOutput(stdout);
     const results = AnchoredDir.open(groupDir, [RESULTS_DIR], true)!;
