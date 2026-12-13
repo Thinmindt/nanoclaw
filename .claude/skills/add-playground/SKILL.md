@@ -80,6 +80,7 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 .claude/skills/add-playground/resources/playground-group-scope.test.ts    → src/cli/resources/playground-group-scope.test.ts
 .claude/skills/add-playground/resources/Dockerfile                        → container/playground/Dockerfile
 .claude/skills/add-playground/resources/runner.mjs                        → container/playground/runner.mjs
+.claude/skills/add-playground/resources/playground-runner.test.ts        → container/playground-runner.test.ts
 ```
 
 ```bash
@@ -87,6 +88,7 @@ R=.claude/skills/add-playground/resources
 cp $R/playground-tool.ts $R/playground-tool.test.ts $R/playground-skill-sync.test.ts src/
 cp $R/playground.ts $R/playground-group-scope.test.ts src/cli/resources/
 mkdir -p container/playground && cp $R/Dockerfile $R/runner.mjs container/playground/
+cp $R/playground-runner.test.ts container/
 ```
 
 ### 2. Register the command
@@ -101,7 +103,8 @@ import './playground.js';
 
 ```bash
 pnpm run build
-pnpm exec vitest run src/playground-tool.test.ts src/playground-skill-sync.test.ts src/cli/resources/playground-group-scope.test.ts
+pnpm exec vitest run src/playground-tool.test.ts src/playground-skill-sync.test.ts src/cli/resources/playground-group-scope.test.ts \
+  container/playground-runner.test.ts
 ```
 
 The group-scope test drives the real dispatch as a group-scoped agent; delete the barrel line and it

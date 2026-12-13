@@ -9,7 +9,7 @@ Delete the line `import './playground.js';` from `src/cli/resources/index.ts`, t
 ```bash
 rm -f src/playground-tool.ts src/playground-tool.test.ts src/playground-skill-sync.test.ts
 rm -f src/cli/resources/playground.ts src/cli/resources/playground-group-scope.test.ts
-rm -rf container/playground
+rm -rf container/playground container/playground-runner.test.ts
 ```
 
 ## 2. Build, stamp and restart
