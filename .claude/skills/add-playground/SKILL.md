@@ -48,7 +48,9 @@ The command returns at once with the run's name. Runs can last far longer than a
 and holding the host's delivery loop that long would stall every agent's replies, so the result
 arrives later as a message that wakes the agent: the exit code (or "stopped at the time limit"), the
 run's memory and CPUs, the last 4000 characters of output, the frame count, and the paths of the
-video, the stills and the other files.
+video, the stills and the other files. A script that reaches its memory cap is killed with no exit
+code; now and then the kernel kills the runner with it, and the message then says so, with the run's
+size and no output.
 
 The script saves frames in `/out` as `frame-0001.png`, `frame-0002.png`, and so on, as many as it
 likes. As each one lands (once a later-numbered frame exists, so a frame still being written is never

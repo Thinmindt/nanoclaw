@@ -14,6 +14,7 @@ vi.mock('./env.js', () => ({ readEnvFile: () => ({}) }));
 
 import {
   BUSY,
+  defaultRunner,
   formatPlaygroundResult,
   KEEP_RUNS,
   loadPlaygroundConfig,
@@ -159,6 +160,20 @@ describe('sandboxArgs', () => {
       expect(args).toContain(part);
     }
     expect(args).not.toMatch(/--privileged|--network host|docker.sock/);
+  });
+});
+
+describe('defaultRunner', () => {
+  it("carries the command's exit code when it fails", async () => {
+    await expect(defaultRunner(process.execPath, ['-e', 'process.exit(137)'], 10_000)).rejects.toMatchObject({
+      exitCode: 137,
+    });
+  });
+
+  it('carries no exit code when it stopped the command at its time limit', async () => {
+    await expect(defaultRunner(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], 200)).rejects.toMatchObject({
+      exitCode: null,
+    });
   });
 });
 
@@ -430,6 +445,26 @@ describe('runPlayground', () => {
     await expect(runPlayground(config, group, PROJECT, OPTS, { runner })).rejects.toThrow(/killed/);
     expect(calls[1].slice(0, 2)).toEqual(['rm', '-f']);
     expect(calls[1][2]).toBe(calls[0][calls[0].indexOf('--name') + 1]);
+  });
+
+  it('reports a run whose runner was killed with the script as a result with its size, not a failure', async () => {
+    const runner: Runner = async (_bin, args) => {
+      if (args[0] === 'run') throw Object.assign(new Error('sandbox run failed'), { exitCode: 137 });
+      return '';
+    };
+    const r = await runPlayground({ ...config, memory: '16g', cpus: '8' }, group, PROJECT, OPTS, { runner });
+    expect(formatPlaygroundResult(r)).toBe(
+      `Playground run ${r.run}: killed with its runner, most likely at its memory cap; ` +
+        'its output, frames and files were lost\nsize: memory 16g (no swap), CPUs 8\n',
+    );
+  });
+
+  it('still fails a run whose sandbox exited with any other code', async () => {
+    const runner: Runner = async (_bin, args) => {
+      if (args[0] === 'run') throw Object.assign(new Error('sandbox run failed'), { exitCode: 143 });
+      return '';
+    };
+    await expect(runPlayground(config, group, PROJECT, OPTS, { runner })).rejects.toThrow(/sandbox run failed/);
   });
 
   it('runs as many at once as there are slots and refuses the next with BUSY', async () => {
