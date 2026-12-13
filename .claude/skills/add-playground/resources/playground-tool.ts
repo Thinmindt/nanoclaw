@@ -53,6 +53,10 @@ const RESULTS_DIR = 'playground';
 /** Older runs past this many are removed when a new run lands. */
 export const KEEP_RUNS = 10;
 const RUN_RE = /^\d{4}-\d{2}-\d{2}T[\dT-]+Z-[0-9a-f]{6}$/;
+export const DEFAULT_MEMORY = '8g';
+export const DEFAULT_CPUS = '1';
+/** The smallest run memory the operator may set. */
+const MIN_MEMORY_MB = 512;
 
 export interface PlaygroundConfig {
   agentGroups: Set<string>;
@@ -60,10 +64,34 @@ export interface PlaygroundConfig {
   dockerBin: string;
   /** How many runs may go at once, across every agent. */
   slots: number;
+  /** Each run's memory, a docker size string ("8g"). */
+  memory: string;
+  /** Each run's CPUs, as docker's --cpus takes them. */
+  cpus: string;
+}
+
+/** A docker size string with a g or m suffix, in MiB, refused below `floorMb`. */
+function sizeMb(key: string, value: string, floorMb: number): number {
+  const m = /^(\d+)([gm])$/.exec(value);
+  const mb = m ? Number(m[1]) * (m[2] === 'g' ? 1024 : 1) : NaN;
+  if (!(mb >= floorMb)) {
+    throw new Error(
+      `${key} must be a size with a g or m suffix (16g, 512m), at least ${floorMb}m; the operator sets it in .env.`,
+    );
+  }
+  return mb;
 }
 
 export function loadPlaygroundConfig(): PlaygroundConfig | null {
-  const keys = ['PLAYGROUND_AGENT_GROUPS', 'PLAYGROUND_IMAGE', 'PLAYGROUND_DOCKER_BIN', 'PLAYGROUND_SLOTS'];
+  const keys = [
+    'PLAYGROUND_AGENT_GROUPS',
+    'PLAYGROUND_IMAGE',
+    'PLAYGROUND_DOCKER_BIN',
+    'PLAYGROUND_SLOTS',
+    'PLAYGROUND_MEMORY',
+    'PLAYGROUND_CPUS',
+    'PLAYGROUND_MEMORY_RESERVE',
+  ];
   const file = readEnvFile(keys);
   const get = (k: string) => process.env[k] || file[k];
   const groups = (get('PLAYGROUND_AGENT_GROUPS') ?? '')
@@ -75,11 +103,34 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
   // run as busy with none going.
   const slots = Number(get('PLAYGROUND_SLOTS') || 1);
   if (!(slots >= 1)) throw new Error('PLAYGROUND_SLOTS must be a number of at least 1; the operator sets it in .env.');
+  const memory = get('PLAYGROUND_MEMORY') || DEFAULT_MEMORY;
+  const memoryMb = sizeMb('PLAYGROUND_MEMORY', memory, MIN_MEMORY_MB);
+  // Docker refuses more CPUs than the machine has, and the agent would see only "sandbox run failed".
+  const cpus = Number(get('PLAYGROUND_CPUS') || DEFAULT_CPUS);
+  const maxCpus = os.availableParallelism();
+  if (!(cpus > 0 && cpus <= maxCpus)) {
+    throw new Error(
+      `PLAYGROUND_CPUS must be a number above 0 and at most ${maxCpus}, this machine's CPU count; ` +
+        'the operator sets it in .env.',
+    );
+  }
+  // Every slot full at once must still leave the reserve for the host and the agents.
+  const reserve = get('PLAYGROUND_MEMORY_RESERVE') || '0g';
+  const needMb = slots * memoryMb + sizeMb('PLAYGROUND_MEMORY_RESERVE', reserve, 0);
+  const totalMb = os.totalmem() / 2 ** 20;
+  if (needMb > totalMb) {
+    throw new Error(
+      `PLAYGROUND_SLOTS (${slots}) × PLAYGROUND_MEMORY (${memory}) + PLAYGROUND_MEMORY_RESERVE (${reserve}) is ` +
+        `${needMb} MiB, more than the ${Math.floor(totalMb)} MiB this machine has; the operator sets them in .env.`,
+    );
+  }
   return {
     agentGroups: new Set(groups),
     image: get('PLAYGROUND_IMAGE') || DEFAULT_IMAGE,
     dockerBin: get('PLAYGROUND_DOCKER_BIN') || CONTAINER_RUNTIME_BIN,
     slots,
+    memory,
+    cpus: String(cpus),
   };
 }
 
@@ -232,7 +283,7 @@ export const parseTimeout = (value: unknown): number =>
   wholeNumber('timeout', value, DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ' of seconds');
 
 /** The sandbox: no network, read-only root, no capabilities, nobody, capped, the project read-only. */
-export function sandboxArgs(image: string, projectDir: string, opts: RunOptions, name: string): string[] {
+export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: RunOptions, name: string): string[] {
   return [
     'run',
     '--rm',
@@ -251,19 +302,20 @@ export function sandboxArgs(image: string, projectDir: string, opts: RunOptions,
     'no-new-privileges',
     '--user',
     '65534:65534',
+    // Memory and swap together equal to memory alone: no swap.
     '--memory',
-    '8g',
+    config.memory,
     '--memory-swap',
-    '8g',
+    config.memory,
     '--cpus',
-    '1',
+    config.cpus,
     '--pids-limit',
     '256',
     // A real PID 1 that reaps what the script leaves behind.
     '--init',
     '--mount',
     `type=bind,source=${projectDir},target=/work,readonly`,
-    image,
+    config.image,
     String(opts.timeoutS),
     String(opts.fps),
     opts.entry,
@@ -380,7 +432,7 @@ export const BUSY = 'Every playground slot is taken by another run; try again wh
 
 /**
  * Remove sandboxes a previous host process left running: their results have nowhere to go, and each
- * holds up to 8 GB until its own time limit.
+ * holds its run's memory (PLAYGROUND_MEMORY, 8g unless the operator sets it) until its own time limit.
  */
 async function removeLeftoverSandboxes(config: PlaygroundConfig, runner: Runner): Promise<void> {
   const out = await runner(config.dockerBin, ['ps', '-aq', '--filter', 'name=^nanoclaw-playground-'], 30_000);
@@ -407,6 +459,7 @@ export function newRunId(): string {
 export function formatPlaygroundResult(r: PlaygroundResult): string {
   return (
     `Playground run ${r.run}: ${r.timed_out ? 'stopped at the time limit' : `exit ${r.exit}`}\n` +
+    `size: memory ${r.memory} (no swap), CPUs ${r.cpus}\n` +
     `${r.frame_count} frames${r.video_cut_short ? ' (the video stopped at its size limit)' : ''}\n` +
     (r.video ? `video: ${r.video}\n` : '') +
     (r.frames.length ? `stills:\n${r.frames.join('\n')}\n` : '') +
@@ -418,6 +471,9 @@ export function formatPlaygroundResult(r: PlaygroundResult): string {
 
 export interface PlaygroundResult {
   run: string;
+  /** The size the run was given. */
+  memory: string;
+  cpus: string;
   exit: number | null;
   timed_out: boolean;
   log: string;
@@ -501,7 +557,7 @@ export async function runPlayground(
     try {
       stdout = await runner(
         config.dockerBin,
-        sandboxArgs(config.image, projectDir, opts, name),
+        sandboxArgs(config, projectDir, opts, name),
         // The runner's own deadline, then time to finish the video and print it.
         (opts.timeoutS + 180) * 1000,
       );
@@ -529,6 +585,8 @@ export async function runPlayground(
     const shown = `${AGENT_DIR}/${RESULTS_DIR}/${run}`;
     return {
       run,
+      memory: config.memory,
+      cpus: config.cpus,
       exit: output.exit,
       timed_out: output.timedOut,
       log: output.log,

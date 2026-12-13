@@ -2,9 +2,10 @@
 //
 // Baked into the playground image and started by the host's playground tool as
 // `node /runner.mjs <timeout-seconds> <fps> <entry> [args...]`. The project is
-// mounted read-only at /work; the runner starts `node /work/<entry> [args...]`
-// in its own process group with /out (a tmpfs) as its working folder, keeping
-// only the last LOG_TAIL bytes of its output, in memory.
+// mounted read-only at /work; the runner starts `node /work/<entry> [args...]`,
+// with Node's heap at about three quarters of the memory cap, in its own
+// process group with /out (a tmpfs) as its working folder, keeping only the
+// last LOG_TAIL bytes of its output, in memory.
 //
 // Frames are not capped by count. While the script runs, every PNG it saves in
 // /out as frame-<number>.png is fed, in number order, to ffmpeg, which encodes
@@ -29,6 +30,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const OUT = process.env.RUNNER_OUT || '/out';
 const WORK = process.env.RUNNER_WORK || '/work';
@@ -168,6 +170,22 @@ function pendingFrames() {
     .sort((a, b) => num(a) - num(b));
 }
 
+// Node's heap at about three quarters of the sandbox's memory cap, given the text of its own cgroup's
+// memory.max, so a script of ordinary objects can use the memory the run was given; V8's default stops
+// far short of a large cap. With no cap to read (no cgroup v2 file, or "max"), Node keeps its default.
+export function heapArgs(memoryMax) {
+  const max = Number(memoryMax);
+  return max > 0 ? [`--max-old-space-size=${Math.floor((max * 0.75) / 2 ** 20)}`] : [];
+}
+
+function readMemoryMax() {
+  try {
+    return fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8');
+  } catch {
+    return undefined; // no cgroup v2 file
+  }
+}
+
 async function main() {
   const [timeoutArg, fpsArg, entry, ...args] = process.argv.slice(2);
   const enc = new Encoder(Number(fpsArg) || 30);
@@ -176,7 +194,7 @@ async function main() {
     tail = Buffer.concat([tail, chunk]);
     if (tail.length > LOG_TAIL) tail = tail.subarray(tail.length - LOG_TAIL);
   };
-  const child = spawn('node', [path.join(WORK, entry), ...args], {
+  const child = spawn('node', [...heapArgs(readMemoryMax()), path.join(WORK, entry), ...args], {
     cwd: OUT,
     env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', NODE_ENV: 'production' },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -261,4 +279,5 @@ async function main() {
   }
 }
 
-await main();
+// Run as the image's entry point; a test imports heapArgs alone.
+if (import.meta.url === pathToFileURL(process.argv[1]).href) await main();

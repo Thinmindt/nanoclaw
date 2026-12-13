@@ -16,6 +16,7 @@ const PAIRS: [string, string][] = [
   ['playground-group-scope.test.ts', 'src/cli/resources/playground-group-scope.test.ts'],
   ['Dockerfile', 'container/playground/Dockerfile'],
   ['runner.mjs', 'container/playground/runner.mjs'],
+  ['playground-runner.test.ts', 'container/playground-runner.test.ts'],
 ];
 
 describe('add-playground skill copies', () => {
