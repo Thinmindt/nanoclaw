@@ -31,21 +31,24 @@ temporary folder, and starts a fresh container from the `nanoclaw-playground` im
 
 - **no network** (`--network none`), so no gateway, no destination, no address of any kind;
 - read-only root, no capabilities, `no-new-privileges`, the unprivileged `nobody` user;
-- 8 GB of memory (no swap), one CPU, 64 processes, a 256 MB `/out` and a 32 MB `/tmp`;
+- the memory and CPUs the operator sets (8 GB, no swap, and one CPU unless set; step 5), 256
+  processes, a 256 MB `/out` and a 32 MB `/tmp`;
 - the project copy read-only at `/work`, and nothing else from the host.
 
 The image is Node 22 with its standard library, nothing else for the script, and ffmpeg for the
 runner. The script runs as `node /work/<entry>` with `/out` as its working folder, for the time
-limit (default 60 seconds, at most 1800), after which everything it started is killed. Runs from
-every agent share `PLAYGROUND_SLOTS` slots (1 unless the operator sets more); with every slot taken
-the command is refused. The host machine needs the memory to spare: each run can use 8 GB on top of
-the running agents.
+limit (default 60 seconds, at most 1800), after which everything it started is killed. The runner
+sets Node's heap to about three quarters of the run's memory, read from the sandbox's own cgroup, so
+ordinary objects can use it. Runs from every agent share `PLAYGROUND_SLOTS` slots (1 unless the
+operator sets more); with every slot taken the command is refused. The host machine needs the memory
+to spare: each run can use its whole memory setting on top of the running agents, and the host
+refuses a setup where every slot full at once would leave less than the operator's reserve.
 
 The command returns at once with the run's name. Runs can last far longer than an `ncl` call waits,
 and holding the host's delivery loop that long would stall every agent's replies, so the result
 arrives later as a message that wakes the agent: the exit code (or "stopped at the time limit"), the
-last 4000 characters of output, the frame count, and the paths of the video, the stills and the
-other files.
+run's memory and CPUs, the last 4000 characters of output, the frame count, and the paths of the
+video, the stills and the other files.
 
 The script saves frames in `/out` as `frame-0001.png`, `frame-0002.png`, and so on, as many as it
 likes. As each one lands (once a later-numbered frame exists, so a frame still being written is never
@@ -128,8 +131,17 @@ PLAYGROUND_AGENT_GROUPS=<group-id>[,<group-id>...]
 ```
 
 `PLAYGROUND_IMAGE` and `PLAYGROUND_DOCKER_BIN` override the image tag and the docker binary.
-`PLAYGROUND_SLOTS` is how many runs may go at once across every agent, 1 by default; each slot needs
-8 GB of the host's memory to spare.
+`PLAYGROUND_SLOTS` is how many runs may go at once across every agent, 1 by default. Each run's size:
+
+- `PLAYGROUND_MEMORY`: a docker size with a `g` or `m` suffix (`16g`, `512m`), at least `512m`;
+  `8g` by default. Swap is held to the same figure, so a run gets no swap.
+- `PLAYGROUND_CPUS`: a number above 0 and at most the machine's CPU count (`8`, `2.5`); `1` by default.
+- `PLAYGROUND_MEMORY_RESERVE`: memory kept for the host and the agents, the same format; none by
+  default.
+
+The host refuses any call while `PLAYGROUND_SLOTS` × `PLAYGROUND_MEMORY` + `PLAYGROUND_MEMORY_RESERVE`
+is more than the memory the machine reports (on WSL, a little under the `.wslconfig` figure). Each
+result names the memory and CPUs its run got.
 
 ### 6. Mark the install reviewed and restart
 
@@ -167,6 +179,9 @@ run's folder, so faking only misleads about that run.
 
 - **"not allowed to use the playground"**: the group id is not in `PLAYGROUND_AGENT_GROUPS`.
 - **"Unable to find image"**: step 4 was not run on this host.
+- **"PLAYGROUND_SLOTS (…) × PLAYGROUND_MEMORY (…) + PLAYGROUND_MEMORY_RESERVE (…) is … MiB"**: the
+  runs and the reserve don't fit the machine's memory. Lower one of the three, or give the machine
+  more memory first.
 - **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when
   one finishes.
 - **No frames**: the script must save them in its working folder (`/out`), not a subfolder, as
