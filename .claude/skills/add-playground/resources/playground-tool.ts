@@ -53,8 +53,8 @@ const RESULTS_DIR = 'playground';
 /** Older runs past this many are removed when a new run lands. */
 export const KEEP_RUNS = 10;
 const RUN_RE = /^\d{4}-\d{2}-\d{2}T[\dT-]+Z-[0-9a-f]{6}$/;
-const DEFAULT_MEMORY = '8g';
-const DEFAULT_CPUS = '1';
+export const DEFAULT_MEMORY = '8g';
+export const DEFAULT_CPUS = '1';
 /** The smallest run memory the operator may set. */
 const MIN_MEMORY_MB = 512;
 
@@ -75,8 +75,9 @@ function sizeMb(key: string, value: string, floorMb: number): number {
   const m = /^(\d+)([gm])$/.exec(value);
   const mb = m ? Number(m[1]) * (m[2] === 'g' ? 1024 : 1) : NaN;
   if (!(mb >= floorMb)) {
-    const floor = floorMb ? `, at least ${floorMb}m` : '';
-    throw new Error(`${key} must be a size with a g or m suffix (16g, 512m)${floor}; the operator sets it in .env.`);
+    throw new Error(
+      `${key} must be a size with a g or m suffix (16g, 512m), at least ${floorMb}m; the operator sets it in .env.`,
+    );
   }
   return mb;
 }

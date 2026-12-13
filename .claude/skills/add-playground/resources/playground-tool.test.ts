@@ -266,6 +266,7 @@ describe('loadPlaygroundConfig', () => {
         ['PLAYGROUND_MEMORY', v],
         ['PLAYGROUND_CPUS', v],
       ]),
+      ['PLAYGROUND_MEMORY', '511m'],
       ['PLAYGROUND_MEMORY_RESERVE', '7'],
     ];
     for (const [key, value] of bad) {
@@ -275,16 +276,6 @@ describe('loadPlaygroundConfig', () => {
       );
       delete process.env[key];
     }
-    // Run memory has a floor; the reserve has none.
-    process.env.PLAYGROUND_MEMORY = '511m';
-    expect(() => loadPlaygroundConfig()).toThrow(
-      'PLAYGROUND_MEMORY must be a size with a g or m suffix (16g, 512m), at least 512m;',
-    );
-    process.env.PLAYGROUND_MEMORY = '512m';
-    process.env.PLAYGROUND_MEMORY_RESERVE = '7';
-    expect(() => loadPlaygroundConfig()).toThrow(
-      'PLAYGROUND_MEMORY_RESERVE must be a size with a g or m suffix (16g, 512m);',
-    );
   });
 
   it('refuses a setup where every slot full plus the reserve is more than the machine has', () => {

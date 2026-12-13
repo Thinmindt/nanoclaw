@@ -8,6 +8,8 @@ import { notifyAgent } from '../../modules/approvals/index.js';
 import { validateAdditionalMounts } from '../../modules/mount-security/index.js';
 import {
   BUSY,
+  DEFAULT_CPUS,
+  DEFAULT_MEMORY,
   formatPlaygroundResult,
   loadPlaygroundConfig,
   MAX_TIMEOUT_S,
@@ -32,7 +34,7 @@ register({
   access: 'open',
   description:
     'Run a Node project in a sandbox with no network (Node 22 and its standard library only). Its memory ' +
-    'and CPUs are operator settings, 8 GB and one CPU unless set; the result says what the run got, and ' +
+    `and CPUs are operator settings, ${DEFAULT_MEMORY} and ${DEFAULT_CPUS} CPU unless set; the result says what the run got, and ` +
     "Node's heap is about three quarters of the memory. --dir <project folder: under /workspace/agent, or " +
     'one of your read-only mounts under /workspace/extra> --entry <.js file in it> [--timeout <seconds, default 60, max ' +
     `${MAX_TIMEOUT_S}>] [--fps <video frame rate, default 30>] [--args <the script's own arguments>]. ` +
