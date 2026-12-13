@@ -162,9 +162,9 @@ describe('handleRecurrence', () => {
 
 describe('handleRecurrence — script-failure backoff (streak derived from failed runs)', () => {
   // A series whose last `fails` occurrences all landed as FAILED (script-skip:error
-  // runs, as synced by syncProcessingAcks). Only the newest row keeps recurrence —
-  // older occurrences had theirs cleared when they were re-armed. fails=0 seeds one
-  // healthy completed run.
+  // runs, as src/reconcile-session.ts applies them on each host sweep). Only the
+  // newest row keeps recurrence — older occurrences had theirs cleared when they
+  // were re-armed. fails=0 seeds one healthy completed run.
   function seedFailedStreak(db: ReturnType<typeof freshDb>, fails: number) {
     const rows = Math.max(fails, 1);
     for (let i = 0; i < rows; i++) {
