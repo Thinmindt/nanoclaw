@@ -233,8 +233,11 @@ that must fail.
 
 If the host restarts during a run, the sandbox still stops at its time limit, but the result is
 lost; the agent can start the run again. A hold does not reach a GPU run the restart cut off; to free
-the card at once, remove its sandbox: `docker ps --filter name=nanoclaw-playground-`, then
-`docker rm -f <name>`.
+the card at once, list the GPU sandbox, the only kind with a `/ctl` mount, `docker ps --filter
+name=nanoclaw-playground- --filter volume=/ctl`, and `docker rm -f <name>` the one it shows. With the
+hold on, no new GPU run starts, so that is the one the restart cut off; if it shows none, a later run's
+leftover sweep has already freed the card. (Not `--filter ancestor=`: it misses a sandbox whose image
+tag was rebuilt since, as a deploy does.)
 
 Each run's log and frames stay under `/workspace/agent/playground/<run>/`; the newest 10 runs are
 kept and older ones removed. Inside the sandbox the script and the runner share one user, so a
