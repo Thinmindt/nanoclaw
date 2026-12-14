@@ -232,12 +232,20 @@ It should come back with exit 0, 300 frames, a video, some stills and `summary.j
 that must fail.
 
 If the host restarts during a run, the sandbox still stops at its time limit, but the result is
-lost; the agent can start the run again. A hold does not reach a GPU run the restart cut off; to free
-the card at once, list the GPU sandbox, the only kind with a `/ctl` mount, `docker ps --filter
-name=nanoclaw-playground- --filter volume=/ctl`, and `docker rm -f <name>` the one it shows. With the
-hold on, no new GPU run starts, so that is the one the restart cut off; if it shows none, a later run's
-leftover sweep has already freed the card. (Not `--filter ancestor=`: it misses a sandbox whose image
-tag was rebuilt since, as a deploy does.)
+lost; the agent can start the run again. A hold does not reach a GPU run the restart cut off. To free
+the card at once, list the GPU sandboxes, the only kind with a `/ctl` mount, from the install root:
+
+```bash
+docker ps --filter name=nanoclaw-playground- --filter volume=/ctl --format '{{.Names}}'
+source setup/lib/install-slug.sh
+systemctl --user show --timestamp=utc -p ActiveEnterTimestamp $(systemd_unit)   # the host's last start, UTC
+```
+
+Each name carries the run's UTC start time, `nanoclaw-playground-2026-12-14t02-29-40-753z-<id>` for
+02:29:40 UTC. `docker rm -f <name>` only a sandbox that started before the host's last start: one started
+after it belongs to the running host, and the hold stops it at the end of its grace with its results.
+If none started before, a later run's leftover sweep has already freed the card. (Not `--filter
+ancestor=`: it misses a sandbox whose image tag was rebuilt since, as a deploy does.)
 
 Each run's log and frames stay under `/workspace/agent/playground/<run>/`; the newest 10 runs are
 kept and older ones removed. Inside the sandbox the script and the runner share one user, so a
