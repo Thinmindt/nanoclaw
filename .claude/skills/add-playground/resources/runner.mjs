@@ -3,9 +3,16 @@
 // Baked into the playground image and started by the host's playground tool as
 // `node /runner.mjs <timeout-seconds> <fps> <entry> [args...]`. The project is
 // mounted read-only at /work; the runner starts `node /work/<entry> [args...]`,
-// with Node's heap at about three quarters of the memory cap, in its own
-// process group with /out (a tmpfs) as its working folder, keeping only the
-// last LOG_TAIL bytes of its output, in memory.
+// with Node's heap at about three quarters of the memory cap, or, for a .py
+// entry (GPU runs only; the host refuses one elsewhere), `python3 /work/<entry>`,
+// in its own process group with /out (a tmpfs) as its working folder, keeping
+// only the last LOG_TAIL bytes of its output, in memory. The script asks the
+// kernel to pick it first at the memory cap, so the runner lives to report it.
+//
+// A GPU run also gets /ctl, a folder only the host writes. When the operator
+// takes the card back, the host puts hold.json there, {"stop_at": "<time>"};
+// the script finds its path in PLAYGROUND_HOLD_FILE, and the runner moves its
+// deadline to that time if it is earlier than the time limit.
 //
 // Frames are not capped by count. While the script runs, every PNG it saves in
 // /out as frame-<number>.png is fed, in number order, to ffmpeg, which encodes
@@ -19,7 +26,8 @@
 // When the script exits or the timeout passes, the whole group is killed and
 // the runner prints one JSON object per line on stdout:
 //
-//   {"kind": "result", "exit": <code or null>, "timed_out": <bool>, "log": "<tail>",
+//   {"kind": "result", "exit": <code or null>, "timed_out": <bool>, "held": <bool, stopped by
+//    the operator's hold>, "oom": <bool, the kernel killed it at the memory cap>, "log": "<tail>",
 //    "frames": <frames encoded>, "video_full": <bool, true if the size cap cut it short>}
 //   {"kind": "frame", "name": "frame-000000.png", "b64": "..."}   (up to MAX_STILLS)
 //   {"kind": "file", "name": "census.json", "b64": "..."}         (up to MAX_FILES)
@@ -34,6 +42,9 @@ import { pathToFileURL } from 'node:url';
 
 const OUT = process.env.RUNNER_OUT || '/out';
 const WORK = process.env.RUNNER_WORK || '/work';
+const CTL = process.env.RUNNER_CTL || '/ctl';
+const CGROUP = process.env.RUNNER_CGROUP || '/sys/fs/cgroup';
+const HOLD_FILE = path.join(CTL, 'hold.json');
 const VIDEO = path.join(OUT, '.video.mp4');
 const LOG_TAIL = 4000;
 const MAX_STILLS = 16;
@@ -178,11 +189,25 @@ export function heapArgs(memoryMax) {
   return max > 0 ? [`--max-old-space-size=${Math.floor((max * 0.75) / 2 ** 20)}`] : [];
 }
 
-function readMemoryMax() {
+// How many times the kernel has killed a process in this cgroup for memory, from memory.events.
+export function oomKills(memoryEvents) {
+  return Number(/^oom_kill (\d+)$/m.exec(memoryEvents)?.[1]);
+}
+
+function readCgroup(name) {
   try {
-    return fs.readFileSync('/sys/fs/cgroup/memory.max', 'utf8');
+    return fs.readFileSync(path.join(CGROUP, name), 'utf8');
   } catch {
     return undefined; // no cgroup v2 file
+  }
+}
+
+// The stop time in the operator's hold file, in ms; NaN, which compares false, while there is none.
+function holdTime() {
+  try {
+    return Date.parse(JSON.parse(fs.readFileSync(HOLD_FILE, 'utf8')).stop_at);
+  } catch {
+    return NaN;
   }
 }
 
@@ -194,9 +219,22 @@ async function main() {
     tail = Buffer.concat([tail, chunk]);
     if (tail.length > LOG_TAIL) tail = tail.subarray(tail.length - LOG_TAIL);
   };
-  const child = spawn('node', [...heapArgs(readMemoryMax()), path.join(WORK, entry), ...args], {
+  const script = path.join(WORK, entry);
+  const command = entry.endsWith('.py')
+    ? ['python3', script, ...args]
+    : [process.execPath, ...heapArgs(readCgroup('memory.max')), script, ...args];
+  // Only a GPU run has the control folder, and only it can be held.
+  const holdable = fs.existsSync(CTL);
+  // Through sh, so the script raises its own oom_score_adj before it starts: at the cap the kernel then
+  // kills the script, not the runner (raising it needs no privilege).
+  const child = spawn('/bin/sh', ['-c', 'echo 1000 > /proc/self/oom_score_adj; exec "$@"', 'sh', ...command], {
     cwd: OUT,
-    env: { PATH: '/usr/local/bin:/usr/bin:/bin', HOME: '/tmp', NODE_ENV: 'production' },
+    env: {
+      PATH: '/usr/local/bin:/usr/bin:/bin',
+      HOME: '/tmp',
+      NODE_ENV: 'production',
+      ...(holdable && { PLAYGROUND_HOLD_FILE: HOLD_FILE }),
+    },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
   });
@@ -214,11 +252,17 @@ async function main() {
     done = true;
   });
 
-  const deadline = Date.now() + Number(timeoutArg) * 1000;
+  const limit = Date.now() + Number(timeoutArg) * 1000;
+  let deadline = limit;
   let timedOut = false;
+  let held = false;
   while (!done) {
+    // A hold only moves the deadline earlier; on a tie the time limit names the result.
+    const holdAt = holdable ? holdTime() : NaN;
+    if (holdAt < deadline) deadline = holdAt;
     if (Date.now() >= deadline) {
-      timedOut = true;
+      timedOut = deadline === limit;
+      held = !timedOut;
       break;
     }
     // Every frame but the newest is finished: the script has moved on to a later one.
@@ -231,6 +275,10 @@ async function main() {
     // already gone
   }
   if (timedOut) code = null;
+  // The script ran out of memory if it ended with no exit code of its own while its sandbox counted a
+  // memory kill. One stopped here was not killed for memory. One that exited after a child of it was
+  // killed keeps its exit code.
+  const oom = done && code === null && oomKills(readCgroup('memory.events')) > 0;
 
   const drainUntil = Date.now() + DRAIN_MS;
   for (const name of pendingFrames()) {
@@ -243,6 +291,8 @@ async function main() {
     kind: 'result',
     exit: code,
     timed_out: timedOut,
+    held,
+    oom,
     log: tail.toString('utf8'),
     frames: enc.count,
     video_full: videoFull,
@@ -279,5 +329,5 @@ async function main() {
   }
 }
 
-// Run as the image's entry point; a test imports heapArgs alone.
+// Run as the image's entry point; a test imports heapArgs and oomKills alone.
 if (import.meta.url === pathToFileURL(process.argv[1]).href) await main();

@@ -1,5 +1,5 @@
 /**
- * Playground tool — runs an agent's Node project in a sandbox with no network.
+ * Playground tool — runs an agent's project in a sandbox with no network, on the GPU if asked.
  *
  * Code running inside an agent's container makes requests through the gateway
  * with that agent's credentials, so for an agent holding the owner's mail "it
@@ -15,6 +15,7 @@ import os from 'os';
 import path from 'path';
 
 import { AnchoredDir } from './anchored-dir.js';
+import { DATA_DIR } from './config.js';
 import { CONTAINER_RUNTIME_BIN } from './container-runtime.js';
 import { readEnvFile } from './env.js';
 import { log } from './log.js';
@@ -57,6 +58,20 @@ export const DEFAULT_MEMORY = '8g';
 export const DEFAULT_CPUS = '1';
 /** The smallest run memory the operator may set. */
 const MIN_MEMORY_MB = 512;
+const DEFAULT_GPU_IMAGE = 'nanoclaw-playground-gpu:latest';
+const DEFAULT_GPU_TMP = '4g';
+const DEFAULT_GPU_SHM = '2g';
+const DEFAULT_GPU_GRACE_S = 300;
+/**
+ * The operator's hold on the GPU: while this file exists, new --gpu runs are refused and a GPU run
+ * already going is warned and stopped. It sits in the install's data folder, which no agent's
+ * container mounts, so no agent can set or lift it, and a restart keeps it.
+ */
+export const GPU_HOLD_FILE = path.join(DATA_DIR, 'playground-gpu-hold');
+/** How often the host looks for a hold while a GPU run is going. */
+const HOLD_POLL_MS = 2000;
+/** What the host allows past a run's stop for the runner to finish the video and send its results. */
+const FINISH_S = 180;
 
 export interface PlaygroundConfig {
   agentGroups: Set<string>;
@@ -68,6 +83,20 @@ export interface PlaygroundConfig {
   memory: string;
   /** Each run's CPUs, as docker's --cpus takes them. */
   cpus: string;
+  /** --gpu runs: who may ask, their image and sizes, and the operator's hold. */
+  gpu: {
+    agentGroups: Set<string>;
+    image: string;
+    memory: string;
+    /** The size of /tmp, which is also HOME, and of /dev/shm; both count inside `memory`. */
+    tmp: string;
+    shm: string;
+    /** A host folder of model weights, mounted read-only at /weights; none when unset. */
+    weights: string | null;
+    /** Seconds a running GPU run has between a hold and its stop. */
+    graceS: number;
+    holdFile: string;
+  };
 }
 
 /** A docker size string with a g or m suffix, in MiB, refused below `floorMb`. */
@@ -91,13 +120,22 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
     'PLAYGROUND_MEMORY',
     'PLAYGROUND_CPUS',
     'PLAYGROUND_MEMORY_RESERVE',
+    'PLAYGROUND_GPU_AGENT_GROUPS',
+    'PLAYGROUND_GPU_IMAGE',
+    'PLAYGROUND_GPU_MEMORY',
+    'PLAYGROUND_GPU_TMP',
+    'PLAYGROUND_GPU_SHM',
+    'PLAYGROUND_GPU_WEIGHTS',
+    'PLAYGROUND_GPU_GRACE',
   ];
   const file = readEnvFile(keys);
   const get = (k: string) => process.env[k] || file[k];
-  const groups = (get('PLAYGROUND_AGENT_GROUPS') ?? '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const list = (k: string) =>
+    (get(k) ?? '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+  const groups = list('PLAYGROUND_AGENT_GROUPS');
   if (groups.length === 0) return null;
   // Not a number would compare false against every count and lift the limit; below 1 would refuse every
   // run as busy with none going.
@@ -114,16 +152,29 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
         'the operator sets it in .env.',
     );
   }
-  // Every slot full at once must still leave the reserve for the host and the agents.
+  const gpuMemory = get('PLAYGROUND_GPU_MEMORY') || memory;
+  const gpuMemoryMb = sizeMb('PLAYGROUND_GPU_MEMORY', gpuMemory, MIN_MEMORY_MB);
+  const graceS = Number(get('PLAYGROUND_GPU_GRACE') || DEFAULT_GPU_GRACE_S);
+  if (!(Number.isInteger(graceS) && graceS >= 0)) {
+    throw new Error('PLAYGROUND_GPU_GRACE must be a whole number of seconds; the operator sets it in .env.');
+  }
+  // Every slot full at once must still leave the reserve for the host and the agents. A GPU run takes one
+  // of the slots, so at most one of them holds the GPU run's memory.
   const reserve = get('PLAYGROUND_MEMORY_RESERVE') || '0g';
-  const needMb = slots * memoryMb + sizeMb('PLAYGROUND_MEMORY_RESERVE', reserve, 0);
+  const needMb =
+    (slots - 1) * memoryMb + Math.max(memoryMb, gpuMemoryMb) + sizeMb('PLAYGROUND_MEMORY_RESERVE', reserve, 0);
   const totalMb = os.totalmem() / 2 ** 20;
   if (needMb > totalMb) {
     throw new Error(
-      `PLAYGROUND_SLOTS (${slots}) × PLAYGROUND_MEMORY (${memory}) + PLAYGROUND_MEMORY_RESERVE (${reserve}) is ` +
-        `${needMb} MiB, more than the ${Math.floor(totalMb)} MiB this machine has; the operator sets them in .env.`,
+      `PLAYGROUND_SLOTS (${slots}) runs at PLAYGROUND_MEMORY (${memory}), one of them at PLAYGROUND_GPU_MEMORY ` +
+        `(${gpuMemory}) if larger, + PLAYGROUND_MEMORY_RESERVE (${reserve}) is ${needMb} MiB, more than the ` +
+        `${Math.floor(totalMb)} MiB this machine has; the operator sets them in .env.`,
     );
   }
+  const gpuTmp = get('PLAYGROUND_GPU_TMP') || DEFAULT_GPU_TMP;
+  const gpuShm = get('PLAYGROUND_GPU_SHM') || DEFAULT_GPU_SHM;
+  sizeMb('PLAYGROUND_GPU_TMP', gpuTmp, 1);
+  sizeMb('PLAYGROUND_GPU_SHM', gpuShm, 1);
   return {
     agentGroups: new Set(groups),
     image: get('PLAYGROUND_IMAGE') || DEFAULT_IMAGE,
@@ -131,6 +182,16 @@ export function loadPlaygroundConfig(): PlaygroundConfig | null {
     slots,
     memory,
     cpus: String(cpus),
+    gpu: {
+      agentGroups: new Set(list('PLAYGROUND_GPU_AGENT_GROUPS')),
+      image: get('PLAYGROUND_GPU_IMAGE') || DEFAULT_GPU_IMAGE,
+      memory: gpuMemory,
+      tmp: gpuTmp,
+      shm: gpuShm,
+      weights: get('PLAYGROUND_GPU_WEIGHTS') || null,
+      graceS,
+      holdFile: GPU_HOLD_FILE,
+    },
   };
 }
 
@@ -226,12 +287,16 @@ export function readProject(roots: ProjectRoot[], requested: unknown): ProjectFi
   return files;
 }
 
-/** The file Node starts, relative to the project folder. */
-export function parseEntry(value: unknown, files: ProjectFile[]): string {
+/** The file the runner starts, relative to the project folder: JavaScript, or Python on a GPU run. */
+export function parseEntry(value: unknown, files: ProjectFile[], gpu: boolean): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error('--entry is required');
   const rel = splitPath('entry', value).join('/');
-  if (value.trim().startsWith('/') || !/\.(m|c)?js$/.test(rel)) {
-    throw new Error('--entry must be a .js, .mjs or .cjs file inside --dir');
+  if (value.trim().startsWith('/') || !(gpu ? /\.((m|c)?js|py)$/ : /\.(m|c)?js$/).test(rel)) {
+    throw new Error(
+      gpu
+        ? '--entry must be a .js, .mjs, .cjs or .py file inside --dir'
+        : '--entry must be a .js, .mjs or .cjs file inside --dir (a .py entry needs --gpu)',
+    );
   }
   if (!files.some((f) => f.rel === rel)) throw new Error(`--entry ${rel} is not in --dir`);
   return rel;
@@ -282,8 +347,27 @@ export const parseFps = (value: unknown): number => wholeNumber('fps', value, DE
 export const parseTimeout = (value: unknown): number =>
   wholeNumber('timeout', value, DEFAULT_TIMEOUT_S, MAX_TIMEOUT_S, ' of seconds');
 
-/** The sandbox: no network, read-only root, no capabilities, nobody, capped, the project read-only. */
-export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: RunOptions, name: string): string[] {
+/** `--gpu` is a bare flag. */
+export function parseGpu(value: unknown): boolean {
+  if (value === undefined) return false;
+  if (value === true) return true;
+  throw new Error('--gpu takes no value');
+}
+
+/**
+ * The sandbox: no network, read-only root, no capabilities, nobody, capped, the project read-only. A GPU
+ * run adds the card as a CDI device, which is the grant (the CPU image can see the card too), its own
+ * image and sizes, the host's control folder at /ctl and the operator's weights at /weights.
+ */
+export function sandboxArgs(
+  config: PlaygroundConfig,
+  projectDir: string,
+  opts: RunOptions,
+  name: string,
+  ctlDir?: string,
+): string[] {
+  const gpu = opts.gpu ? config.gpu : null;
+  const memory = gpu?.memory ?? config.memory;
   return [
     'run',
     '--rm',
@@ -295,7 +379,8 @@ export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: 
     '--tmpfs',
     '/out:rw,size=256m,mode=1777',
     '--tmpfs',
-    '/tmp:rw,size=32m,mode=1777',
+    // torch.compile loads the kernels it builds from /tmp, so a GPU run's /tmp is exec; CPU runs keep noexec.
+    gpu ? `/tmp:rw,exec,size=${gpu.tmp},mode=1777` : '/tmp:rw,size=32m,mode=1777',
     '--cap-drop',
     'ALL',
     '--security-opt',
@@ -304,9 +389,9 @@ export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: 
     '65534:65534',
     // Memory and swap together equal to memory alone: no swap.
     '--memory',
-    config.memory,
+    memory,
     '--memory-swap',
-    config.memory,
+    memory,
     '--cpus',
     config.cpus,
     '--pids-limit',
@@ -315,7 +400,19 @@ export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: 
     '--init',
     '--mount',
     `type=bind,source=${projectDir},target=/work,readonly`,
-    config.image,
+    ...(gpu
+      ? [
+          '--shm-size',
+          gpu.shm,
+          '--device',
+          'nvidia.com/gpu=all',
+          '--mount',
+          `type=bind,source=${ctlDir},target=/ctl,readonly`,
+          ...(gpu.weights ? ['--mount', `type=bind,source=${gpu.weights},target=/weights,readonly`] : []),
+        ]
+      : []),
+    // Everything after the image goes to the runner, not to docker.
+    gpu?.image ?? config.image,
     String(opts.timeoutS),
     String(opts.fps),
     opts.entry,
@@ -324,17 +421,23 @@ export function sandboxArgs(config: PlaygroundConfig, projectDir: string, opts: 
 }
 
 export interface RunOptions {
-  /** The file Node starts, relative to the project folder. */
+  /** The file the runner starts, relative to the project folder. */
   entry: string;
   timeoutS: number;
   fps: number;
   /** Command-line arguments for the script, passed as argv with no shell. */
   args: string[];
+  /** Run on the GPU image with the card. */
+  gpu: boolean;
 }
 
 export interface PlaygroundOutput {
   exit: number | null;
   timedOut: boolean;
+  /** Stopped by the operator's hold on the GPU. */
+  held: boolean;
+  /** Killed by the kernel at the memory cap. */
+  oom: boolean;
   log: string;
   frameCount: number;
   videoFull: boolean;
@@ -361,6 +464,8 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
   const out: PlaygroundOutput = {
     exit: null,
     timedOut: false,
+    held: false,
+    oom: false,
     log: '',
     frameCount: 0,
     videoFull: false,
@@ -385,6 +490,8 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
       sawResult = true;
       out.exit = typeof msg.exit === 'number' ? msg.exit : null;
       out.timedOut = msg.timed_out === true;
+      out.held = msg.held === true;
+      out.oom = msg.oom === true;
       out.log = typeof msg.log === 'string' ? msg.log.slice(-4000) : '';
       out.frameCount = typeof msg.frames === 'number' && Number.isInteger(msg.frames) ? Math.max(0, msg.frames) : 0;
       out.videoFull = msg.video_full === true;
@@ -434,7 +541,35 @@ export const defaultRunner: Runner = (bin, args, timeoutMs) =>
   });
 
 let running = 0;
+let gpuRunning = 0;
 export const BUSY = 'Every playground slot is taken by another run; try again when one finishes.';
+export const GPU_BUSY =
+  'The GPU is taken by another run; try again when it finishes. Runs without --gpu can still start.';
+export const GPU_HELD = 'The operator has taken the GPU back for now. Runs without --gpu can still start.';
+export const GPU_DOCKER_ONLY = 'GPU runs need Docker; PLAYGROUND_DOCKER_BIN names another runtime.';
+
+/** What decides whether a GPU run may start, as read just now. */
+export interface GpuState {
+  dockerBin: string;
+  otherGpuRuns: number;
+  held: boolean;
+}
+
+/** The GPU's state now; `mine` is 1 once the asking run has taken the GPU slot. */
+export function gpuState(config: PlaygroundConfig, mine = 0): GpuState {
+  return { dockerBin: config.dockerBin, otherGpuRuns: gpuRunning - mine, held: fs.existsSync(config.gpu.holdFile) };
+}
+
+/**
+ * Why a GPU run can't start, or null. Podman takes the same device flag but reads the rest of the
+ * posture its own way, so the GPU is Docker's only.
+ */
+export function gpuRefusal(s: GpuState): string | null {
+  if (path.basename(s.dockerBin) !== 'docker') return GPU_DOCKER_ONLY;
+  if (s.otherGpuRuns > 0) return GPU_BUSY;
+  if (s.held) return GPU_HELD;
+  return null;
+}
 
 /**
  * Remove sandboxes a previous host process left running: their results have nowhere to go, and each
@@ -461,6 +596,9 @@ export function newRunId(): string {
   return `${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
 }
 
+/** A docker size string as people say it: "16g" is "16 GB". */
+const spoken = (size: string) => size.replace(/^(\d+)([gm])$/, (_, n: string, u: string) => `${n} ${u.toUpperCase()}B`);
+
 /** The message the agent gets when its run ends. */
 export function formatPlaygroundResult(r: PlaygroundResult): string {
   const size = `size: memory ${r.memory} (no swap), CPUs ${r.cpus}\n`;
@@ -470,8 +608,21 @@ export function formatPlaygroundResult(r: PlaygroundResult): string {
       `its output, frames and files were lost\n${size}`
     );
   }
+  if (r.removed_at_hold) {
+    return (
+      `Playground run ${r.run}: stopped: operator hold; the sandbox did not finish within ${FINISH_S} s of the ` +
+      `stop time and was removed, so its output, frames and files were lost\n${size}`
+    );
+  }
+  const ending = r.held
+    ? 'stopped: operator hold'
+    : r.oom
+      ? `ran out of memory at the ${spoken(r.memory)} cap`
+      : r.timed_out
+        ? 'stopped at the time limit'
+        : `exit ${r.exit}`;
   return (
-    `Playground run ${r.run}: ${r.timed_out ? 'stopped at the time limit' : `exit ${r.exit}`}\n` +
+    `Playground run ${r.run}: ${ending}\n` +
     size +
     `${r.frame_count} frames${r.video_cut_short ? ' (the video stopped at its size limit)' : ''}\n` +
     (r.video ? `video: ${r.video}\n` : '') +
@@ -489,6 +640,8 @@ export interface PlaygroundResult {
   cpus: string;
   exit: number | null;
   timed_out: boolean;
+  held: boolean;
+  oom: boolean;
   log: string;
   frame_count: number;
   video_cut_short: boolean;
@@ -498,6 +651,8 @@ export interface PlaygroundResult {
   dropped: string[];
   /** The runner died with the script (the kernel kills both at the memory cap now and then). */
   runner_killed?: boolean;
+  /** The host removed a held run's sandbox, which had not finished by the stop time and its margin. */
+  removed_at_hold?: boolean;
 }
 
 /**
@@ -539,7 +694,9 @@ function pruneRuns(results: AnchoredDir, finished: string): void {
 
 /**
  * Run one project and write its results to `<groupDir>/playground/<run>/`, in one of the configured
- * slots; with every slot taken it is refused with BUSY. The first call in a process first removes every
+ * slots; with every slot taken it is refused with BUSY. A GPU run also takes the one GPU slot, and is
+ * refused while the operator holds the GPU; once it is going, a hold gives it a stop time in /ctl and
+ * the runner ends it there, with its results. The first call in a process first removes every
  * leftover `nanoclaw-playground-*` container through `runner`, and every run waits for that before it
  * starts its sandbox.
  *
@@ -555,46 +712,87 @@ export async function runPlayground(
   { runner = defaultRunner, run = newRunId() }: { runner?: Runner; run?: string } = {},
 ): Promise<PlaygroundResult> {
   if (playgroundBusy(config)) throw new Error(BUSY);
+  const gpuWhy = opts.gpu ? gpuRefusal(gpuState(config)) : null;
+  if (gpuWhy) throw new Error(gpuWhy);
   running++;
+  if (opts.gpu) gpuRunning++;
   let tmp: string | undefined;
+  let holdWatch: NodeJS.Timeout | undefined;
+  let backstop: NodeJS.Timeout | undefined;
   try {
     leftoverSweep ??= removeLeftoverSandboxes(config, runner).catch((err: unknown) =>
       log.warn('Could not remove leftover playground sandboxes', { err }),
     );
     await leftoverSweep;
+    // Again after the sweep, so a hold set since the first check can't let a run start unwarned.
+    const lastWhy = opts.gpu ? gpuRefusal(gpuState(config, 1)) : null;
+    if (lastWhy) throw new Error(lastWhy);
     const name = `nanoclaw-playground-${run.toLowerCase()}`;
     // mkdtemp makes the folder 0700, so other host users can't read the copy; the sandbox reaches the
     // project through its bind mount, which needs only the project folder itself to be readable.
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nanoclaw-playground-'));
     const projectDir = path.join(tmp, 'project');
     writeProject(projectDir, project);
+    const memory = opts.gpu ? config.gpu.memory : config.memory;
+    let ctlDir: string | undefined;
+    let removedAtHold = false;
+    if (opts.gpu) {
+      const ctl = path.join(tmp, 'ctl');
+      fs.mkdirSync(ctl);
+      ctlDir = ctl;
+      holdWatch = setInterval(() => {
+        if (!fs.existsSync(config.gpu.holdFile)) return;
+        clearInterval(holdWatch);
+        // The runner stops the script itself at the stop time; this is for a runner the script froze, or a
+        // warning that could not be written.
+        backstop = setTimeout(
+          () => {
+            removedAtHold = true;
+            void runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
+          },
+          (config.gpu.graceS + FINISH_S) * 1000,
+        );
+        // Once: the stop time never moves. Written whole and renamed into place, since the script reads it too.
+        const stopAt = new Date(Date.now() + config.gpu.graceS * 1000).toISOString();
+        const holdFile = path.join(ctl, 'hold.json');
+        try {
+          fs.writeFileSync(`${holdFile}.tmp`, JSON.stringify({ stop_at: stopAt }));
+          fs.renameSync(`${holdFile}.tmp`, holdFile);
+        } catch (err) {
+          log.warn('Could not warn a GPU run of the operator hold', { run, err });
+        }
+      }, HOLD_POLL_MS);
+    }
+    const lost = {
+      run,
+      memory,
+      cpus: config.cpus,
+      exit: null,
+      timed_out: false,
+      held: false,
+      oom: false,
+      log: '',
+      frame_count: 0,
+      video_cut_short: false,
+      video: null,
+      frames: [],
+      files: [],
+      dropped: [],
+    };
     let stdout: string;
     try {
       stdout = await runner(
         config.dockerBin,
-        sandboxArgs(config, projectDir, opts, name),
+        sandboxArgs(config, projectDir, opts, name, ctlDir),
         // The runner's own deadline, then time to finish the video and print it.
-        (opts.timeoutS + 180) * 1000,
+        (opts.timeoutS + FINISH_S) * 1000,
       );
     } catch (err) {
       // A run killed from outside leaves its container behind; --rm only cleans up on a normal exit.
       await runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
+      if (removedAtHold) return { ...lost, removed_at_hold: true };
       if ((err as { exitCode?: unknown }).exitCode !== RUNNER_KILLED) throw err;
-      return {
-        run,
-        memory: config.memory,
-        cpus: config.cpus,
-        exit: null,
-        timed_out: false,
-        log: '',
-        frame_count: 0,
-        video_cut_short: false,
-        video: null,
-        frames: [],
-        files: [],
-        dropped: [],
-        runner_killed: true,
-      };
+      return { ...lost, runner_killed: true };
     }
     const output = parseRunnerOutput(stdout);
     const results = AnchoredDir.open(groupDir, [RESULTS_DIR], true)!;
@@ -615,10 +813,12 @@ export async function runPlayground(
     const shown = `${AGENT_DIR}/${RESULTS_DIR}/${run}`;
     return {
       run,
-      memory: config.memory,
+      memory,
       cpus: config.cpus,
       exit: output.exit,
       timed_out: output.timedOut,
+      held: output.held,
+      oom: output.oom,
       log: output.log,
       frame_count: output.frameCount,
       video_cut_short: output.videoFull,
@@ -628,7 +828,10 @@ export async function runPlayground(
       dropped: output.dropped,
     };
   } finally {
+    clearInterval(holdWatch);
+    clearTimeout(backstop);
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
     running--;
+    if (opts.gpu) gpuRunning--;
   }
 }

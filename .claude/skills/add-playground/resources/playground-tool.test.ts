@@ -5,17 +5,26 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Hermetic: never read the install's real .env.
 vi.mock('./env.js', () => ({ readEnvFile: () => ({}) }));
+// Composing an agent's instructions needs the central DB, and the mounts test below only reads the mounts.
+vi.mock('./project-doc-compose.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./project-doc-compose.js')>()),
+  composeGroupProjectDoc: vi.fn(),
+}));
 
 import {
   BUSY,
   defaultRunner,
   formatPlaygroundResult,
+  GPU_BUSY,
+  GPU_DOCKER_ONLY,
+  GPU_HELD,
+  GPU_HOLD_FILE,
   KEEP_RUNS,
   loadPlaygroundConfig,
   MAX_OUTPUT_FILES,
@@ -24,6 +33,7 @@ import {
   MAX_VIDEO_BYTES,
   parseEntry,
   parseFps,
+  parseGpu,
   parseScriptArgs,
   parseRunnerOutput,
   parseTimeout,
@@ -34,14 +44,37 @@ import {
   type Runner,
 } from './playground-tool.js';
 import { AnchoredDir } from './anchored-dir.js';
+import { DATA_DIR, GROUPS_DIR } from './config.js';
+import type { ContainerConfig } from './container-config.js';
+import { buildMounts } from './container-runner.js';
+import type { AgentGroup, Session } from './types.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const line = (o: unknown) => JSON.stringify(o);
 const result = (extra = {}) => line({ kind: 'result', exit: 0, timed_out: false, log: 'ok', ...extra });
 const frame = (name: string, data = PNG) => line({ kind: 'frame', name, b64: data.toString('base64') });
 const file = (name: string, data = Buffer.from('x')) => line({ kind: 'file', name, b64: data.toString('base64') });
-const config = { agentGroups: new Set(['ag']), image: 'img', dockerBin: 'docker', slots: 1, memory: '8g', cpus: '1' };
-const OPTS = { entry: 'main.js', timeoutS: 5, fps: 30, args: [] };
+const HOLD = path.join(os.tmpdir(), `gpu-hold-${process.pid}`);
+const config = {
+  agentGroups: new Set(['ag']),
+  image: 'img',
+  dockerBin: 'docker',
+  slots: 1,
+  memory: '8g',
+  cpus: '1',
+  gpu: {
+    agentGroups: new Set(['ag']),
+    image: 'gpu-img',
+    memory: '12g',
+    tmp: '4g',
+    shm: '2g',
+    weights: null,
+    graceS: 300,
+    holdFile: HOLD,
+  },
+};
+const OPTS = { entry: 'main.js', timeoutS: 5, fps: 30, args: [], gpu: false };
+const GPU_OPTS = { ...OPTS, entry: 'train.py', gpu: true };
 
 let dir: string;
 let group: string;
@@ -60,6 +93,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(HOLD, { force: true });
 });
 
 describe('readProject', () => {
@@ -105,11 +139,25 @@ describe('parseEntry', () => {
     { rel: 'lib/png.js', data: Buffer.from('') },
   ];
   it('accepts a JavaScript file in the project and nothing else', () => {
-    expect(parseEntry('main.js', files)).toBe('main.js');
-    expect(parseEntry('./lib/png.js', files)).toBe('lib/png.js');
-    for (const bad of ['', '/main.js', '../main.js', 'other.js', 'main.py']) {
-      expect(() => parseEntry(bad, files)).toThrow();
+    expect(parseEntry('main.js', files, false)).toBe('main.js');
+    expect(parseEntry('./lib/png.js', files, false)).toBe('lib/png.js');
+    for (const bad of ['', '/main.js', '../main.js', 'other.js']) {
+      expect(() => parseEntry(bad, files, false)).toThrow();
     }
+  });
+
+  it('takes a Python file on a GPU run only', () => {
+    const withPy = [...files, { rel: 'train.py', data: Buffer.from('') }];
+    expect(parseEntry('train.py', withPy, true)).toBe('train.py');
+    expect(() => parseEntry('train.py', withPy, false)).toThrow('a .py entry needs --gpu');
+  });
+});
+
+describe('parseGpu', () => {
+  it('is a bare flag', () => {
+    expect(parseGpu(undefined)).toBe(false);
+    expect(parseGpu(true)).toBe(true);
+    expect(() => parseGpu('all')).toThrow(/takes no value/);
   });
 });
 
@@ -142,7 +190,7 @@ describe('sandboxArgs', () => {
     const args = sandboxArgs(
       config,
       '/tmp/x/project',
-      { entry: 'main.js', timeoutS: 60, fps: 24, args: ['--seed', '3'] },
+      { entry: 'main.js', timeoutS: 60, fps: 24, args: ['--seed', '3'], gpu: false },
       'n',
     ).join(' ');
     for (const part of [
@@ -159,7 +207,34 @@ describe('sandboxArgs', () => {
     ]) {
       expect(args).toContain(part);
     }
-    expect(args).not.toMatch(/--privileged|--network host|docker.sock/);
+    // No GPU for a CPU run, whatever its image: the device flag is the grant.
+    expect(args).not.toMatch(/--privileged|--network host|docker.sock|--device|--gpus|--runtime|,exec/);
+  });
+
+  it('gives a GPU run the card before the image, exactly once, with its own image, sizes and folders', () => {
+    const weighted = { ...config, gpu: { ...config.gpu, weights: '/srv/weights' } };
+    const args = sandboxArgs(weighted, '/tmp/x/project', { ...GPU_OPTS, args: ['--epochs', '2'] }, 'n', '/tmp/x/ctl');
+    const image = args.indexOf('gpu-img');
+    expect(args.filter((a) => a === 'nvidia.com/gpu=all')).toHaveLength(1);
+    expect(args[args.indexOf('nvidia.com/gpu=all') - 1]).toBe('--device');
+    expect(args.indexOf('nvidia.com/gpu=all')).toBeLessThan(image);
+    expect(args.slice(image)).toEqual(['gpu-img', '5', '30', 'train.py', '--epochs', '2']);
+    const joined = args.join(' ');
+    for (const part of [
+      '--network none',
+      '--read-only',
+      '--cap-drop ALL',
+      '--user 65534:65534',
+      '--memory 12g --memory-swap 12g',
+      '--pids-limit 256',
+      '/tmp:rw,exec,size=4g,mode=1777',
+      '--shm-size 2g',
+      'type=bind,source=/tmp/x/ctl,target=/ctl,readonly',
+      'type=bind,source=/srv/weights,target=/weights,readonly',
+    ]) {
+      expect(joined).toContain(part);
+    }
+    expect(sandboxArgs(config, '/p', GPU_OPTS, 'n', '/c').join(' ')).not.toContain('/weights');
   });
 });
 
@@ -249,6 +324,10 @@ describe('loadPlaygroundConfig', () => {
     'PLAYGROUND_MEMORY',
     'PLAYGROUND_CPUS',
     'PLAYGROUND_MEMORY_RESERVE',
+    'PLAYGROUND_GPU_MEMORY',
+    'PLAYGROUND_GPU_TMP',
+    'PLAYGROUND_GPU_SHM',
+    'PLAYGROUND_GPU_GRACE',
   ];
   /** The memory and CPU arguments the sandbox gets under the current settings. */
   const size = () => {
@@ -283,6 +362,11 @@ describe('loadPlaygroundConfig', () => {
       ]),
       ['PLAYGROUND_MEMORY', '511m'],
       ['PLAYGROUND_MEMORY_RESERVE', '7'],
+      ['PLAYGROUND_GPU_MEMORY', '16'],
+      ['PLAYGROUND_GPU_TMP', '4'],
+      ['PLAYGROUND_GPU_SHM', 'lots'],
+      ['PLAYGROUND_GPU_GRACE', '-1'],
+      ['PLAYGROUND_GPU_GRACE', '2.5'],
     ];
     for (const [key, value] of bad) {
       process.env[key] = value;
@@ -297,13 +381,28 @@ describe('loadPlaygroundConfig', () => {
     process.env.PLAYGROUND_MEMORY = '16g';
     process.env.PLAYGROUND_MEMORY_RESERVE = '8g';
     expect(() => loadPlaygroundConfig()).toThrow(
-      'PLAYGROUND_SLOTS (1) × PLAYGROUND_MEMORY (16g) + PLAYGROUND_MEMORY_RESERVE (8g) is 24576 MiB, ' +
-        'more than the 24000 MiB this machine has; the operator sets them in .env.',
+      'PLAYGROUND_SLOTS (1) runs at PLAYGROUND_MEMORY (16g), one of them at PLAYGROUND_GPU_MEMORY (16g) if ' +
+        'larger, + PLAYGROUND_MEMORY_RESERVE (8g) is 24576 MiB, more than the 24000 MiB this machine has; the ' +
+        'operator sets them in .env.',
     );
     process.env.PLAYGROUND_MEMORY_RESERVE = '7g';
     expect(loadPlaygroundConfig()?.memory).toBe('16g');
     process.env.PLAYGROUND_SLOTS = '2';
     expect(() => loadPlaygroundConfig()).toThrow(/^PLAYGROUND_SLOTS \(2\)/);
+  });
+
+  it('counts the GPU run in one slot at the larger of the two memories', () => {
+    process.env.PLAYGROUND_SLOTS = '2';
+    process.env.PLAYGROUND_MEMORY = '8g';
+    // 8g + 16g is 24576 MiB, over the 24000 this machine has; 8g + 15g fits.
+    process.env.PLAYGROUND_GPU_MEMORY = '16g';
+    expect(() => loadPlaygroundConfig()).toThrow(/is 24576 MiB/);
+    process.env.PLAYGROUND_GPU_MEMORY = '15g';
+    expect(loadPlaygroundConfig()?.gpu.memory).toBe('15g');
+  });
+
+  it('gives GPU runs the CPU memory, a 4g /tmp, a 2g /dev/shm and five minutes of grace when unset', () => {
+    expect(loadPlaygroundConfig()?.gpu).toMatchObject({ memory: '8g', tmp: '4g', shm: '2g', graceS: 300 });
   });
 
   it('takes the slot count from PLAYGROUND_SLOTS, 1 when unset, and refuses one that is not a number or below 1', () => {
@@ -518,6 +617,219 @@ describe('runPlayground', () => {
     expect(calls).toEqual(['ps', 'rm', 'run', 'run']);
   });
 
+  it('says a run the kernel killed at its memory cap ran out of memory, at the cap of its kind of run', async () => {
+    const big = { ...config, memory: '16g' };
+    const runner: Runner = async () => result({ exit: null, oom: true, log: 'allocating' });
+    expect(formatPlaygroundResult(await runPlayground(big, group, PROJECT, OPTS, { runner }))).toMatch(
+      /^Playground run \S+: ran out of memory at the 16 GB cap\nsize: memory 16g/,
+    );
+    expect(formatPlaygroundResult(await runPlayground(big, group, PROJECT, GPU_OPTS, { runner }))).toMatch(
+      /: ran out of memory at the 12 GB cap\nsize: memory 12g/,
+    );
+  });
+
+  it('runs a GPU run in a general slot and the one GPU slot: a second is refused while CPU runs start', async () => {
+    let finish!: () => void;
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const runner: Runner = async () => {
+      await held;
+      return result();
+    };
+    const three = { ...config, slots: 3 };
+    const gpuRun = runPlayground(three, group, PROJECT, GPU_OPTS, { runner });
+    await expect(runPlayground(three, group, PROJECT, GPU_OPTS, { runner })).rejects.toThrow(GPU_BUSY);
+    const cpuRun = runPlayground(three, group, PROJECT, OPTS, { runner });
+    // Two of three slots taken: the GPU run's and the CPU run's.
+    expect(playgroundBusy({ ...three, slots: 2 })).toBe(true);
+    finish();
+    await Promise.all([gpuRun, cpuRun]);
+  });
+
+  it('refuses a GPU run unless the runtime is Docker', async () => {
+    const podman = { ...config, dockerBin: '/usr/bin/podman' };
+    await expect(runPlayground(podman, group, PROJECT, GPU_OPTS, { runner: async () => result() })).rejects.toThrow(
+      GPU_DOCKER_ONLY,
+    );
+  });
+
+  it('refuses new GPU runs during a hold, still starts CPU runs with no control folder, and starts GPU runs once it lifts', async () => {
+    fs.writeFileSync(HOLD, '');
+    await expect(runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() })).rejects.toThrow(
+      GPU_HELD,
+    );
+    let cpuArgs: string[] = [];
+    const cpuRunner: Runner = async (_bin, args) => {
+      cpuArgs = args;
+      return result();
+    };
+    await expect(runPlayground(config, group, PROJECT, OPTS, { runner: cpuRunner })).resolves.toMatchObject({
+      exit: 0,
+    });
+    expect(cpuArgs.join(' ')).not.toContain('/ctl');
+    fs.rmSync(HOLD);
+    await expect(
+      runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() }),
+    ).resolves.toMatchObject({ exit: 0 });
+  });
+
+  it('keeps the hold across a host restart', async () => {
+    fs.writeFileSync(HOLD, '');
+    vi.resetModules();
+    const fresh = await import('./playground-tool.js');
+    await expect(
+      fresh.runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() }),
+    ).rejects.toThrow(GPU_HELD);
+  });
+
+  it('keeps the hold where no agent container mounts it', async () => {
+    const agentGroup = { id: 'ag-gpu-hold', name: 'GPU hold', folder: 'gpu-hold-mounts' } as AgentGroup;
+    const session = { id: 'sess-gpu-hold', agent_group_id: agentGroup.id, agent_provider: null } as Session;
+    const containerConfig = {
+      mcpServers: {},
+      packages: { apt: [], npm: [] },
+      additionalMounts: [],
+      skills: [],
+    } as unknown as ContainerConfig;
+    try {
+      const mounts = await buildMounts(agentGroup, session, containerConfig, 'claude', {});
+      expect(mounts.length).toBeGreaterThan(0);
+      for (const m of mounts) {
+        const inside = path.relative(m.hostPath, GPU_HOLD_FILE);
+        expect(inside === '' || !(inside.startsWith('..') || path.isAbsolute(inside)), m.hostPath).toBe(false);
+      }
+    } finally {
+      fs.rmSync(path.resolve(GROUPS_DIR, agentGroup.folder), { recursive: true, force: true });
+      fs.rmSync(path.join(DATA_DIR, 'v2-sessions', agentGroup.id), { recursive: true, force: true });
+    }
+  });
+
+  it('refuses at the last check, after the leftover sweep, a GPU run the hold caught after the first', async () => {
+    vi.resetModules();
+    const fresh = await import('./playground-tool.js');
+    let endSweep!: () => void;
+    const sweeping = new Promise<void>((resolve) => (endSweep = resolve));
+    const calls: string[] = [];
+    const runner: Runner = async (_bin, args) => {
+      calls.push(args[0]);
+      if (args[0] === 'ps') await sweeping;
+      return result();
+    };
+    const run = fresh.runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+    fs.writeFileSync(HOLD, '');
+    endSweep();
+    await expect(run).rejects.toThrow(GPU_HELD);
+    expect(calls).toEqual(['ps']);
+  });
+
+  it('brings a held run back with the hold result and the files it saved', async () => {
+    const runner: Runner = async () => [result({ exit: null, held: true }), file('step-1.txt')].join('\n');
+    const r = await runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+    expect(formatPlaygroundResult(r)).toMatch(/^Playground run \S+: stopped: operator hold\n[\s\S]*step-1\.txt/);
+  });
+
+  it('warns a running GPU run with its stop time, and removes its sandbox 180 s after that if it is still there', async () => {
+    vi.useFakeTimers();
+    const writes = vi.spyOn(fs, 'writeFileSync');
+    try {
+      let ctl = '';
+      let removed!: () => void;
+      const gone = new Promise<void>((resolve) => (removed = resolve));
+      let removes = 0;
+      const runner: Runner = async (_bin, args) => {
+        if (args[0] === 'rm') {
+          removes++;
+          removed();
+          return '';
+        }
+        ctl = args
+          .find((a) => a.endsWith('target=/ctl,readonly'))!
+          .split(',')[1]
+          .slice('source='.length);
+        await gone;
+        throw Object.assign(new Error('sandbox run failed'), { exitCode: 137 });
+      };
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(0);
+      fs.writeFileSync(HOLD, '');
+      const seenBy = Date.now() + 2000;
+      await vi.advanceTimersByTimeAsync(2000);
+      const holdFile = path.join(ctl, 'hold.json');
+      const stopAt = Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at);
+      expect(stopAt).toBeLessThanOrEqual(seenBy + 300_000);
+      expect(stopAt).toBeGreaterThan(seenBy + 300_000 - 2000);
+      // Never written in place, where a script checking between steps could read half of it.
+      expect(writes.mock.calls.map(([to]) => to)).not.toContain(holdFile);
+      // The stop time is given once and never moves.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at)).toBe(stopAt);
+      await vi.advanceTimersByTimeAsync(stopAt + 179_000 - Date.now());
+      expect(removes).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(formatPlaygroundResult(await run)).toMatch(
+        /: stopped: operator hold; the sandbox did not finish within 180 s of the stop time and was removed/,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays up and still removes the sandbox at the backstop when the warning cannot be written', async () => {
+    vi.useFakeTimers();
+    try {
+      let ctl = '';
+      let removed!: () => void;
+      const gone = new Promise<void>((resolve) => (removed = resolve));
+      const runner: Runner = async (_bin, args) => {
+        if (args[0] === 'rm') {
+          removed();
+          return '';
+        }
+        ctl = args
+          .find((a) => a.endsWith('target=/ctl,readonly'))!
+          .split(',')[1]
+          .slice('source='.length);
+        await gone;
+        throw Object.assign(new Error('sandbox run failed'), { exitCode: 137 });
+      };
+      const write = fs.writeFileSync;
+      vi.spyOn(fs, 'writeFileSync').mockImplementation((to, ...rest) => {
+        if (ctl && String(to).startsWith(ctl)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+        return write(to, ...rest);
+      });
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(0);
+      write(HOLD, '');
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync((300 + 180) * 1000);
+      expect(formatPlaygroundResult(await run)).toMatch(/: stopped: operator hold; the sandbox did not finish/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves nothing polling or waiting once a GPU run ends, warned or not', async () => {
+    vi.useFakeTimers();
+    try {
+      await runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() });
+      expect(vi.getTimerCount()).toBe(0);
+      let finish!: () => void;
+      const going = new Promise<void>((resolve) => (finish = resolve));
+      const runner: Runner = async () => {
+        await going;
+        return result({ exit: null, held: true });
+      };
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(0);
+      fs.writeFileSync(HOLD, '');
+      await vi.advanceTimersByTimeAsync(2000);
+      finish();
+      await run;
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs on when the leftover sweep fails, now and on every later run', async () => {
     vi.resetModules();
     const fresh = await import('./playground-tool.js');
@@ -528,5 +840,37 @@ describe('runPlayground', () => {
     for (let i = 0; i < 2; i++) {
       await expect(fresh.runPlayground(config, group, PROJECT, OPTS, { runner })).resolves.toMatchObject({ exit: 0 });
     }
+  });
+});
+
+describe('the operator hold command', () => {
+  const hold = (cwd: string, ...args: string[]) =>
+    spawnSync(path.resolve('node_modules/.bin/tsx'), [path.resolve('scripts/playground-gpu-hold.ts'), ...args], {
+      cwd,
+      encoding: 'utf-8',
+      timeout: 60_000,
+    });
+
+  it('sets, reports and lifts the hold of the install it runs in, and refuses to run outside one', () => {
+    const install = path.join(dir, 'install');
+    fs.mkdirSync(path.join(install, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(install, 'data', 'v2.db'), '');
+    const held = path.join(install, 'data', 'playground-gpu-hold');
+
+    let r = hold(install, 'on');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(held)).toBe(true);
+    expect(r.stdout).toContain(`The GPU is held (${held})`);
+    expect(hold(install).stdout).toContain('The GPU is held');
+    r = hold(install, 'off');
+    expect(fs.existsSync(held)).toBe(false);
+    expect(r.stdout).toMatch(/The GPU is not held \(.+\)\. A GPU run already told its stop time still stops then/);
+
+    // From anywhere else it would set or clear a file the host never reads.
+    fs.writeFileSync(held, '');
+    r = hold(dir, 'off');
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('Run it from the install root');
+    expect(fs.existsSync(held)).toBe(true);
   });
 });
