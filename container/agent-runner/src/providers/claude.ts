@@ -408,7 +408,7 @@ export class ClaudeProvider implements AgentProvider {
           const resultAsError = hint ? `${candidate}\n${hint}` : '';
           const capListed =
             isError && (m.errors?.length ? m.errors.some((e) => CAP_STOPS.has(e)) : CAP_STOPS.has(candidate));
-          const capped = capListed || creditsRefused !== undefined;
+          const capped = capListed || (isError && creditsRefused !== undefined);
           yield {
             type: 'result',
             text: resultAsError ? null : (m.result ?? null),

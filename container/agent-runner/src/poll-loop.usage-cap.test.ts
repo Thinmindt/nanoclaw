@@ -174,6 +174,10 @@ it('carries a refused-credits event to its own turn only', async () => {
 it.each([
   ['a successful result quoting the spend-limit sentence', [{ type: 'result', is_error: false, result: SPEND_CAP }]],
   [
+    'a successful result after a refused-credits event (a helper refused)',
+    [CREDITS_REFUSED, { type: 'result', subtype: 'success', is_error: false, result: 'done' }],
+  ],
+  [
     'a warning event before an error not on the list',
     [
       { type: 'rate_limit_event', rate_limit_info: { status: 'allowed_warning', utilization: 0.95 } },
