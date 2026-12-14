@@ -349,7 +349,7 @@ export const parseTimeout = (value: unknown): number =>
 
 /** `--gpu` is a bare flag. */
 export function parseGpu(value: unknown): boolean {
-  if (value === undefined || value === false) return false;
+  if (value === undefined) return false;
   if (value === true) return true;
   throw new Error('--gpu takes no value');
 }
@@ -548,14 +548,26 @@ export const GPU_BUSY =
 export const GPU_HELD = 'The operator has taken the GPU back for now. Runs without --gpu can still start.';
 export const GPU_DOCKER_ONLY = 'GPU runs need Docker; PLAYGROUND_DOCKER_BIN names another runtime.';
 
+/** What decides whether a GPU run may start, as read just now. */
+export interface GpuState {
+  dockerBin: string;
+  otherGpuRuns: number;
+  held: boolean;
+}
+
+/** The GPU's state now; `mine` is 1 once the asking run has taken the GPU slot. */
+export function gpuState(config: PlaygroundConfig, mine = 0): GpuState {
+  return { dockerBin: config.dockerBin, otherGpuRuns: gpuRunning - mine, held: fs.existsSync(config.gpu.holdFile) };
+}
+
 /**
- * Why a GPU run can't start now, or null. Podman takes the same device flag but reads the rest of the
+ * Why a GPU run can't start, or null. Podman takes the same device flag but reads the rest of the
  * posture its own way, so the GPU is Docker's only.
  */
-export function gpuRefusal(config: PlaygroundConfig): string | null {
-  if (path.basename(config.dockerBin) !== 'docker') return GPU_DOCKER_ONLY;
-  if (gpuRunning > 0) return GPU_BUSY;
-  if (fs.existsSync(config.gpu.holdFile)) return GPU_HELD;
+export function gpuRefusal(s: GpuState): string | null {
+  if (path.basename(s.dockerBin) !== 'docker') return GPU_DOCKER_ONLY;
+  if (s.otherGpuRuns > 0) return GPU_BUSY;
+  if (s.held) return GPU_HELD;
   return null;
 }
 
@@ -700,7 +712,7 @@ export async function runPlayground(
   { runner = defaultRunner, run = newRunId() }: { runner?: Runner; run?: string } = {},
 ): Promise<PlaygroundResult> {
   if (playgroundBusy(config)) throw new Error(BUSY);
-  const gpuWhy = opts.gpu ? gpuRefusal(config) : null;
+  const gpuWhy = opts.gpu ? gpuRefusal(gpuState(config)) : null;
   if (gpuWhy) throw new Error(gpuWhy);
   running++;
   if (opts.gpu) gpuRunning++;
@@ -713,7 +725,8 @@ export async function runPlayground(
     );
     await leftoverSweep;
     // Again after the sweep, so a hold set since the first check can't let a run start unwarned.
-    if (opts.gpu && fs.existsSync(config.gpu.holdFile)) throw new Error(GPU_HELD);
+    const lastWhy = opts.gpu ? gpuRefusal(gpuState(config, 1)) : null;
+    if (lastWhy) throw new Error(lastWhy);
     const name = `nanoclaw-playground-${run.toLowerCase()}`;
     // mkdtemp makes the folder 0700, so other host users can't read the copy; the sandbox reaches the
     // project through its bind mount, which needs only the project folder itself to be readable.
@@ -725,19 +738,13 @@ export async function runPlayground(
     let removedAtHold = false;
     if (opts.gpu) {
       const ctl = path.join(tmp, 'ctl');
-      // Readable to the sandbox's user, whatever the host's umask; a mkdir mode is masked by it.
       fs.mkdirSync(ctl);
-      fs.chmodSync(ctl, 0o755);
       ctlDir = ctl;
       holdWatch = setInterval(() => {
         if (!fs.existsSync(config.gpu.holdFile)) return;
         clearInterval(holdWatch);
-        // Once: the stop time never moves. The runner reads the file again until it parses.
-        const stopAt = new Date(Date.now() + config.gpu.graceS * 1000).toISOString();
-        const holdFile = path.join(ctl, 'hold.json');
-        fs.writeFileSync(holdFile, JSON.stringify({ stop_at: stopAt }));
-        fs.chmodSync(holdFile, 0o644);
-        // The runner stops the script itself at the stop time; this is for a runner the script froze.
+        // The runner stops the script itself at the stop time; this is for a runner the script froze, or a
+        // warning that could not be written.
         backstop = setTimeout(
           () => {
             removedAtHold = true;
@@ -745,6 +752,15 @@ export async function runPlayground(
           },
           (config.gpu.graceS + FINISH_S) * 1000,
         );
+        // Once: the stop time never moves. Written whole and renamed into place, since the script reads it too.
+        const stopAt = new Date(Date.now() + config.gpu.graceS * 1000).toISOString();
+        const holdFile = path.join(ctl, 'hold.json');
+        try {
+          fs.writeFileSync(`${holdFile}.tmp`, JSON.stringify({ stop_at: stopAt }));
+          fs.renameSync(`${holdFile}.tmp`, holdFile);
+        } catch (err) {
+          log.warn('Could not warn a GPU run of the operator hold', { run, err });
+        }
       }, HOLD_POLL_MS);
     }
     const lost = {

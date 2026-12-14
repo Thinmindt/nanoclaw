@@ -12,6 +12,7 @@ import {
   DEFAULT_MEMORY,
   formatPlaygroundResult,
   gpuRefusal,
+  gpuState,
   loadPlaygroundConfig,
   MAX_TIMEOUT_S,
   newRunId,
@@ -82,7 +83,7 @@ register({
     if (gpu) {
       if (!config.gpu.agentGroups.has(ctx.agentGroupId))
         throw new Error('This agent group is not allowed to use the GPU.');
-      const why = gpuRefusal(config);
+      const why = gpuRefusal(gpuState(config));
       if (why) throw new Error(why);
     }
     const project = readProject(roots, a.dir);

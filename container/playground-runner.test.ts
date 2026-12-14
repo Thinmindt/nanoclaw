@@ -100,13 +100,19 @@ describe('playground runner', () => {
   });
 
   it('gives the time-limit result to a script that outlived a memory kill in its sandbox', async () => {
+    fs.writeFileSync(path.join(cgroup, 'memory.events'), 'oom 1\noom_kill 1\n');
+    const { result } = await run('main.js', 'setInterval(() => {}, 1000);\n', 1);
+    expect(result).toMatchObject({ timed_out: true, oom: false });
+  });
+
+  it('keeps the exit code of a script that ended itself after a process in its sandbox was killed for memory', async () => {
     const events = path.join(cgroup, 'memory.events');
     const { result } = await run(
       'main.js',
-      `require('fs').writeFileSync(${JSON.stringify(events)}, 'oom 1\\noom_kill 1\\n');\nsetInterval(() => {}, 1000);\n`,
-      1,
+      `require('fs').writeFileSync(${JSON.stringify(events)}, 'oom 1\\noom_kill 1\\n');\n`,
+      20,
     );
-    expect(result).toMatchObject({ timed_out: true, oom: false });
+    expect(result).toMatchObject({ exit: 0, oom: false });
   });
 
   it('gives a GPU run the hold file, and a script that waits for it saves its work and exits cleanly', async () => {
@@ -132,7 +138,14 @@ describe('playground runner', () => {
       'main.js',
       "require('fs').writeFileSync('step-1.txt', 'one');\nsetInterval(() => {}, 1000);\n",
       20,
-      () => hold(1000),
+      // The hold comes once the script has saved its step, however long it took to start.
+      () => {
+        const saved = setInterval(() => {
+          if (!fs.existsSync(path.join(root, 'out', 'step-1.txt'))) return;
+          clearInterval(saved);
+          hold(200);
+        }, 20);
+      },
     );
     expect(result).toMatchObject({ exit: null, held: true, timed_out: false });
     expect(files['step-1.txt']).toBe('one');
@@ -145,16 +158,14 @@ describe('playground runner', () => {
   });
 
   it('gives a CPU run, which has no control folder, no hold file and no hold', async () => {
+    // The script makes the folder and a hold already due, so both come after the runner's look at its start.
     const { result } = await run(
       'main.js',
-      'console.log(String(process.env.PLAYGROUND_HOLD_FILE)); setTimeout(() => {}, 1500);\n',
+      "const fs = require('fs');\n" +
+        `fs.mkdirSync(${JSON.stringify(ctl)});\n` +
+        `fs.writeFileSync(${JSON.stringify(path.join(ctl, 'hold.json'))}, JSON.stringify({ stop_at: new Date(0).toISOString() }));\n` +
+        'console.log(String(process.env.PLAYGROUND_HOLD_FILE)); setTimeout(() => {}, 1000);\n',
       20,
-      // After the runner has looked for the folder at its start.
-      () =>
-        setTimeout(() => {
-          fs.mkdirSync(ctl);
-          hold(0);
-        }, 500),
     );
     expect(result).toMatchObject({ exit: 0, held: false, log: 'undefined\n' });
   });
