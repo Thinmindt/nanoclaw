@@ -379,7 +379,8 @@ export function sandboxArgs(
     '--tmpfs',
     '/out:rw,size=256m,mode=1777',
     '--tmpfs',
-    `/tmp:rw,size=${gpu?.tmp ?? '32m'},mode=1777`,
+    // torch.compile loads the kernels it builds from /tmp, so a GPU run's /tmp is exec; CPU runs keep noexec.
+    gpu ? `/tmp:rw,exec,size=${gpu.tmp},mode=1777` : '/tmp:rw,size=32m,mode=1777',
     '--cap-drop',
     'ALL',
     '--security-opt',
