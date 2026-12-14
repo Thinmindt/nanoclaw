@@ -225,7 +225,6 @@ async function main() {
     : [process.execPath, ...heapArgs(readCgroup('memory.max')), script, ...args];
   // Only a GPU run has the control folder, and only it can be held.
   const holdable = fs.existsSync(CTL);
-  const oomBefore = oomKills(readCgroup('memory.events'));
   // Through sh, so the script raises its own oom_score_adj before it starts: at the cap the kernel then
   // kills the script, not the runner (raising it needs no privilege).
   const child = spawn('/bin/sh', ['-c', 'echo 1000 > /proc/self/oom_score_adj; exec "$@"', 'sh', ...command], {
@@ -276,8 +275,10 @@ async function main() {
     // already gone
   }
   if (timedOut) code = null;
-  // Only a script that ended itself can have been killed for memory; one stopped here was not.
-  const oom = done && oomKills(readCgroup('memory.events')) > oomBefore;
+  // The script ran out of memory if it ended with no exit code of its own while its sandbox counted a
+  // memory kill. One stopped here was not killed for memory. One that exited after a child of it was
+  // killed keeps its exit code.
+  const oom = done && code === null && oomKills(readCgroup('memory.events')) > 0;
 
   const drainUntil = Date.now() + DRAIN_MS;
   for (const name of pendingFrames()) {

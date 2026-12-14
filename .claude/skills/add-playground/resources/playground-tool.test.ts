@@ -5,12 +5,17 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Hermetic: never read the install's real .env.
 vi.mock('./env.js', () => ({ readEnvFile: () => ({}) }));
+// Composing an agent's instructions needs the central DB, and the mounts test below only reads the mounts.
+vi.mock('./project-doc-compose.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./project-doc-compose.js')>()),
+  composeGroupProjectDoc: vi.fn(),
+}));
 
 import {
   BUSY,
@@ -39,7 +44,10 @@ import {
   type Runner,
 } from './playground-tool.js';
 import { AnchoredDir } from './anchored-dir.js';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR, GROUPS_DIR } from './config.js';
+import type { ContainerConfig } from './container-config.js';
+import { buildMounts } from './container-runner.js';
+import type { AgentGroup, Session } from './types.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const line = (o: unknown) => JSON.stringify(o);
@@ -673,8 +681,26 @@ describe('runPlayground', () => {
     ).rejects.toThrow(GPU_HELD);
   });
 
-  it('keeps the hold where no agent container mounts it, in the data folder itself', () => {
-    expect(path.dirname(GPU_HOLD_FILE)).toBe(DATA_DIR);
+  it('keeps the hold where no agent container mounts it', async () => {
+    const agentGroup = { id: 'ag-gpu-hold', name: 'GPU hold', folder: 'gpu-hold-mounts' } as AgentGroup;
+    const session = { id: 'sess-gpu-hold', agent_group_id: agentGroup.id, agent_provider: null } as Session;
+    const containerConfig = {
+      mcpServers: {},
+      packages: { apt: [], npm: [] },
+      additionalMounts: [],
+      skills: [],
+    } as unknown as ContainerConfig;
+    try {
+      const mounts = await buildMounts(agentGroup, session, containerConfig, 'claude', {});
+      expect(mounts.length).toBeGreaterThan(0);
+      for (const m of mounts) {
+        const inside = path.relative(m.hostPath, GPU_HOLD_FILE);
+        expect(inside === '' || !(inside.startsWith('..') || path.isAbsolute(inside)), m.hostPath).toBe(false);
+      }
+    } finally {
+      fs.rmSync(path.resolve(GROUPS_DIR, agentGroup.folder), { recursive: true, force: true });
+      fs.rmSync(path.join(DATA_DIR, 'v2-sessions', agentGroup.id), { recursive: true, force: true });
+    }
   });
 
   it('refuses at the last check, after the leftover sweep, a GPU run the hold caught after the first', async () => {
@@ -703,8 +729,7 @@ describe('runPlayground', () => {
 
   it('warns a running GPU run with its stop time, and removes its sandbox 180 s after that if it is still there', async () => {
     vi.useFakeTimers();
-    // A strict umask must not hide the warning from the sandbox's user, who is not the host's.
-    const umask = process.umask(0o077);
+    const writes = vi.spyOn(fs, 'writeFileSync');
     try {
       let ctl = '';
       let removed!: () => void;
@@ -732,8 +757,8 @@ describe('runPlayground', () => {
       const stopAt = Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at);
       expect(stopAt).toBeLessThanOrEqual(seenBy + 300_000);
       expect(stopAt).toBeGreaterThan(seenBy + 300_000 - 2000);
-      expect(fs.statSync(ctl).mode & 0o005).toBe(0o005);
-      expect(fs.statSync(holdFile).mode & 0o004).toBe(0o004);
+      // Never written in place, where a script checking between steps could read half of it.
+      expect(writes.mock.calls.map(([to]) => to)).not.toContain(holdFile);
       // The stop time is given once and never moves.
       await vi.advanceTimersByTimeAsync(10_000);
       expect(Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at)).toBe(stopAt);
@@ -744,7 +769,40 @@ describe('runPlayground', () => {
         /: stopped: operator hold; the sandbox did not finish within 180 s of the stop time and was removed/,
       );
     } finally {
-      process.umask(umask);
+      vi.useRealTimers();
+    }
+  });
+
+  it('stays up and still removes the sandbox at the backstop when the warning cannot be written', async () => {
+    vi.useFakeTimers();
+    try {
+      let ctl = '';
+      let removed!: () => void;
+      const gone = new Promise<void>((resolve) => (removed = resolve));
+      const runner: Runner = async (_bin, args) => {
+        if (args[0] === 'rm') {
+          removed();
+          return '';
+        }
+        ctl = args
+          .find((a) => a.endsWith('target=/ctl,readonly'))!
+          .split(',')[1]
+          .slice('source='.length);
+        await gone;
+        throw Object.assign(new Error('sandbox run failed'), { exitCode: 137 });
+      };
+      const write = fs.writeFileSync;
+      vi.spyOn(fs, 'writeFileSync').mockImplementation((to, ...rest) => {
+        if (ctl && String(to).startsWith(ctl)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
+        return write(to, ...rest);
+      });
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(0);
+      write(HOLD, '');
+      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync((300 + 180) * 1000);
+      expect(formatPlaygroundResult(await run)).toMatch(/: stopped: operator hold; the sandbox did not finish/);
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -782,5 +840,37 @@ describe('runPlayground', () => {
     for (let i = 0; i < 2; i++) {
       await expect(fresh.runPlayground(config, group, PROJECT, OPTS, { runner })).resolves.toMatchObject({ exit: 0 });
     }
+  });
+});
+
+describe('the operator hold command', () => {
+  const hold = (cwd: string, ...args: string[]) =>
+    spawnSync(path.resolve('node_modules/.bin/tsx'), [path.resolve('scripts/playground-gpu-hold.ts'), ...args], {
+      cwd,
+      encoding: 'utf-8',
+      timeout: 60_000,
+    });
+
+  it('sets, reports and lifts the hold of the install it runs in, and refuses to run outside one', () => {
+    const install = path.join(dir, 'install');
+    fs.mkdirSync(path.join(install, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(install, 'data', 'v2.db'), '');
+    const held = path.join(install, 'data', 'playground-gpu-hold');
+
+    let r = hold(install, 'on');
+    expect(r.status).toBe(0);
+    expect(fs.existsSync(held)).toBe(true);
+    expect(r.stdout).toContain(`The GPU is held (${held})`);
+    expect(hold(install).stdout).toContain('The GPU is held');
+    r = hold(install, 'off');
+    expect(fs.existsSync(held)).toBe(false);
+    expect(r.stdout).toMatch(/The GPU is not held \(.+\)\. A GPU run already told its stop time still stops then/);
+
+    // From anywhere else it would set or clear a file the host never reads.
+    fs.writeFileSync(held, '');
+    r = hold(dir, 'off');
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toContain('Run it from the install root');
+    expect(fs.existsSync(held)).toBe(true);
   });
 });

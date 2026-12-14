@@ -90,8 +90,9 @@ One GPU run goes at a time across every agent, and it takes one of the slots, so
 is refused while CPU runs still start. The card has no memory cap of its own, and the Windows desktop
 shares it.
 
-The operator takes the card back with `pnpm exec tsx scripts/playground-gpu-hold.ts on` (and gives it
-back with `off`). While held, a new `--gpu` run is refused at once, also at a last check just before
+From the install root, the operator takes the card back with
+`pnpm exec tsx scripts/playground-gpu-hold.ts on` and gives it back with `off`. The script refuses to run
+anywhere else. A GPU run already told its stop time still stops then after `off`. While held, a new `--gpu` run is refused at once, also at a last check just before
 its sandbox starts. A GPU run already going gets `/ctl/hold.json`, `{"stop_at": "<time>"}`,
 `PLAYGROUND_GPU_GRACE` seconds ahead (300 unless set); the script finds it at `$PLAYGROUND_HOLD_FILE`.
 The runner moves its deadline to the stop time if that is earlier than the time limit, stops the script
@@ -153,7 +154,8 @@ goes red.
 docker build -t nanoclaw-playground:latest container/playground
 ```
 
-Re-run after changing the Dockerfile or `runner.mjs`. Then check the sandbox really has no network:
+Re-run after changing the Dockerfile or `runner.mjs`; the GPU image below also carries `runner.mjs`, so
+rebuild it too after a runner change. Then check the sandbox really has no network:
 
 ```bash
 docker run --rm --network none --entrypoint node nanoclaw-playground:latest \
@@ -230,7 +232,9 @@ It should come back with exit 0, 300 frames, a video, some stills and `summary.j
 that must fail.
 
 If the host restarts during a run, the sandbox still stops at its time limit, but the result is
-lost; the agent can start the run again.
+lost; the agent can start the run again. A hold does not reach a GPU run the restart cut off; to free
+the card at once, remove its sandbox: `docker ps --filter name=nanoclaw-playground-`, then
+`docker rm -f <name>`.
 
 Each run's log and frames stay under `/workspace/agent/playground/<run>/`; the newest 10 runs are
 kept and older ones removed. Inside the sandbox the script and the runner share one user, so a
@@ -245,8 +249,8 @@ run's folder, so faking only misleads about that run.
   larger, + PLAYGROUND_MEMORY_RESERVE (…) is … MiB"**: the runs and the reserve don't fit the
   machine's memory. Lower one of them, or give the machine more memory first.
 - **"not allowed to use the GPU"**: the group id is not in `PLAYGROUND_GPU_AGENT_GROUPS`.
-- **"The operator has taken the GPU back"**: the hold is on; `scripts/playground-gpu-hold.ts off`
-  lifts it.
+- **"The operator has taken the GPU back"**: the hold is on; `pnpm exec tsx scripts/playground-gpu-hold.ts off`,
+  run from the install root, lifts it.
 - **A `--gpu` run fails at start with a CDI error**: the toolkit's CDI spec is missing or stale (after
   a driver update); `nvidia-ctk cdi list` should name `nvidia.com/gpu=all`.
 - **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when
