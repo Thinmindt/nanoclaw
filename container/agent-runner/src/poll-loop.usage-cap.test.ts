@@ -165,10 +165,10 @@ it('carries a refused-credits event to its own turn only', async () => {
   const [capped, next] = await resultEvents([
     CREDITS_REFUSED,
     errorResult("You're out of usage credits"),
-    { type: 'result', subtype: 'success', is_error: false, result: 'done' },
+    errorResult('API Error: 529 overloaded_error'),
   ]);
   expect(capped).toMatchObject({ classification: 'quota' });
-  expect(next).toEqual({ type: 'result', text: 'done', isError: false, error: undefined });
+  expect(next).not.toHaveProperty('classification');
 });
 
 it.each([
