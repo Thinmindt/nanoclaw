@@ -121,7 +121,7 @@ Channel adapter → routeInbound() → resolve messaging_group → resolve agent
 | `src/router.ts` | Inbound routing, auto-creates messaging groups |
 | `src/session-manager.ts` | Creates inbound.db + outbound.db per session |
 | `src/delivery.ts` | Polls outbound.db, delivers, handles system actions |
-| `src/host-sweep.ts` | Syncs processing_ack, stale detection, recurrence |
+| `src/host-sweep.ts` + `src/reconcile-session.ts` | The sweep and its per-session pass: processing_ack sync, stale detection, recurrence |
 | `src/container-runner.ts` | Spawns containers; leases + revokes the session's gateway contribution |
 | `setup/register.ts` | Creates entities (agent_group, messaging_group, wiring) |
 | `setup/templates.ts` | First-agent stamping through `ncl groups create --template` (library discovery: `src/templates/library.ts`) |

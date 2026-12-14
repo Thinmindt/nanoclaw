@@ -16,8 +16,8 @@ import {
   openInboundDb,
   openOutboundDb,
   openOutboundDbRw,
-  syncProcessingAcks,
 } from './session-db.js';
+import { wrapSqliteInbound, wrapSqliteOutbound } from './index.js';
 
 const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-session-db-test`;
 const DB_PATH = path.join(TEST_DIR, 'inbound.db');
@@ -138,7 +138,12 @@ describe('migrateMessagesInTable', () => {
   });
 });
 
-describe('syncProcessingAcks — script-skip counter', () => {
+// The host's ack sync as src/reconcile-session.ts runs it on each sweep.
+function syncAcks(inDb: Database.Database, outDb: Database.Database): void {
+  wrapSqliteInbound(inDb).applyProcessingAcks(wrapSqliteOutbound(outDb).getTerminalProcessingAcks());
+}
+
+describe('applyProcessingAcks — script-skip mapping', () => {
   function freshPair() {
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
     fs.mkdirSync(TEST_DIR, { recursive: true });
@@ -173,7 +178,7 @@ describe('syncProcessingAcks — script-skip counter', () => {
     seedTask(inDb, 't1', { prompt: 'p', script: 'x' });
     ack(outDb, 't1', 'script-skip:error');
 
-    syncProcessingAcks(inDb, outDb);
+    syncAcks(inDb, outDb);
 
     expect(status(inDb, 't1')).toBe('failed');
   });
@@ -182,10 +187,10 @@ describe('syncProcessingAcks — script-skip counter', () => {
     const { inDb, outDb } = freshPair();
     seedTask(inDb, 't1', { prompt: 'p', script: 'x' });
     ack(outDb, 't1', 'script-skip:error');
-    syncProcessingAcks(inDb, outDb);
+    syncAcks(inDb, outDb);
 
     ack(outDb, 't1', 'completed');
-    syncProcessingAcks(inDb, outDb);
+    syncAcks(inDb, outDb);
 
     expect(status(inDb, 't1')).toBe('failed');
   });
@@ -195,7 +200,7 @@ describe('syncProcessingAcks — script-skip counter', () => {
     seedTask(inDb, 't1', { prompt: 'p', script: 'x' });
     ack(outDb, 't1', 'completed');
 
-    syncProcessingAcks(inDb, outDb);
+    syncAcks(inDb, outDb);
 
     expect(status(inDb, 't1')).toBe('completed');
   });

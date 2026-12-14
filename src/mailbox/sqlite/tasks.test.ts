@@ -61,7 +61,8 @@ describe('cancelTask / pauseTask / resumeTask series matching', () => {
   // the completed row, leaving the live one running.
   function seedRecurringChain(db: ReturnType<typeof openInboundDb>) {
     insertBasicTask(db, 'task-orig', '0 9 * * *');
-    // Mark the original as completed (as syncProcessingAcks would do).
+    // Mark the original as completed, as the host sweep's ack sync does
+    // (src/reconcile-session.ts applies it).
     db.prepare("UPDATE messages_in SET status = 'completed' WHERE id = 'task-orig'").run();
 
     const msg: RecurringMessage = {

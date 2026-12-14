@@ -201,6 +201,16 @@ it('logs nothing left claimed when the stream throws after its turn answered', a
   expect(logged).toEqual([]);
 });
 
+it('logs nothing left claimed when a wrap-nudge retry fails, since a retry claims no rows', async () => {
+  const logged = await leftClaimedLines(() =>
+    runLoop(async function* () {
+      yield { type: 'result', text: 'Answered A without wrapping' };
+      yield { type: 'result', text: null, isError: true, error: 'API Error: 429 rate_limit_error' };
+    }),
+  );
+  expect(logged).toEqual([]);
+});
+
 it('claims an idle follow-up before pushing it, so a failed claim pushes nothing', async () => {
   const mark = spyOn(getAgentMailbox().operations, 'markMessages');
   let pushed = 0;

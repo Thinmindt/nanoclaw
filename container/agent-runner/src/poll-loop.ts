@@ -75,7 +75,8 @@ export interface PollLoopConfig {
  *
  * 1. Poll the mailbox for pending messages
  * 2. Format into prompt, call provider.query()
- * 3. While query active: continue polling, push new messages via provider.push()
+ * 3. While query active: continue polling and push new messages via provider.push();
+ *    while a steering provider's turn runs, they are held and pushed once it answers
  * 4. On result: write outbound messages
  * 5. Ack each turn's messages once that turn has answered (see processQuery)
  * 6. Loop
@@ -461,13 +462,15 @@ export async function processQuery(
   // stay claimed, the host resets them once it kills the container, and its
   // stuck-row retry runs them again. A turn that sent something (a chat row,
   // a card or a question) is acked, so nothing it said is said twice. Read
-  // before a failure notice writes its own row.
+  // before a failure notice writes its own row. A retry carries no rows, so it
+  // leaves nothing claimed.
   const settleFailedTurn = (): void => {
     if (sentSince(turnStartSeq)) markCompleted(turnIds);
-    else log(`Turn failed before sending anything — ${turnIds.length} message(s) left claimed`);
+    else if (turnIds.length > 0) log(`Turn failed before sending anything — ${turnIds.length} message(s) left claimed`);
   };
 
-  // Concurrent polling: push follow-ups into the active query as they arrive.
+  // Concurrent polling: push follow-ups into the active query. While a steering
+  // provider's turn runs, they are held and pushed once it answers (`held`).
   // We do NOT force-end the stream on silence — keeping the query open avoids
   // re-spawning the SDK subprocess (~few seconds) and re-loading the .jsonl
   // transcript on every turn. The Anthropic prompt cache is server-side with

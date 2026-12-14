@@ -87,7 +87,7 @@ export async function handleRecurrence(inDb: InboundMailbox, session: Session): 
           msg.seriesId,
           `auto-paused after ${scriptFails} consecutive failed runs (script error or failed agent run); \`ncl tasks get ${msg.seriesId}\`, then \`ncl tasks resume ${msg.seriesId}\``,
         );
-        log.warn('Task series auto-paused: consecutive failed runs', {
+        log.warn('Task series auto-paused: consecutive failed runs (script error or failed agent run)', {
           seriesId: msg.seriesId,
           scriptFails,
           sessionId: session.id,
