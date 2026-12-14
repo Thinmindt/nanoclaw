@@ -416,7 +416,7 @@ export class ClaudeProvider implements AgentProvider {
             error: m.errors?.length ? m.errors.join('\n') : resultAsError || undefined,
             ...(capped && {
               classification: 'quota' as const,
-              cause: listed ?? (candidate || 'Out of credits'),
+              cause: listed ?? (candidate || m.errors?.[0] || 'Out of credits'),
               resetsAt: creditsRefused?.resetsAt,
             }),
           };

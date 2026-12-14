@@ -123,6 +123,19 @@ it.each([
     [CREDITS_REFUSED, { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [] }],
     `stopped by usage cap: Out of credits (resets ${RESETS})`,
   ],
+  [
+    'a rejected credits event before an unlisted errors[] entry',
+    [
+      CREDITS_REFUSED,
+      {
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: ['403 billing_error: New wording.'],
+      },
+    ],
+    `stopped by usage cap: 403 billing_error: New wording. (resets ${RESETS})`,
+  ],
   ['a listed result text, after a send', [SEND, errorResult(SPEND_CAP)], `stopped by usage cap: ${SPEND_CAP}`],
   [
     'a listed errors[] entry',
