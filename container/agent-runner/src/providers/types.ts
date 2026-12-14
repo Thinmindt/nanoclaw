@@ -177,8 +177,9 @@ export type ProviderEvent =
    * `text` is model output; `error` is an optional user-facing provider error
    * (e.g. a billing/quota notice), kept separate from model scratchpad and
    * raw diagnostics. Failures without `error` receive a generic notice.
-   * `classification: 'quota'` marks a turn a usage cap stopped, with
-   * `resetsAt` (ISO 8601) when the provider says when the cap lifts.
+   * `classification: 'quota'` marks a turn a usage cap stopped, with `cause`,
+   * the provider's words for it, and `resetsAt` (ISO 8601) when the provider
+   * says when the cap lifts.
    */
   | {
       type: 'result';
@@ -186,6 +187,7 @@ export type ProviderEvent =
       isError?: boolean;
       error?: string;
       classification?: 'quota';
+      cause?: string;
       resetsAt?: string;
     }
   /**

@@ -653,7 +653,9 @@ export async function processQuery(
         // A usage cap fails a task run at once: its rows are acked failed, so
         // the host counts the run and retries nothing.
         const resultText = event.text ?? '';
-        const capStop = routing.taskRun === true && event.classification === 'quota';
+        // Only a live turn: a turn the SDK starts on its own after an answered
+        // one would otherwise fail rows already acked.
+        const capStop = answering && routing.taskRun === true && event.classification === 'quota';
         const failed = event.isError === true;
         if (!failed) markCompleted(turnIds);
         if (resultText || failed) {
@@ -853,13 +855,9 @@ function handleEvent(event: ProviderEvent, _routing: RoutingContext): void {
   }
 }
 
-/**
- * The run-log line for a usage-cap stop: the provider's own words (the first
- * line, before any chat hint), then when the cap lifts if it said.
- */
+/** The run-log line for a usage-cap stop: its cause, then when the cap lifts if the provider said. */
 function usageCapLine(event: Extract<ProviderEvent, { type: 'result' }>): string {
-  const cause = (event.error ?? event.text ?? '').split('\n')[0].trim();
-  return `stopped by usage cap: ${cause}${event.resetsAt ? ` (resets ${event.resetsAt})` : ''}`;
+  return `stopped by usage cap: ${event.cause}${event.resetsAt ? ` (resets ${event.resetsAt})` : ''}`;
 }
 
 /**

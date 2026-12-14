@@ -406,14 +406,19 @@ export class ClaudeProvider implements AgentProvider {
           // Notice first, hint on its own line: setup's ping shows only the first line.
           const hint = SDK_NOTICES.get(candidate);
           const resultAsError = hint ? `${candidate}\n${hint}` : '';
-          const capListed = m.errors?.length ? m.errors.some((e) => CAP_STOPS.has(e)) : CAP_STOPS.has(candidate);
-          const capped = isError && (capListed || creditsRefused !== undefined);
+          // The cap entry this result matches: any errors[] entry, whole, or else the trimmed text.
+          const listed = (m.errors?.length ? m.errors : [candidate]).find((e) => CAP_STOPS.has(e));
+          const capped = isError && (listed !== undefined || creditsRefused !== undefined);
           yield {
             type: 'result',
             text: resultAsError ? null : (m.result ?? null),
             isError,
             error: m.errors?.length ? m.errors.join('\n') : resultAsError || undefined,
-            ...(capped && { classification: 'quota' as const, resetsAt: creditsRefused?.resetsAt }),
+            ...(capped && {
+              classification: 'quota' as const,
+              cause: listed ?? (candidate || 'Out of credits'),
+              resetsAt: creditsRefused?.resetsAt,
+            }),
           };
           creditsRefused = undefined;
         } else if (message.type === 'system' && (message as { subtype?: string }).subtype === 'api_retry') {

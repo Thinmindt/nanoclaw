@@ -34,6 +34,7 @@ const { MEMORY_SESSION_HOOK } = await import('./memory/session-hook.js');
 const SPEND_CAP = "You've hit your monthly spend limit. Switch to another model to continue.";
 const BILLING_ERROR = '403 billing_error: Spending limit reached. Update your billing settings to continue.';
 const OVERAGE_RESETS_AT = 1_799_011_619;
+const RESETS = new Date(OVERAGE_RESETS_AT * 1000).toISOString();
 const CREDITS_REFUSED = {
   type: 'rate_limit_event',
   rate_limit_info: {
@@ -115,12 +116,29 @@ it.each([
   [
     'a rejected credits event, whatever the error text',
     [CREDITS_REFUSED, errorResult("You're out of usage credits")],
-    `stopped by usage cap: You're out of usage credits (resets ${new Date(OVERAGE_RESETS_AT * 1000).toISOString()})`,
+    `stopped by usage cap: You're out of usage credits (resets ${RESETS})`,
+  ],
+  [
+    'a rejected credits event before an error with no text',
+    [CREDITS_REFUSED, { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [] }],
+    `stopped by usage cap: Out of credits (resets ${RESETS})`,
   ],
   ['a listed result text, after a send', [SEND, errorResult(SPEND_CAP)], `stopped by usage cap: ${SPEND_CAP}`],
   [
     'a listed errors[] entry',
     [{ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [BILLING_ERROR] }],
+    `stopped by usage cap: ${BILLING_ERROR}`,
+  ],
+  [
+    'a listed errors[] entry behind an unlisted one',
+    [
+      {
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: ['API Error: 529 overloaded_error', BILLING_ERROR],
+      },
+    ],
     `stopped by usage cap: ${BILLING_ERROR}`,
   ],
   [
@@ -145,6 +163,15 @@ it('control: a window limit after a send is acked completed and logs its own err
 
   expect(ackStatus()).toBe('completed');
   expect(rows('task_log')).toEqual([limit]);
+});
+
+it('leaves a completed task turn completed when a turn the SDK starts on its own after it is capped', async () => {
+  await runTurn(TASK, [
+    { type: 'result', subtype: 'success', is_error: false, result: 'done' },
+    errorResult(SPEND_CAP),
+  ]);
+
+  expect(ackStatus()).toBe('completed');
 });
 
 it('keeps the chat route as before: a capped turn there gets the generic notice', async () => {
@@ -173,6 +200,7 @@ it('carries a refused-credits event to its own turn only', async () => {
 
 it.each([
   ['a successful result quoting the spend-limit sentence', [{ type: 'result', is_error: false, result: SPEND_CAP }]],
+  ['an error whose text holds the spend-limit sentence and more', [errorResult(`${SPEND_CAP} Contact support.`)]],
   [
     'a successful result after a refused-credits event (a helper refused)',
     [CREDITS_REFUSED, { type: 'result', subtype: 'success', is_error: false, result: 'done' }],
