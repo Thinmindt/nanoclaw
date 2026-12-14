@@ -81,7 +81,10 @@ function applyProcessingAcks(db: Database.Database, acks: ProcessingAck[]): void
     "UPDATE messages_in SET status = 'failed' WHERE id = ? AND status NOT IN ('completed', 'failed')",
   );
   db.transaction(() => {
-    for (const ack of acks) (ack.status === 'script-skip:error' ? fail : complete).run(ack.messageId);
+    // A failed run (the container's own `failed` ack, or a pre-task script
+    // error) lands failed so the series counts it; every other ack completes.
+    for (const ack of acks)
+      (ack.status === 'failed' || ack.status === 'script-skip:error' ? fail : complete).run(ack.messageId);
   })();
 }
 
