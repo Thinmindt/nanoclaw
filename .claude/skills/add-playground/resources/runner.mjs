@@ -191,7 +191,7 @@ export function heapArgs(memoryMax) {
 
 // How many times the kernel has killed a process in this cgroup for memory, from memory.events.
 export function oomKills(memoryEvents) {
-  return Number(/^oom_kill (\d+)$/m.exec(memoryEvents ?? '')?.[1] ?? 0);
+  return Number(/^oom_kill (\d+)$/m.exec(memoryEvents)?.[1]);
 }
 
 function readCgroup(name) {
@@ -202,13 +202,12 @@ function readCgroup(name) {
   }
 }
 
-// The stop time in the operator's hold file, in ms, or null while there is none.
+// The stop time in the operator's hold file, in ms; NaN, which compares false, while there is none.
 function holdTime() {
   try {
-    const at = Date.parse(JSON.parse(fs.readFileSync(HOLD_FILE, 'utf8')).stop_at);
-    return Number.isNaN(at) ? null : at;
+    return Date.parse(JSON.parse(fs.readFileSync(HOLD_FILE, 'utf8')).stop_at);
   } catch {
-    return null;
+    return NaN;
   }
 }
 
@@ -260,8 +259,8 @@ async function main() {
   let held = false;
   while (!done) {
     // A hold only moves the deadline earlier; on a tie the time limit names the result.
-    const holdAt = holdable ? holdTime() : null;
-    if (holdAt !== null && holdAt < deadline) deadline = holdAt;
+    const holdAt = holdable ? holdTime() : NaN;
+    if (holdAt < deadline) deadline = holdAt;
     if (Date.now() >= deadline) {
       timedOut = deadline === limit;
       held = !timedOut;
@@ -276,7 +275,8 @@ async function main() {
   } catch {
     // already gone
   }
-  if (timedOut || held) code = null;
+  if (timedOut) code = null;
+  // Only a script that ended itself can have been killed for memory; one stopped here was not.
   const oom = done && oomKills(readCgroup('memory.events')) > oomBefore;
 
   const drainUntil = Date.now() + DRAIN_MS;

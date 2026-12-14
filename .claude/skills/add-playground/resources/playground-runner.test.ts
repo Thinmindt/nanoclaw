@@ -19,9 +19,8 @@ describe('playground runner heap', () => {
 });
 
 describe('playground runner memory events', () => {
-  it('reads the oom_kill count, 0 when there is none', () => {
+  it('reads the oom_kill count', () => {
     expect(oomKills('low 0\nhigh 0\nmax 3\noom 1\noom_kill 2\noom_group_kill 0\n')).toBe(2);
-    expect(oomKills(undefined)).toBe(0);
   });
 });
 
@@ -98,6 +97,16 @@ describe('playground runner', () => {
   it('does not call a script that killed itself out of memory', async () => {
     const { result } = await run('main.js', "process.kill(process.pid, 'SIGKILL');\n", 20);
     expect(result).toMatchObject({ exit: null, oom: false });
+  });
+
+  it('gives the time-limit result to a script that outlived a memory kill in its sandbox', async () => {
+    const events = path.join(cgroup, 'memory.events');
+    const { result } = await run(
+      'main.js',
+      `require('fs').writeFileSync(${JSON.stringify(events)}, 'oom 1\\noom_kill 1\\n');\nsetInterval(() => {}, 1000);\n`,
+      1,
+    );
+    expect(result).toMatchObject({ timed_out: true, oom: false });
   });
 
   it('gives a GPU run the hold file, and a script that waits for it saves its work and exits cleanly', async () => {
