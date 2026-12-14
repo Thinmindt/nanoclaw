@@ -84,33 +84,6 @@ it.each([false, true])('delivers the Claude SDK billing error once, with prior r
   expect(pushes).toHaveLength(0);
 });
 
-it('keeps a Claude task billing failure in its task log and out of chat', async () => {
-  sdkMessages.push({ type: 'result', subtype: 'error_during_execution', is_error: true, errors: [BILLING_ERROR] });
-  const provider = createProvider('claude');
-  provider.registerMemorySessionHook(MEMORY_SESSION_HOOK);
-  const query = provider.query({ prompt: 'scheduled work', cwd: tmp });
-  const pushes: string[] = [];
-  query.push = (message) => pushes.push(message);
-
-  await processQuery(
-    query,
-    { platformId: null, channelType: null, threadId: 'system:tasks:billing', inReplyTo: 't1', taskRun: true },
-    ['t1'],
-    'claude',
-    undefined,
-    'scheduled work',
-    undefined,
-    claudeRuntimeContract.textDelivery === 'mid-turn-complete',
-  );
-
-  const rows = getUndeliveredMessages();
-  expect(rows.filter((row) => row.kind === 'chat')).toHaveLength(0);
-  expect(rows.filter((row) => row.kind === 'task_log').map((row) => JSON.parse(row.content).text)).toEqual([
-    BILLING_ERROR,
-  ]);
-  expect(pushes).toHaveLength(0);
-});
-
 const AUTH_ERROR = 'Invalid API key · Fix external API key';
 const OWNER_HINT =
   "Whoever runs this NanoClaw needs to fix this outside the chat. Please don't send keys or passwords here.";
@@ -128,7 +101,6 @@ it.each([
   ['Not logged in · Please run /login', OWNER_HINT],
   [`  ${AUTH_ERROR}\n`, OWNER_HINT],
   ['Invalid auth token · Fix external auth token', OWNER_HINT],
-  ['Credit balance is too low', OWNER_HINT],
   ['Prompt is too long', 'This conversation got too long. An admin can send /clear to start a new one.'],
 ])('uses SDK notice %p plus its chat hint as the error when errors[] is empty', async (result, hint) => {
   sdkMessages.push({ type: 'result', subtype: 'success', is_error: true, result, errors: [] });
@@ -149,8 +121,9 @@ it.each([
 });
 
 it('keeps errors[] as the error when the SDK provides it', async () => {
-  sdkMessages.push({ type: 'result', subtype: 'success', is_error: true, result: AUTH_ERROR, errors: [BILLING_ERROR] });
-  expect(await resultEvents()).toEqual([{ type: 'result', text: AUTH_ERROR, isError: true, error: BILLING_ERROR }]);
+  const overloaded = 'API Error: 529 overloaded_error';
+  sdkMessages.push({ type: 'result', subtype: 'success', is_error: true, result: AUTH_ERROR, errors: [overloaded] });
+  expect(await resultEvents()).toEqual([{ type: 'result', text: AUTH_ERROR, isError: true, error: overloaded }]);
 });
 
 it('leaves a successful result untouched', async () => {

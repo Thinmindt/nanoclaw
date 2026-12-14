@@ -3,6 +3,7 @@ import {
   getPendingMessages,
   markProcessing,
   markCompleted,
+  markFailed,
   markScriptSkipped,
   type MessageInRow,
 } from './db/messages-in.js';
@@ -649,8 +650,11 @@ export async function processQuery(
         // responded via MCP (send_message) mid-turn, or the message may not
         // need a response at all — either way the turn is finished. A failed
         // result (a rate limit, a 5xx) is settled below, before its notice.
+        // A usage cap fails a task run at once: its rows are acked failed, so
+        // the host counts the run and retries nothing.
         const resultText = event.text ?? '';
-        const failed = event.isError === true;
+        const capStop = routing.taskRun === true && event.classification === 'quota';
+        const failed = event.isError === true || capStop;
         if (!failed) markCompleted(turnIds);
         if (resultText || failed) {
           const { hasUnwrapped, taskBlocks, undelivered } = await dispatchResultText(resultText, routing, {
@@ -671,10 +675,13 @@ export async function processQuery(
           // Errors included: a failed run's text belongs in its log, not chat.
           // A corrective retry handles delivery only; its result is not a
           // second run summary.
-          const archivedResult = [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
+          const archivedResult = capStop
+            ? usageCapLine(event)
+            : [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
           if (routing.taskRun && !taskBlockNudged) await autoAppendTaskLog(archivedResult);
           if (failed) {
-            settleFailedTurn();
+            if (capStop) turnIds.forEach(markFailed);
+            else settleFailedTurn();
             // A failed turn needs a visible notice even after a partial reply.
             // Only the provider's dedicated error field is channel content;
             // unwrapped model output and raw diagnostics remain private.
@@ -844,6 +851,15 @@ function handleEvent(event: ProviderEvent, _routing: RoutingContext): void {
       log(`Progress: ${event.message}`);
       break;
   }
+}
+
+/**
+ * The run-log line for a usage-cap stop: the provider's own words (the first
+ * line, before any chat hint), then when the cap lifts if it said.
+ */
+function usageCapLine(event: Extract<ProviderEvent, { type: 'result' }>): string {
+  const cause = (event.error ?? event.text ?? '').split('\n')[0].trim();
+  return `stopped by usage cap: ${cause}${event.resetsAt ? ` (resets ${event.resetsAt})` : ''}`;
 }
 
 /**
