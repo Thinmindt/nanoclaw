@@ -1,6 +1,6 @@
 ---
 name: add-playground
-description: Add `ncl playground-run`, which runs an agent's Node project in a sandbox container with no network, no gateway, and no mounts of the agent's, and hands back the output, a video of every frame it saved, a few stills, and any other files it wrote. Use when an agent that holds private data (mail, a calendar, private code) wants to run code it did not write, or code another agent wrote, without that code running next to its credentials.
+description: Add `ncl playground-run`, which runs an agent's Node project (or, with `--gpu`, a Python and PyTorch project on the GPU) in a sandbox container with no network, no gateway, and no mounts of the agent's, and hands back the output, a video of every frame it saved, a few stills, and any other files it wrote. Use when an agent that holds private data (mail, a calendar, private code) wants to run code it did not write, or code another agent wrote, without that code running next to its credentials.
 ---
 
 # Add playground
@@ -48,9 +48,10 @@ The command returns at once with the run's name. Runs can last far longer than a
 and holding the host's delivery loop that long would stall every agent's replies, so the result
 arrives later as a message that wakes the agent: the exit code (or "stopped at the time limit"), the
 run's memory and CPUs, the last 4000 characters of output, the frame count, and the paths of the
-video, the stills and the other files. A script that reaches its memory cap is killed with no exit
-code; now and then the kernel kills the runner with it, and the message then says so, with the run's
-size and no output.
+video, the stills and the other files. The script asks the kernel to kill it first at the memory
+cap (`oom_score_adj`), so the runner lives on, reads the cgroup's `memory.events` and the message says
+"ran out of memory at the 8 GB cap", with what the script saved. If the kernel still kills the runner
+with it, the message says so, with the run's size and no output.
 
 The script saves frames in `/out` as `frame-0001.png`, `frame-0002.png`, and so on, as many as it
 likes. As each one lands (once a later-numbered frame exists, so a frame still being written is never
@@ -68,6 +69,36 @@ re-checked.
 Which agents may call it is the operator's choice, in `.env`. The command has no resource, so it is
 reachable for agents with `cli_scope=group`, like the calendar command.
 
+### GPU runs
+
+With `--gpu`, an agent on the operator's GPU list runs on the card, in a second image built from
+`Dockerfile.gpu`: CUDA with Python 3 and PyTorch, plus Node 22 and ffmpeg for the runner. A `.py` entry
+runs with `python3` (CPU runs refuse one). The posture is the same; the run adds:
+
+- the card as a CDI device, `--device nvidia.com/gpu=all`, which is the grant (the CPU image can see the
+  card too when given it). It needs the NVIDIA container toolkit's CDI spec on the host and no NVIDIA
+  runtime in Docker; `--gpus all` stays failing, so do not run `nvidia-ctk runtime configure`. GPU runs
+  are refused unless `PLAYGROUND_DOCKER_BIN` is Docker: Podman takes the same flag but reads the posture
+  its own way;
+- its own memory, `/tmp` (also HOME, where CUDA and PyTorch keep caches) and `/dev/shm` sizes, which
+  count inside its memory;
+- the operator's model weights, read-only at `/weights`, when `PLAYGROUND_GPU_WEIGHTS` names a folder;
+- `/ctl`, an empty folder only the host writes, mounted read-only.
+
+One GPU run goes at a time across every agent, and it takes one of the slots, so a second `--gpu` run
+is refused while CPU runs still start. The card has no memory cap of its own, and the Windows desktop
+shares it.
+
+The operator takes the card back with `pnpm exec tsx scripts/playground-gpu-hold.ts on` (and gives it
+back with `off`). While held, a new `--gpu` run is refused at once, also at a last check just before
+its sandbox starts. A GPU run already going gets `/ctl/hold.json`, `{"stop_at": "<time>"}`,
+`PLAYGROUND_GPU_GRACE` seconds ahead (300 unless set); the script finds it at `$PLAYGROUND_HOLD_FILE`.
+The runner moves its deadline to the stop time if that is earlier than the time limit, stops the script
+there and sends back what is in `/out`, and the message says "stopped: operator hold". If the runner
+has not finished 180 seconds after the stop time, the host removes the sandbox and the output is lost.
+The hold is a file in the install's data folder, which no agent's container mounts, so it outlasts a
+restart and no agent can set or lift it. CPU runs are not affected.
+
 ## Steps
 
 Run every step from the NanoClaw project root. Each step is safe to re-run.
@@ -81,16 +112,19 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 .claude/skills/add-playground/resources/playground.ts                     → src/cli/resources/playground.ts
 .claude/skills/add-playground/resources/playground-group-scope.test.ts    → src/cli/resources/playground-group-scope.test.ts
 .claude/skills/add-playground/resources/Dockerfile                        → container/playground/Dockerfile
+.claude/skills/add-playground/resources/Dockerfile.gpu                    → container/playground/Dockerfile.gpu
 .claude/skills/add-playground/resources/runner.mjs                        → container/playground/runner.mjs
 .claude/skills/add-playground/resources/playground-runner.test.ts        → container/playground-runner.test.ts
+.claude/skills/add-playground/resources/playground-gpu-hold.ts            → scripts/playground-gpu-hold.ts
 ```
 
 ```bash
 R=.claude/skills/add-playground/resources
 cp $R/playground-tool.ts $R/playground-tool.test.ts $R/playground-skill-sync.test.ts src/
 cp $R/playground.ts $R/playground-group-scope.test.ts src/cli/resources/
-mkdir -p container/playground && cp $R/Dockerfile $R/runner.mjs container/playground/
+mkdir -p container/playground && cp $R/Dockerfile $R/Dockerfile.gpu $R/runner.mjs container/playground/
 cp $R/playground-runner.test.ts container/
+cp $R/playground-gpu-hold.ts scripts/
 ```
 
 ### 2. Register the command
@@ -127,6 +161,15 @@ docker run --rm --network none --entrypoint node nanoclaw-playground:latest \
 
 This must fail with a network error and never print `REACHED`.
 
+For GPU runs only, on a host with an NVIDIA card, its driver, and the NVIDIA container toolkit's CDI
+spec (`nvidia-ctk cdi list` names `nvidia.com/gpu=all`), build the GPU image too (several GB):
+
+```bash
+docker build -f container/playground/Dockerfile.gpu -t nanoclaw-playground-gpu:latest container/playground
+```
+
+Its base pins a CUDA version; the Windows or Linux driver must support it (`nvidia-smi`'s CUDA version).
+
 ### 5. Choose the agents
 
 Add to `.env` the agent group ids that may use it (`ncl groups list`), comma-separated:
@@ -144,9 +187,22 @@ PLAYGROUND_AGENT_GROUPS=<group-id>[,<group-id>...]
 - `PLAYGROUND_MEMORY_RESERVE`: memory kept for the host and the agents, the same format; none by
   default.
 
-The host refuses any call while `PLAYGROUND_SLOTS` × `PLAYGROUND_MEMORY` + `PLAYGROUND_MEMORY_RESERVE`
-is more than the memory the machine reports (on WSL, a little under the `.wslconfig` figure). Each
-result names the memory and CPUs its run got.
+GPU runs, all optional:
+
+- `PLAYGROUND_GPU_AGENT_GROUPS`: the agent group ids that may ask for `--gpu`, comma-separated; none by
+  default. Each must also be in `PLAYGROUND_AGENT_GROUPS`.
+- `PLAYGROUND_GPU_IMAGE`: the GPU image tag, `nanoclaw-playground-gpu:latest` by default.
+- `PLAYGROUND_GPU_MEMORY`: a GPU run's memory, the same format; `PLAYGROUND_MEMORY` by default.
+- `PLAYGROUND_GPU_TMP` and `PLAYGROUND_GPU_SHM`: the sizes of a GPU run's `/tmp` and `/dev/shm`, `4g`
+  and `2g` by default; they count inside its memory.
+- `PLAYGROUND_GPU_WEIGHTS`: a host folder of model weights, mounted read-only at `/weights`; none by
+  default.
+- `PLAYGROUND_GPU_GRACE`: the seconds a running GPU run has between a hold and its stop, 300 by default.
+
+The host refuses any call while (`PLAYGROUND_SLOTS` − 1) × `PLAYGROUND_MEMORY`, plus the larger of
+`PLAYGROUND_MEMORY` and `PLAYGROUND_GPU_MEMORY`, plus `PLAYGROUND_MEMORY_RESERVE`, is more than the
+memory the machine reports (on WSL, a little under the `.wslconfig` figure). Each result names the
+memory and CPUs its run got.
 
 ### 6. Mark the install reviewed and restart
 
@@ -184,9 +240,14 @@ run's folder, so faking only misleads about that run.
 
 - **"not allowed to use the playground"**: the group id is not in `PLAYGROUND_AGENT_GROUPS`.
 - **"Unable to find image"**: step 4 was not run on this host.
-- **"PLAYGROUND_SLOTS (…) × PLAYGROUND_MEMORY (…) + PLAYGROUND_MEMORY_RESERVE (…) is … MiB"**: the
-  runs and the reserve don't fit the machine's memory. Lower one of the three, or give the machine
-  more memory first.
+- **"PLAYGROUND_SLOTS (…) runs at PLAYGROUND_MEMORY (…), one of them at PLAYGROUND_GPU_MEMORY (…) if
+  larger, + PLAYGROUND_MEMORY_RESERVE (…) is … MiB"**: the runs and the reserve don't fit the
+  machine's memory. Lower one of them, or give the machine more memory first.
+- **"not allowed to use the GPU"**: the group id is not in `PLAYGROUND_GPU_AGENT_GROUPS`.
+- **"The operator has taken the GPU back"**: the hold is on; `scripts/playground-gpu-hold.ts off`
+  lifts it.
+- **A `--gpu` run fails at start with a CDI error**: the toolkit's CDI spec is missing or stale (after
+  a driver update); `nvidia-ctk cdi list` should name `nvidia.com/gpu=all`.
 - **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when
   one finishes.
 - **No frames**: the script must save them in its working folder (`/out`), not a subfolder, as

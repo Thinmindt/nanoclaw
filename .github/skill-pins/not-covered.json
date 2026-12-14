@@ -90,6 +90,18 @@
       "kind": "container image (Dockerfile FROM)",
       "source": ".claude/skills/add-playground/resources/Dockerfile",
       "why": "a base image; Dependabot's docker ecosystem could read a Dockerfile, not configured"
+    },
+    {
+      "pin": "node:22-bookworm-slim",
+      "kind": "container image (Dockerfile FROM)",
+      "source": ".claude/skills/add-playground/resources/Dockerfile.gpu",
+      "why": "a base image; Dependabot's docker ecosystem could read a Dockerfile, not configured"
+    },
+    {
+      "pin": "pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5",
+      "kind": "container image (Dockerfile FROM)",
+      "source": ".claude/skills/add-playground/resources/Dockerfile.gpu",
+      "why": "a base image; Dependabot's docker ecosystem could read a Dockerfile, not configured"
     }
   ]
 }
