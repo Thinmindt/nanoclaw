@@ -724,15 +724,18 @@ export async function runPlayground(
     let removedAtHold = false;
     if (opts.gpu) {
       const ctl = path.join(tmp, 'ctl');
-      fs.mkdirSync(ctl, { mode: 0o755 });
+      // Readable to the sandbox's user, whatever the host's umask; a mkdir mode is masked by it.
+      fs.mkdirSync(ctl);
+      fs.chmodSync(ctl, 0o755);
       ctlDir = ctl;
       holdWatch = setInterval(() => {
         if (!fs.existsSync(config.gpu.holdFile)) return;
         clearInterval(holdWatch);
+        // Once: the stop time never moves. The runner reads the file again until it parses.
         const stopAt = new Date(Date.now() + config.gpu.graceS * 1000).toISOString();
-        // Written whole, then renamed in, so the runner never reads half a file.
-        fs.writeFileSync(path.join(ctl, '.hold.json'), JSON.stringify({ stop_at: stopAt }), { mode: 0o644 });
-        fs.renameSync(path.join(ctl, '.hold.json'), path.join(ctl, 'hold.json'));
+        const holdFile = path.join(ctl, 'hold.json');
+        fs.writeFileSync(holdFile, JSON.stringify({ stop_at: stopAt }));
+        fs.chmodSync(holdFile, 0o644);
         // The runner stops the script itself at the stop time; this is for a runner the script froze.
         backstop = setTimeout(
           () => {

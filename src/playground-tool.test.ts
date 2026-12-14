@@ -226,6 +226,7 @@ describe('sandboxArgs', () => {
     ]) {
       expect(joined).toContain(part);
     }
+    expect(sandboxArgs(config, '/p', GPU_OPTS, 'n', '/c').join(' ')).not.toContain('/weights');
   });
 });
 
@@ -667,9 +668,9 @@ describe('runPlayground', () => {
     fs.writeFileSync(HOLD, '');
     vi.resetModules();
     const fresh = await import('./playground-tool.js');
-    await expect(fresh.runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => '' })).rejects.toThrow(
-      GPU_HELD,
-    );
+    await expect(
+      fresh.runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() }),
+    ).rejects.toThrow(GPU_HELD);
   });
 
   it('keeps the hold where no agent container mounts it, in the data folder itself', () => {
@@ -702,6 +703,8 @@ describe('runPlayground', () => {
 
   it('warns a running GPU run with its stop time, and removes its sandbox 180 s after that if it is still there', async () => {
     vi.useFakeTimers();
+    // A strict umask must not hide the warning from the sandbox's user, who is not the host's.
+    const umask = process.umask(0o077);
     try {
       let ctl = '';
       let removed!: () => void;
@@ -725,15 +728,45 @@ describe('runPlayground', () => {
       fs.writeFileSync(HOLD, '');
       const seenBy = Date.now() + 2000;
       await vi.advanceTimersByTimeAsync(2000);
-      const stopAt = Date.parse(JSON.parse(fs.readFileSync(path.join(ctl, 'hold.json'), 'utf-8')).stop_at);
+      const holdFile = path.join(ctl, 'hold.json');
+      const stopAt = Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at);
       expect(stopAt).toBeLessThanOrEqual(seenBy + 300_000);
       expect(stopAt).toBeGreaterThan(seenBy + 300_000 - 2000);
+      expect(fs.statSync(ctl).mode & 0o005).toBe(0o005);
+      expect(fs.statSync(holdFile).mode & 0o004).toBe(0o004);
+      // The stop time is given once and never moves.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(Date.parse(JSON.parse(fs.readFileSync(holdFile, 'utf-8')).stop_at)).toBe(stopAt);
       await vi.advanceTimersByTimeAsync(stopAt + 179_000 - Date.now());
       expect(removes).toBe(0);
       await vi.advanceTimersByTimeAsync(2000);
       expect(formatPlaygroundResult(await run)).toMatch(
         /: stopped: operator hold; the sandbox did not finish within 180 s of the stop time and was removed/,
       );
+    } finally {
+      process.umask(umask);
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves nothing polling or waiting once a GPU run ends, warned or not', async () => {
+    vi.useFakeTimers();
+    try {
+      await runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() });
+      expect(vi.getTimerCount()).toBe(0);
+      let finish!: () => void;
+      const going = new Promise<void>((resolve) => (finish = resolve));
+      const runner: Runner = async () => {
+        await going;
+        return result({ exit: null, held: true });
+      };
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(0);
+      fs.writeFileSync(HOLD, '');
+      await vi.advanceTimersByTimeAsync(2000);
+      finish();
+      await run;
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

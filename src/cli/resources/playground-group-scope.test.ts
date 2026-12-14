@@ -38,7 +38,7 @@ vi.mock('../../container-restart.js', () => ({
 vi.mock('../../env.js', () => ({ readEnvFile: () => ({}) }));
 vi.mock('../../config.js', async () => {
   const actual = await vi.importActual('../../config.js');
-  return { ...actual, GROUPS_DIR: path.join(ROOT, 'groups') };
+  return { ...actual, GROUPS_DIR: path.join(ROOT, 'groups'), DATA_DIR: path.join(ROOT, 'data') };
 });
 
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../../db/index.js';
@@ -151,6 +151,22 @@ describe('playground-run', () => {
     expect(await dispatch(gpuRun, agent(OWN))).toMatchObject({ ok: true, data: { started: true } });
     await vi.waitFor(() => expect(notified.messages).toHaveLength(1));
     expect(fs.readFileSync(path.join(ROOT, 'args'), 'utf-8').split('\n')).toContain('nvidia.com/gpu=all');
+  });
+
+  it('refuses a --gpu run at once while the operator holds the GPU', async () => {
+    fs.writeFileSync(path.join(groupDir, 'train.py'), 'print("hi")\n');
+    process.env.PLAYGROUND_GPU_AGENT_GROUPS = OWN;
+    fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
+    fs.writeFileSync(path.join(ROOT, 'data', 'playground-gpu-hold'), '');
+    try {
+      const res = await dispatch(
+        { id: 'h1', command: 'playground-run', args: { dir: '/workspace/agent', entry: 'train.py', gpu: true } },
+        agent(OWN),
+      );
+      expect(JSON.stringify(res)).toMatch(/taken the GPU back/);
+    } finally {
+      fs.rmSync(path.join(ROOT, 'data', 'playground-gpu-hold'));
+    }
   });
 
   it('refuses a .py entry without --gpu', async () => {
