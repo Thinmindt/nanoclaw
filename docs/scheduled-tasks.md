@@ -194,6 +194,14 @@ or invalid JSON) or when the agent's run fails. Either cause counts.
 Consecutive failed runs delay the next recurring run by 2, 4, 8, 16, 32, then
 60 minutes. Further failures stay at the 60-minute delay.
 
+On a Claude agent, a run stopped by a usage cap (out of credits, or over the
+spend limit) fails at once. Its run log gets one line,
+`stopped by usage cap: <cause>`, with the reset time when the provider gives
+one, and `failed_runs` counts it the same minute. A rate limit is not a cap:
+that run stays claimed and is retried, up to five tries with backoff. Under a
+monthly cap, a frequent series reaches the eight-failure pause in about three
+hours: the seven delays between its eight failures add up to 182 minutes.
+
 After eight consecutive failed runs, NanoClaw pauses the series and writes the
 reason to its run log. `ncl tasks get <task-id>` shows the task's script and
 the end of its run log, where an agent run that ended in an error logged that
