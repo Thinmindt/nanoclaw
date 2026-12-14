@@ -15,6 +15,8 @@ const PAIRS: [string, string][] = [
   ['playground.ts', 'src/cli/resources/playground.ts'],
   ['playground-group-scope.test.ts', 'src/cli/resources/playground-group-scope.test.ts'],
   ['Dockerfile', 'container/playground/Dockerfile'],
+  ['Dockerfile.gpu', 'container/playground/Dockerfile.gpu'],
+  ['playground-gpu-hold.ts', 'scripts/playground-gpu-hold.ts'],
   ['runner.mjs', 'container/playground/runner.mjs'],
   ['playground-runner.test.ts', 'container/playground-runner.test.ts'],
 ];

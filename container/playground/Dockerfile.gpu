@@ -1,0 +1,23 @@
+# The playground's GPU sandbox, used only for --gpu runs: CUDA with Python 3 and
+# PyTorch, plus what the runner needs (Node 22 and ffmpeg) and gcc, which
+# PyTorch's compiler (Triton) uses to build its small launchers. The host's
+# playground tool runs it with the same posture as the CPU image (see
+# Dockerfile) and adds the card as a CDI device (--device nvidia.com/gpu=all).
+# The base is pinned by digest; its CUDA (13.2) must not be newer than the
+# Windows driver's (nvidia-smi's "CUDA UMD Version").
+FROM node:22-bookworm-slim AS node
+
+FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg gcc libc6-dev \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY --from=node /usr/local/bin/node /usr/local/bin/node
+# The runner starts a .py entry as python3 on a fixed PATH; PyTorch's Python lives in /opt/conda.
+RUN ln -s /opt/conda/bin/python3 /usr/local/bin/python3
+
+COPY runner.mjs /runner.mjs
+
+USER 65534:65534
+ENTRYPOINT ["node", "/runner.mjs"]

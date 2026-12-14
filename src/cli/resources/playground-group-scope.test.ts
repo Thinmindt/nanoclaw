@@ -56,7 +56,12 @@ const agent = (agentGroupId: string): CallerContext => ({
   agentGroupId,
   messagingGroupId: 'm',
 });
-const ENV_KEYS = ['PLAYGROUND_AGENT_GROUPS', 'PLAYGROUND_DOCKER_BIN', 'PLAYGROUND_IMAGE'] as const;
+const ENV_KEYS = [
+  'PLAYGROUND_AGENT_GROUPS',
+  'PLAYGROUND_DOCKER_BIN',
+  'PLAYGROUND_IMAGE',
+  'PLAYGROUND_GPU_AGENT_GROUPS',
+] as const;
 const saved: Record<string, string | undefined> = {};
 const groupDir = path.join(ROOT, 'groups', 'steward');
 
@@ -131,6 +136,30 @@ describe('playground-run', () => {
     expect(args).toContain('none');
     expect(args).toContain('8g');
     expect(fs.readdirSync(path.join(groupDir, 'playground'))).toHaveLength(1);
+  });
+
+  it('starts a --gpu run with the card only for a group on the GPU list', async () => {
+    fs.writeFileSync(path.join(groupDir, 'train.py'), 'print("hi")\n');
+    const gpuRun = {
+      id: 'g1',
+      command: 'playground-run',
+      args: { dir: '/workspace/agent', entry: 'train.py', gpu: true },
+    };
+    const refused = await dispatch(gpuRun, agent(OWN));
+    expect(JSON.stringify(refused)).toMatch(/not allowed to use the GPU/);
+    process.env.PLAYGROUND_GPU_AGENT_GROUPS = OWN;
+    expect(await dispatch(gpuRun, agent(OWN))).toMatchObject({ ok: true, data: { started: true } });
+    await vi.waitFor(() => expect(notified.messages).toHaveLength(1));
+    expect(fs.readFileSync(path.join(ROOT, 'args'), 'utf-8').split('\n')).toContain('nvidia.com/gpu=all');
+  });
+
+  it('refuses a .py entry without --gpu', async () => {
+    fs.writeFileSync(path.join(groupDir, 'train.py'), 'print("hi")\n');
+    const res = await dispatch(
+      { id: 'p1', command: 'playground-run', args: { dir: '/workspace/agent', entry: 'train.py' } },
+      agent(OWN),
+    );
+    expect(JSON.stringify(res)).toMatch(/a \.py entry needs --gpu/);
   });
 
   it('refuses agent groups not listed in the configuration', async () => {
