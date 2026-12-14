@@ -654,7 +654,7 @@ export async function processQuery(
         // the host counts the run and retries nothing.
         const resultText = event.text ?? '';
         const capStop = routing.taskRun === true && event.classification === 'quota';
-        const failed = event.isError === true || capStop;
+        const failed = event.isError === true;
         if (!failed) markCompleted(turnIds);
         if (resultText || failed) {
           const { hasUnwrapped, taskBlocks, undelivered } = await dispatchResultText(resultText, routing, {

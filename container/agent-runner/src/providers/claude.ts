@@ -406,9 +406,8 @@ export class ClaudeProvider implements AgentProvider {
           // Notice first, hint on its own line: setup's ping shows only the first line.
           const hint = SDK_NOTICES.get(candidate);
           const resultAsError = hint ? `${candidate}\n${hint}` : '';
-          const capListed =
-            isError && (m.errors?.length ? m.errors.some((e) => CAP_STOPS.has(e)) : CAP_STOPS.has(candidate));
-          const capped = capListed || (isError && creditsRefused !== undefined);
+          const capListed = m.errors?.length ? m.errors.some((e) => CAP_STOPS.has(e)) : CAP_STOPS.has(candidate);
+          const capped = isError && (capListed || creditsRefused !== undefined);
           yield {
             type: 'result',
             text: resultAsError ? null : (m.result ?? null),
