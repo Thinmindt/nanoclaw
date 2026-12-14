@@ -81,7 +81,8 @@ runs with `python3` (CPU runs refuse one). The posture is the same; the run adds
   are refused unless `PLAYGROUND_DOCKER_BIN` is Docker: Podman takes the same flag but reads the posture
   its own way;
 - its own memory, `/tmp` (also HOME, where CUDA and PyTorch keep caches) and `/dev/shm` sizes, which
-  count inside its memory;
+  count inside its memory. Its `/tmp` is mounted exec, because `torch.compile` loads the kernels it
+  builds from there; CPU runs keep a noexec `/tmp`;
 - the operator's model weights, read-only at `/weights`, when `PLAYGROUND_GPU_WEIGHTS` names a folder;
 - `/ctl`, an empty folder only the host writes, mounted read-only.
 

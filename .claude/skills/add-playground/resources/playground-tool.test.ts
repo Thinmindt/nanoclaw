@@ -200,7 +200,7 @@ describe('sandboxArgs', () => {
       expect(args).toContain(part);
     }
     // No GPU for a CPU run, whatever its image: the device flag is the grant.
-    expect(args).not.toMatch(/--privileged|--network host|docker.sock|--device|--gpus|--runtime/);
+    expect(args).not.toMatch(/--privileged|--network host|docker.sock|--device|--gpus|--runtime|,exec/);
   });
 
   it('gives a GPU run the card before the image, exactly once, with its own image, sizes and folders', () => {
@@ -219,7 +219,7 @@ describe('sandboxArgs', () => {
       '--user 65534:65534',
       '--memory 12g --memory-swap 12g',
       '--pids-limit 256',
-      '/tmp:rw,size=4g,mode=1777',
+      '/tmp:rw,exec,size=4g,mode=1777',
       '--shm-size 2g',
       'type=bind,source=/tmp/x/ctl,target=/ctl,readonly',
       'type=bind,source=/srv/weights,target=/weights,readonly',
