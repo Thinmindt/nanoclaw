@@ -198,7 +198,8 @@ On a Claude agent, a run stopped by a usage cap (out of credits, or over the
 spend limit) fails at once. Its run log gets one line,
 `stopped by usage cap: <cause>`, with the reset time when the provider gives
 one, and `failed_runs` counts it the same minute. A rate limit is not a cap:
-that run stays claimed and is retried, up to five tries with backoff. Under a
+a run it stops before anything was sent stays claimed and is retried, up to
+five tries with backoff. Under a
 monthly cap, a frequent series reaches the eight-failure pause in about three
 hours: the seven delays between its eight failures add up to 182 minutes.
 
