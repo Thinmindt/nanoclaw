@@ -119,6 +119,17 @@ it.each([
     `stopped by usage cap: You're out of usage credits (resets ${RESETS})`,
   ],
   [
+    'a rejected out-of-credits event outside any window',
+    [
+      {
+        type: 'rate_limit_event',
+        rate_limit_info: { status: 'rejected', overageDisabledReason: 'out_of_credits', isUsingOverage: false },
+      },
+      errorResult("You're out of usage credits"),
+    ],
+    "stopped by usage cap: You're out of usage credits",
+  ],
+  [
     'a rejected credits event before an error with no text',
     [CREDITS_REFUSED, { type: 'result', subtype: 'error_during_execution', is_error: true, errors: [] }],
     `stopped by usage cap: Out of credits (resets ${RESETS})`,
@@ -175,6 +186,26 @@ it('control: a window limit after a send is acked completed and logs its own err
   await runTurn(TASK, [SEND, WINDOW_REFUSED, errorResult(limit)]);
 
   expect(ackStatus()).toBe('completed');
+  expect(rows('task_log')).toEqual([limit]);
+});
+
+it('control: a window limit with no extra-usage credits left stays claimed for a retry', async () => {
+  const limit = "You've hit your 5-hour limit · resets 2:27am (UTC)";
+  const windowOutOfCredits = {
+    type: 'rate_limit_event',
+    rate_limit_info: {
+      status: 'rejected',
+      resetsAt: 1_797_301_624,
+      rateLimitType: 'five_hour',
+      overageStatus: 'rejected',
+      overageResetsAt: 1_799_011_624,
+      overageDisabledReason: 'out_of_credits',
+      isUsingOverage: false,
+    },
+  };
+  await runTurn(TASK, [windowOutOfCredits, errorResult(limit)]);
+
+  expect(ackStatus()).toBe('processing');
   expect(rows('task_log')).toEqual([limit]);
 });
 

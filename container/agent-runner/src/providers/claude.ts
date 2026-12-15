@@ -448,7 +448,11 @@ export class ClaudeProvider implements AgentProvider {
               );
             }
           } else {
-            if (blocked.classification === 'quota') creditsRefused = { resetsAt: blocked.resetsAt };
+            // A usage cap, not a window limit: a window that lifts keeps the retry path.
+            const capped =
+              info?.errorCode === 'credits_required' ||
+              (info?.overageDisabledReason === 'out_of_credits' && !info.rateLimitType);
+            if (capped) creditsRefused = { resetsAt: blocked.resetsAt };
             yield { type: 'error', message: blocked.message, retryable: false, classification: blocked.classification };
           }
         } else if (message.type === 'system' && (message as { subtype?: string }).subtype === 'compact_boundary') {
