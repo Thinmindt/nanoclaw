@@ -503,18 +503,18 @@ When multiple messages arrive while the container is down, they accumulate as `s
 
 ```
 messages_in.status:   pending ──────────► completed (mirrored from ack)
-                              └─────────► failed (host-set, retries exhausted)
-processing_ack.status:         processing → completed
+                              └─────────► failed (mirrored from ack, or host-set when retries run out)
+processing_ack.status:         processing → completed | failed
 ```
 
 Because `inbound.db` is read-only in the container, the agent-runner never mutates
 `messages_in.status`. It records lifecycle in `processing_ack` (in `outbound.db`); the host
-reads that and mirrors completion back.
+reads that and mirrors the terminal status (completed or failed) back.
 
 - **pending**: Host writes the `messages_in` row. Ready to be picked up (if `process_after` is null or past).
 - **processing**: Agent-runner upserts a `processing_ack` row (`status = 'processing'`) when it claims the message. Subsequent polls skip any id already in `processing_ack`, so it isn't re-picked.
 - **completed**: Agent-runner sets `processing_ack.status = 'completed'` once the turn that carried the message produced a result or a terminal failure status. A provider error in a turn that sent nothing leaves the row `processing`, so the host retries it after it kills the container ([db-session.md §4.2](db-session.md#42-processing_ack)); either way, on a chat route, the error is surfaced to the user as an error chat message in `messages_out`. The host's `applyProcessingAcks` copies it onto `messages_in.status`.
-- **failed**: Set by the **host** (sweep's `markMessageFailed`) when retries are exhausted — never by the container. For a message that asked for a turn and is not itself a failure notice, the sweep then tells the session, with the reason (see [A message given up on](#a-message-given-up-on)).
+- **failed**: The container acks a task row `failed` when a usage cap stopped its turn, and the host's `applyProcessingAcks` keeps it failed, as it does a pre-task script error (`script-skip:error`). The **host** also sets it (sweep's `markMessageFailed`) when retries are exhausted. For a message that asked for a turn and is not itself a failure notice, the sweep then tells the session, with the reason (see [A message given up on](#a-message-given-up-on)).
 
 **Liveness / stale detection**: The container touches a `/workspace/.heartbeat` file rather
 than writing the DB. The host sweep watches that mtime (widening its tolerance when

@@ -196,7 +196,8 @@ async function appendTaskLog(
 /**
  * Run history for one task series, aggregated over its occurrence rows: number
  * of successful fires, the last fire time, and failed fires (a row reaches
- * `failed` after MAX_TRIES on a stuck claim). Cancelled occurrences are
+ * `failed` on a pre-task script error, on a usage-cap stop, or after
+ * MAX_TRIES on a stuck claim). Cancelled occurrences are
  * `cancelled`, not `completed`, so they never inflate the run count.
  */
 function seriesStats(

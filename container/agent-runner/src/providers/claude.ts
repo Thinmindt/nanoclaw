@@ -32,6 +32,7 @@ export interface SdkRateLimitInfo {
   utilization?: number;
   errorCode?: string;
   overageDisabledReason?: string;
+  overageResetsAt?: number;
 }
 
 /**
@@ -53,18 +54,20 @@ export interface SdkRateLimitInfo {
  */
 export function classifyRateLimitEvent(
   info: SdkRateLimitInfo | undefined,
-): { message: string; classification: 'rate_limit' | 'quota' } | null {
+): { message: string; classification: 'rate_limit' | 'quota'; resetsAt?: string } | null {
   if (info?.status !== 'rejected') return null;
   const outOfCredits = info.errorCode === 'credits_required' || info.overageDisabledReason === 'out_of_credits';
-  let detail = '';
-  if (typeof info.resetsAt === 'number' && Number.isFinite(info.resetsAt)) {
-    const ms = info.resetsAt < 1e12 ? info.resetsAt * 1000 : info.resetsAt;
-    detail = ` (resets ${new Date(ms).toISOString()})`;
+  // A spend cap on a model that needs usage credits carries only the overage reset.
+  const resetsAtRaw = info.resetsAt ?? info.overageResetsAt;
+  let resetsAt: string | undefined;
+  if (typeof resetsAtRaw === 'number' && Number.isFinite(resetsAtRaw)) {
+    resetsAt = new Date(resetsAtRaw < 1e12 ? resetsAtRaw * 1000 : resetsAtRaw).toISOString();
   }
   const window = info.rateLimitType ? ` [${info.rateLimitType}]` : '';
   return {
-    message: `${outOfCredits ? 'Out of credits' : 'Rate limit'}${window}${detail}`,
+    message: `${outOfCredits ? 'Out of credits' : 'Rate limit'}${window}${resetsAt ? ` (resets ${resetsAt})` : ''}`,
     classification: outOfCredits ? 'quota' : 'rate_limit',
+    resetsAt,
   };
 }
 
@@ -166,6 +169,19 @@ const SDK_NOTICES = new Map([
   ['Invalid auth token · Fix external auth token', OWNER_FIX_HINT],
   ['Credit balance is too low', OWNER_FIX_HINT],
   ['Prompt is too long', 'This conversation got too long. An admin can send /clear to start a new one.'],
+]);
+
+/**
+ * Exact texts that end a turn stopped by a usage cap. Kept apart from
+ * SDK_NOTICES, which decide what a channel is shown. The first two were seen
+ * from the pinned CLI against a stub answering as a capped account; the
+ * billing entry, in errors[], is a shape assumed (the CLI reported that 403
+ * body as "Failed to authenticate. API Error: 403 ...").
+ */
+const CAP_STOPS = new Set([
+  "You've hit your monthly spend limit. Switch to another model to continue.",
+  'Credit balance is too low',
+  '403 billing_error: Spending limit reached. Update your billing settings to continue.',
 ]);
 
 /** The real clock for archive names and rotation stamps; tests hand the history functions a fixed one. */
@@ -329,6 +345,9 @@ export class ClaudeProvider implements AgentProvider {
     async function* translateEvents(): AsyncGenerator<ProviderEvent> {
       let messageCount = 0;
       let lastStreamActivityAt = 0;
+      // A rejected out-of-credits rate_limit_event earlier in this turn; the
+      // turn's result carries it and clears it.
+      let creditsRefused: { resetsAt?: string } | undefined;
       for await (const message of sdkResult) {
         if (aborted) return;
 
@@ -387,12 +406,21 @@ export class ClaudeProvider implements AgentProvider {
           // Notice first, hint on its own line: setup's ping shows only the first line.
           const hint = SDK_NOTICES.get(candidate);
           const resultAsError = hint ? `${candidate}\n${hint}` : '';
+          // The cap entry this result matches: any errors[] entry, whole, or else the trimmed text.
+          const listed = (m.errors?.length ? m.errors : [candidate]).find((e) => CAP_STOPS.has(e));
+          const capped = isError && (listed !== undefined || creditsRefused !== undefined);
           yield {
             type: 'result',
             text: resultAsError ? null : (m.result ?? null),
             isError,
             error: m.errors?.length ? m.errors.join('\n') : resultAsError || undefined,
+            ...(capped && {
+              classification: 'quota' as const,
+              cause: listed ?? (candidate || m.errors?.[0] || 'Out of credits'),
+              resetsAt: creditsRefused?.resetsAt,
+            }),
           };
+          creditsRefused = undefined;
         } else if (message.type === 'system' && (message as { subtype?: string }).subtype === 'api_retry') {
           yield { type: 'error', message: 'API retry', retryable: true };
         } else if (message.type === 'rate_limit_event') {
@@ -420,6 +448,11 @@ export class ClaudeProvider implements AgentProvider {
               );
             }
           } else {
+            // A usage cap, not a window limit: a window that lifts keeps the retry path.
+            const capped =
+              info?.errorCode === 'credits_required' ||
+              (info?.overageDisabledReason === 'out_of_credits' && !info.rateLimitType);
+            if (capped) creditsRefused = { resetsAt: blocked.resetsAt };
             yield { type: 'error', message: blocked.message, retryable: false, classification: blocked.classification };
           }
         } else if (message.type === 'system' && (message as { subtype?: string }).subtype === 'compact_boundary') {

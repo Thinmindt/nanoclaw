@@ -149,7 +149,7 @@ export interface RecurringMessage {
   series_id: string;
 }
 
-// Failed occurrences (script-skip:error runs) re-arm too — a broken monitor
+// Failed occurrences (script-skip:error runs, usage-cap stops) re-arm too — a broken monitor
 // must keep its series alive so backoff can throttle it and the cap can pause
 // it; dropping the row would silently kill the series on first script error.
 export function getCompletedRecurring(db: Database.Database): RecurringMessage[] {
@@ -162,9 +162,10 @@ export function getCompletedRecurring(db: Database.Database): RecurringMessage[]
  * Trailing consecutive FAILED occurrences of a series, newest backwards until
  * the first completed run. This IS the script-failure streak — derived from
  * the occurrence history, no stored counter to update or reset. Deliberately
- * counts ANY failed occurrence (script-skip:error acks AND stuck-message
- * failures from host-sweep's MAX_TRIES path): a series failing for either
- * reason should throttle, not spin.
+ * counts ANY failed occurrence (script-skip:error acks, the container's
+ * `failed` ack for a usage-cap stop, AND stuck-message failures from
+ * host-sweep's MAX_TRIES path): a series failing for any of these reasons
+ * should throttle, not spin.
  */
 export function trailingFailedRuns(db: Database.Database, seriesKey: string): number {
   const rows = db

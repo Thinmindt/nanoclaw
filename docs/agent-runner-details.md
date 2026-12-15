@@ -549,16 +549,17 @@ reply context — including agent-to-agent sends, which are just a `to` pointing
 
 `inbound.db` is a read-only mount inside the container, so the agent-runner never writes
 `messages_in`. It tracks processing status in the `processing_ack` table in the
-container-owned `outbound.db`; the host reads `processing_ack` and mirrors completion
-back onto `messages_in.status`.
+container-owned `outbound.db`; the host reads `processing_ack` and mirrors the terminal
+status back onto `messages_in.status`.
 
 ```
-processing_ack: (no row) → processing → completed
+processing_ack: (no row) → processing → completed | failed
 ```
 
 - **Pick up:** `INSERT OR REPLACE INTO processing_ack (message_id, status, status_changed) VALUES (?, 'processing', now())` for each claimed row (`markProcessing`). Pending queries skip any row already present in `processing_ack`.
-- **Complete:** same upsert with `status = 'completed'` (`markCompleted`), at the result of the turn that carried the row. A provider failure in a turn that sent nothing leaves its rows `processing` for the host's retry; a failed turn that sent something is acked completed. Either way, on a chat route, the poll-loop writes an error **chat message** to `messages_out` (so the user sees it). See [db-session.md §4.2](db-session.md#42-processing_ack). (A `markFailed` helper exists in `messages-in.ts` but currently has no callers.)
-- The host's `applyProcessingAcks` (`src/reconcile-session.ts`) mirrors acked ids onto `messages_in.status = 'completed'`. Its stale/retry policy is driven off the `.heartbeat` file mtime and the `processing_ack` claim timestamps. On startup the agent-runner clears leftover `processing` acks (crash recovery) so orphaned claims re-process.
+- **Complete:** same upsert with `status = 'completed'` (`markCompleted`), at the result of the turn that carried the row. A provider failure in a turn that sent nothing leaves its rows `processing` for the host's retry; a failed turn that sent something is acked completed. Either way, on a chat route, the poll-loop writes an error **chat message** to `messages_out` (so the user sees it). See [db-session.md §4.2](db-session.md#42-processing_ack).
+- **Fail:** same upsert with `status = 'failed'` (`markFailed`), for a task run whose turn a usage cap stopped (the provider marks its result `classification: 'quota'`), whether or not the turn sent anything. It writes one run-log line, `stopped by usage cap: <cause>`, with ` (resets <time>)` when the provider gives one.
+- The host's `applyProcessingAcks` (`src/reconcile-session.ts`) mirrors acked ids onto `messages_in.status`: `failed` and `script-skip:error` land `failed`, every other terminal ack `completed`. Its stale/retry policy is driven off the `.heartbeat` file mtime and the `processing_ack` claim timestamps. On startup the agent-runner clears leftover `processing` acks (crash recovery) so orphaned claims re-process.
 
 ### MCP Tools
 

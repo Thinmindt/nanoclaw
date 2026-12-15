@@ -177,8 +177,19 @@ export type ProviderEvent =
    * `text` is model output; `error` is an optional user-facing provider error
    * (e.g. a billing/quota notice), kept separate from model scratchpad and
    * raw diagnostics. Failures without `error` receive a generic notice.
+   * `classification: 'quota'` marks a turn a usage cap stopped, with `cause`,
+   * the provider's words for it, and `resetsAt` (ISO 8601) when the provider
+   * says when the cap lifts.
    */
-  | { type: 'result'; text: string | null; isError?: boolean; error?: string }
+  | {
+      type: 'result';
+      text: string | null;
+      isError?: boolean;
+      error?: string;
+      classification?: 'quota';
+      cause?: string;
+      resetsAt?: string;
+    }
   /**
    * An assistant text segment emitted mid-turn (e.g. between tool calls).
    * The SDK's final `result` carries only the LAST assistant text, so a

@@ -195,6 +195,19 @@ describe('applyProcessingAcks — script-skip mapping', () => {
     expect(status(inDb, 't1')).toBe('failed');
   });
 
+  it('a container failed ack lands the row failed and the series counts it', () => {
+    const { inDb, outDb } = freshPair();
+    seedTask(inDb, 't1', { prompt: 'p' });
+    const inbound = wrapSqliteInbound(inDb);
+    ack(outDb, 't1', 'failed');
+
+    syncAcks(inDb, outDb);
+
+    expect(status(inDb, 't1')).toBe('failed');
+    expect(inbound.getTaskStats('t1').failedRuns).toBe(1);
+    expect(inbound.trailingFailedRuns('t1')).toBe(1);
+  });
+
   it('plain completed ack completes the row as before', () => {
     const { inDb, outDb } = freshPair();
     seedTask(inDb, 't1', { prompt: 'p', script: 'x' });
