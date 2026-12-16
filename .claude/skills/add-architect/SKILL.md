@@ -96,8 +96,10 @@ ncl groups config add-mount --id <group-id> --host <scratch root>/<seat folder> 
 ncl groups restart --id <group-id>
 ```
 
-Scratch is the one writable mount. No workbench mount: the Architect never sees the Project
-Manager's working files. No exports.
+Scratch is the one writable mount. The install adds no workbench or exports mount. If the owner
+later wants the Architect to read item files or the config snapshot, add them read-only at
+`workbench/projects` (the Project Manager's `projects/` folder only, never the whole workbench)
+and `exports/nanoclaw-config`, the paths the template's instructions name.
 
 Then run `/check-new-agent` for this group: CLI scope `group`, a gateway identity with the model
 credential only (no web egress rule of any kind), and the dashboard-port probe.
