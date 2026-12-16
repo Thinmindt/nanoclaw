@@ -16,20 +16,25 @@ export type Reading =
   | ({ status: 'ok'; numbers_as_of: string; seven_day: Row; five_hour: Row | 'absent' } & Common)
   | ({ status: 'unavailable'; unavailable_since: string } & Common);
 
-// A window the payload leaves out is 'absent'. One that is there but not in the documented shape
-// is null, which makes the whole reading unavailable: a malformed window is never read as zero.
-function windowFrom(value: unknown): Row | 'absent' | null {
-  if (value === undefined) return 'absent';
-  const w = value as { used_percentage?: unknown; resets_at?: unknown } | null;
-  if (typeof w?.used_percentage !== 'number' || typeof w.resets_at !== 'number') return null;
-  return { used_percent: w.used_percentage, resets_at: new Date(w.resets_at * 1000).toISOString() };
+// A window the payload leaves out or sets to null is 'absent', and so is one whose reset time has
+// passed: Claude Code drops a window once it resets, and its old percent is no longer the week's.
+// A window that is there but not in the documented shape (finite numbers, a reset time a date can
+// hold) is null, which makes the whole reading unavailable: a malformed window is never read as zero.
+function windowFrom(value: unknown, now: Date): Row | 'absent' | null {
+  if (value === undefined || value === null) return 'absent';
+  const { used_percentage: used, resets_at: resets } = value as { used_percentage?: unknown; resets_at?: unknown };
+  if (!Number.isFinite(used) || !Number.isFinite(resets)) return null;
+  const resetsAt = new Date((resets as number) * 1000);
+  if (Number.isNaN(resetsAt.getTime())) return null;
+  if (resetsAt <= now) return 'absent';
+  return { used_percent: used as number, resets_at: resetsAt.toISOString() };
 }
 
 /**
  * Builds the reading from named fields only, so nothing else in the payload reaches the file. Both
- * times are `now`, the writer's clock, never a time from the payload. With no seven-day window (no
- * `rate_limits` before a session's first prompt, or an expired login) the reading is unavailable
- * and carries no number.
+ * times are `now`, the writer's clock, never a time from the payload. With no current seven-day
+ * window (no `rate_limits` before a session's first prompt; an expired login is assumed to look the
+ * same) the reading is unavailable and carries no number.
  */
 export function readingFrom(stdinText: string, now: Date): Reading {
   let payload: { version?: unknown; rate_limits?: { seven_day?: unknown; five_hour?: unknown } } | null;
@@ -44,8 +49,8 @@ export function readingFrom(stdinText: string, now: Date): Reading {
     claude_code_version: typeof payload?.version === 'string' ? payload.version : 'unknown',
     fable_used_percent: 'unavailable',
   };
-  const sevenDay = windowFrom(payload?.rate_limits?.seven_day);
-  const fiveHour = windowFrom(payload?.rate_limits?.five_hour);
+  const sevenDay = windowFrom(payload?.rate_limits?.seven_day, now);
+  const fiveHour = windowFrom(payload?.rate_limits?.five_hour, now);
   if (sevenDay === null || sevenDay === 'absent' || fiveHour === null) {
     return { status: 'unavailable', unavailable_since: at, ...common };
   }
@@ -56,11 +61,19 @@ export function statusLine(reading: Reading): string {
   return reading.status === 'ok' ? `usage: 7d ${reading.seven_day.used_percent}%` : 'usage: unavailable';
 }
 
-/** Writes a uniquely named temp file and renames it into place, so a reader never sees half a file. */
+/**
+ * Writes a uniquely named temp file and renames it into place, so a reader never sees half a file,
+ * even with two sessions writing at once. A failed write or rename removes its temp file.
+ */
 export function writeReading(outDir: string, reading: Reading): void {
   const temp = path.join(outDir, `.${METER_FILE}.${randomUUID()}.tmp`);
-  fs.writeFileSync(temp, JSON.stringify(reading, null, 2) + '\n');
-  fs.renameSync(temp, path.join(outDir, METER_FILE));
+  try {
+    fs.writeFileSync(temp, JSON.stringify(reading, null, 2) + '\n');
+    fs.renameSync(temp, path.join(outDir, METER_FILE));
+  } catch (err) {
+    fs.rmSync(temp, { force: true });
+    throw err;
+  }
 }
 
 /** One status line call. Never throws: a failed write still returns the line, marked not written. */
