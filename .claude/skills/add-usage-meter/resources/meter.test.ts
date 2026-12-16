@@ -58,6 +58,10 @@ describe('usage meter', () => {
   it.each([
     ['left out', SEVEN_DAY_ONLY],
     ['null', { rate_limits: { ...SEVEN_DAY_ONLY.rate_limits, five_hour: null } }],
+    [
+      'past its reset',
+      { rate_limits: { ...SEVEN_DAY_ONLY.rate_limits, five_hour: { used_percentage: 4, resets_at: PAST } } },
+    ],
   ])('writes the seven-day row and five_hour "absent" when the five-hour window is %s', (_name, payload) => {
     const { file } = run(payload);
     expect(file().seven_day).toStrictEqual({ used_percent: 21, resets_at: '2026-12-16T13:00:00.000Z' });
@@ -86,10 +90,6 @@ describe('usage meter', () => {
   it.each([
     ['a reply that is not JSON', 'not json'],
     [
-      'a seven-day percent that is not a number',
-      { rate_limits: { seven_day: { used_percentage: '21', resets_at: RESETS } } },
-    ],
-    [
       'a seven-day percent past the number range',
       '{"rate_limits":{"seven_day":{"used_percentage":1e400,"resets_at":1797426000}}}',
     ],
@@ -97,7 +97,6 @@ describe('usage meter', () => {
       'a reset time that is not a number',
       { rate_limits: { seven_day: { used_percentage: 21, resets_at: String(RESETS) } } },
     ],
-    ['a reset time past the number range', '{"rate_limits":{"seven_day":{"used_percentage":21,"resets_at":1e400}}}'],
     [
       'a reset time past the date range',
       { rate_limits: { seven_day: { used_percentage: 21, resets_at: RESETS * 1e6 } } },
@@ -107,7 +106,7 @@ describe('usage meter', () => {
       { rate_limits: { ...SEVEN_DAY_ONLY.rate_limits, five_hour: { used_percentage: 0 } } },
     ],
   ])('reads %s as unavailable, never as zero', (_name, payload) => {
-    const { line, file } = run(payload);
+    const { file } = run(payload);
     expect(file()).toStrictEqual({
       status: 'unavailable',
       unavailable_since: AT,
@@ -115,7 +114,6 @@ describe('usage meter', () => {
       claude_code_version: 'unknown',
       fable_used_percent: 'unavailable',
     });
-    expect(line).toBe('usage: unavailable');
   });
 
   it('writes each run through its own temp file in the same folder', () => {

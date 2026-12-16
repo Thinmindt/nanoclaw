@@ -58,9 +58,10 @@ pnpm run build
 ```
 
 - `meter.test.ts` runs the script on hand-built payloads: both windows (extra payload fields must
-  not reach the file), the seven-day window alone, no `rate_limits`, a seven-day reset in the
-  past, unrecognized replies (not JSON, a string percent, numbers past their range, a window with
-  no reset time), two writes in a row, and a failed write.
+  not reach the file), the seven-day window alone, no `rate_limits`, a seven-day or five-hour
+  reset in the past, unrecognized replies (not JSON, a percent past its range, a string reset
+  time, a reset past what a date can hold, a window with no reset time), two writes in a row, and
+  a failed write.
 - `skill-sync.test.ts` fails if a file in `src/usage-meter/` and its copy in `resources/` differ.
   `resources/` is the canonical copy.
 
