@@ -16,19 +16,21 @@ writer is the owner's own session. The file is only as fresh as that session's l
 reader must treat an old file as unknown.
 
 - **The file,** `<out dir>/usage.json`, JSON with these fields only:
-  - `status`: `ok`, or `unavailable` when the payload has no seven-day window (before a session's
-    first prompt; an expired login is assumed to look the same) or a window is not in the shape
-    above. An unavailable reading carries no number, even if the last one was good.
+  - `status`: `ok`, or `unavailable` when the payload has no current seven-day window (before a
+    session's first prompt, an expired login is assumed to look the same, or its reset time has
+    passed) or a window is not in the shape above (finite numbers, a reset time a date can hold).
+    An unavailable reading carries no number, even if the last one was good.
   - `read_at`: when the script ran, from its own clock, never from the payload or a model.
   - `numbers_as_of` (ok only): when the numbers were read; the same as `read_at` on this route.
   - `unavailable_since` (unavailable only): when this run found no numbers.
   - `seven_day` (ok only): `{ "used_percent": <number>, "resets_at": "<ISO time>" }`.
-  - `five_hour` (ok only): the same shape, or `"absent"` when the payload has no such window. A
-    missing window is never written as zero.
+  - `five_hour` (ok only): the same shape, or `"absent"` when the payload has no such window, sets
+    it to null, or its reset time has passed. A missing window is never written as zero.
   - `fable_used_percent`: always `"unavailable"`; the status line payload has no per-model row.
   - `claude_code_version`: the payload's `version`, or `unknown`.
 - **The write:** a temp file with a unique name in the same folder, renamed into place, so a
-  reader never sees half a file.
+  reader never sees half a file, even with two sessions writing at once. A failed write removes
+  its temp file.
 - **The status line:** `usage: 7d 21%`, or `usage: unavailable`, with ` (not written)` when the
   write failed. The command exits 0 whatever the write does.
 - **Freshness:** a status line runs only when the session does something (start, a prompt, a
@@ -56,8 +58,9 @@ pnpm run build
 ```
 
 - `meter.test.ts` runs the script on hand-built payloads: both windows (extra payload fields must
-  not reach the file), the seven-day window alone, no `rate_limits`, three unrecognized replies,
-  and a failed write.
+  not reach the file), the seven-day window alone, no `rate_limits`, a seven-day reset in the
+  past, unrecognized replies (not JSON, a string percent, numbers past their range, a window with
+  no reset time), two writes in a row, and a failed write.
 - `skill-sync.test.ts` fails if a file in `src/usage-meter/` and its copy in `resources/` differ.
   `resources/` is the canonical copy.
 
@@ -81,9 +84,10 @@ ncl groups restart --id <group-id>
 
 ### 3. Point the owner's status line at it
 
-In the settings of the Claude Code that the owner runs interactively (`~/.claude/settings.json`),
-set the status line to run the script with absolute paths: the command runs from whatever folder
-the session is in.
+In the settings of the Claude Code that the owner runs interactively (`~/.claude/settings.json`,
+or the source it is generated from, if something generates it), set the status line to run the
+script with absolute paths: the command runs from whatever folder the session is in. This replaces
+any status line already set: write down its command first, so removing this skill can put it back.
 
 On Linux or macOS, on the same machine as the install:
 
@@ -122,6 +126,12 @@ cat <exports path>/usage-meter/usage.json
 status line shows `usage: 7d <n>%`. A fresh session before its first prompt shows
 `usage: unavailable` and writes `status: "unavailable"`.
 
+Then check the reading side: ask each reading agent to read the file where it mounts it
+(`/workspace/extra/exports/usage-meter/usage.json` through the exports root, or
+`/workspace/extra/usage-meter/usage.json` for a row added in step 2) and say its `read_at`. An
+agent that finds no file has no mount: look in the host log for `Additional mount REJECTED` with
+`usage-meter` in it, which names the reason.
+
 Optionally, tell the agents that read it, for example in their memory:
 
 > The owner's weekly usage is `usage-meter/usage.json`. It is unknown when `read_at` is older than
@@ -133,7 +143,7 @@ Optionally, tell the agents that read it, for example in their memory:
 - **The status line shows nothing:** run the command by hand with `echo '{}' |` in front of it. On
   Windows, `wsl.exe -l -v` shows whether the distro exists and runs.
 - **`(not written)`:** the folder is missing or not writable by `<user>`. Make it (step 2).
-- **Always `unavailable`:** the session has not sent a prompt yet, or the login has expired; or
+- **Always `unavailable`:** the session has not sent a prompt yet, the login may have expired, or
   the payload's `rate_limits` changed shape. Log the payload's key names (never its values) to see.
 - **`skill-sync.test.ts` fails:** make the same edit on both sides; `resources/` is the canonical
   copy.
