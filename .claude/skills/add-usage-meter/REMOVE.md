@@ -1,0 +1,25 @@
+# Remove: usage meter
+
+Every step is safe to re-run. The file already written stays; delete `<exports path>/usage-meter`
+by hand if you want it gone.
+
+## 1. Remove the status line
+
+Delete the `statusLine` entry that runs `dist/usage-meter/main.js` from the owner's Claude Code
+settings (`~/.claude/settings.json`).
+
+## 2. Remove the mounts
+
+For each agent given a row for the folder:
+
+```bash
+ncl groups config remove-mount --id <group-id> --host <exports path>/usage-meter --container usage-meter
+ncl groups restart --id <group-id>
+```
+
+## 3. Remove the copied files and rebuild
+
+```bash
+rm -rf src/usage-meter dist/usage-meter
+pnpm run build
+```
