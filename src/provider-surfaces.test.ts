@@ -561,7 +561,7 @@ describe('buildMounts agent surfaces', () => {
     expect(log.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ path: groupFile }));
   });
 
-  // Every spawn would fail the same way, so it must not ride the retry loop at warn level.
+  // Every spawn would fail the same way, so the failure is a configuration error, logged at error level.
   it('refuses the spawn as invalid when a planted folder cannot be removed', async () => {
     const ag = group('ag-doc-stuck', 'doc-stuck');
     await createAgentGroup(ag);
@@ -576,6 +576,29 @@ describe('buildMounts agent surfaces', () => {
     } finally {
       fs.chmodSync(locked, 0o755);
     }
+  });
+
+  // The seat runs while the host spawns, so it can plant a symlink again
+  // between the removal and the create; the host must not follow it.
+  it('refuses a symlink planted between removing the old entry and creating the mount point', async () => {
+    const ag = group('ag-doc-race', 'doc-race');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    const target = path.join(TEST_ROOT, 'race-target');
+    fs.mkdirSync(groupFile);
+    const rmSync = fs.rmSync;
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      rmSync(file, options);
+      fs.symlinkSync(target, file);
+    });
+    try {
+      await expect(spawnMounts(ag, 's1')).rejects.toMatchObject({ kind: 'spec-invalid' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(target)).toBe(false);
   });
 
   it('spawns over a read-only file at the mount point without replacing it', async () => {
