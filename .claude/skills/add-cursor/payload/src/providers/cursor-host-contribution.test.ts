@@ -57,11 +57,11 @@ function cursorMounts(mounts: readonly MountShape[]): MountShape[] {
     .map(({ containerPath, hostPath, readonly }) => ({ containerPath, hostPath, readonly }));
 }
 
-/** The mount set the pre-contract adapter produced: state dir first, then the composed doc. */
-function legacyCursorMounts(groupDir: string, cursorShared: string): MountShape[] {
+/** The pre-contract adapter's mount order: state dir first, then the composed doc. */
+function expectedCursorMounts(cursorShared: string, agentsMd: string): MountShape[] {
   return [
     { containerPath: '/home/node/.cursor', hostPath: cursorShared, readonly: false },
-    { containerPath: '/workspace/agent/AGENTS.md', hostPath: path.join(groupDir, 'AGENTS.md'), readonly: true },
+    { containerPath: '/workspace/agent/AGENTS.md', hostPath: agentsMd, readonly: true },
   ];
 }
 
@@ -149,7 +149,9 @@ describe('cursor host payload against real core', () => {
       expect(fs.existsSync(path.join(skillsDir, 'widget', 'SKILL.md'))).toBe(true);
     }
 
-    const agentsMd = fs.readFileSync(path.join(groupDir, 'AGENTS.md'), 'utf-8');
+    // Composed per session outside the group folder, whose AGENTS.md is only the mount point.
+    const agentsMdPath = path.join(DATA_DIR, 'v2-sessions', ag.id, '.project-doc', session.id, 'AGENTS.md');
+    const agentsMd = fs.readFileSync(agentsMdPath, 'utf-8');
     expect(agentsMd).toContain('MCP Server: tooling');
     expect(agentsMd).toContain('use the tooling server for builds');
     expect(agentsMd).toContain('# Native Runtime Skills');
@@ -158,7 +160,7 @@ describe('cursor host payload against real core', () => {
     expect(agentsMd).toContain('Do not use `.cursorrules` or `CLAUDE.md` or `CLAUDE.local.md` for memory.');
 
     const mounts = await buildMounts(ag, session, CONFIG, provider, contribution, surfaces);
-    expect(cursorMounts(mounts)).toEqual(legacyCursorMounts(groupDir, cursorShared));
+    expect(cursorMounts(mounts)).toEqual(expectedCursorMounts(cursorShared, agentsMdPath));
     const containerPaths = mounts.map((mount) => mount.containerPath);
     expect(containerPaths).not.toContain('/home/node/.claude');
     expect(containerPaths).not.toContain('/workspace/agent/CLAUDE.md');

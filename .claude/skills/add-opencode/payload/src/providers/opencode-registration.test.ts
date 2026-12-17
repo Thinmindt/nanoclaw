@@ -109,7 +109,11 @@ describe('OpenCode host payload', () => {
           .filter((mount) => surfacePaths.includes(mount.containerPath))
           .map(({ hostPath, containerPath, readonly }) => ({ hostPath, containerPath, readonly })),
       ).toEqual([
-        { hostPath: path.join(groupDir, 'CLAUDE.md'), containerPath: '/workspace/agent/CLAUDE.md', readonly: true },
+        {
+          hostPath: path.join(fixture.root, 'v2-sessions', group.id, '.project-doc', session.id, 'CLAUDE.md'),
+          containerPath: '/workspace/agent/CLAUDE.md',
+          readonly: true,
+        },
         {
           hostPath: path.join(fixture.root, 'v2-sessions', group.id, '.claude-shared'),
           containerPath: '/home/node/.claude',
