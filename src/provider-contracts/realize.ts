@@ -329,25 +329,32 @@ function prepareSpawnFile(
   if (!volume) throw new Error(`Provider prepared file references unknown volume '${file.volumeId}'`);
   const volumePath = providerStateVolumePath(volume, agentGroupId, sessionDirectory);
   const filePath = resolveWithinRoot(volumePath, file.relativePath);
-  if (file.prepare.operation === 'append-open-close') {
-    // O_NONBLOCK: the volume is container-writable, and a blocking open of a
-    // reader-less FIFO here would stall the host. It fails with ENXIO instead.
-    const { O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-    let fd: number;
-    try {
-      fd = fs.openSync(filePath, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
-    } catch (err) {
-      if (NOT_REGULAR_FILE_OPEN_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) {
-        throw notRegularSpawnFile(filePath, err);
-      }
-      throw err;
+  if (file.prepare.operation === 'append-open-close') appendOpenClose(filePath);
+}
+
+/**
+ * Create a regular file if missing, never truncating or replacing one: in a
+ * container-writable folder a symlink, FIFO or directory under the name is
+ * refused rather than followed.
+ */
+export function appendOpenClose(filePath: string): void {
+  // O_NONBLOCK: the folder is container-writable, and a blocking open of a
+  // reader-less FIFO here would stall the host. It fails with ENXIO instead.
+  const { O_APPEND, O_CREAT, O_WRONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  let fd: number;
+  try {
+    fd = fs.openSync(filePath, O_APPEND | O_CREAT | O_WRONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch (err) {
+    if (NOT_REGULAR_FILE_OPEN_ERRORS.has((err as NodeJS.ErrnoException).code ?? '')) {
+      throw notRegularSpawnFile(filePath, err);
     }
-    try {
-      // A FIFO that something already reads opens fine; refuse it all the same.
-      if (!fs.fstatSync(fd).isFile()) throw notRegularSpawnFile(filePath);
-    } finally {
-      fs.closeSync(fd);
-    }
+    throw err;
+  }
+  try {
+    // A FIFO that something already reads opens fine; refuse it all the same.
+    if (!fs.fstatSync(fd).isFile()) throw notRegularSpawnFile(filePath);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
