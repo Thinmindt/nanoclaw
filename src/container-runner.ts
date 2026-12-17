@@ -1184,12 +1184,7 @@ function ensureMountPoint(filePath: string, agentGroupId: string): void {
   if (existing?.isFile()) return;
   try {
     if (existing) {
-      const found = existing.isSymbolicLink() ? 'symlink' : existing.isDirectory() ? 'folder' : 'special file';
-      log.warn('Removing what a seat left at the project-document mount point', {
-        agentGroupId,
-        path: filePath,
-        found,
-      });
+      log.warn('Removing what a seat left at the project-document mount point', { agentGroupId, path: filePath });
       fs.rmSync(filePath, { recursive: true });
     }
     fs.closeSync(fs.openSync(filePath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
