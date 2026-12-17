@@ -500,6 +500,14 @@ describe('buildMounts agent surfaces', () => {
     expect(fs.existsSync(path.join(projectDocDir(ag.id, 's1'), 'CLAUDE.md'))).toBe(true);
   });
 
+  // The order wakeContainer uses: compose in resolveProviderContribution, then
+  // buildMounts with the realized surfaces, so buildMounts composes nothing.
+  async function spawnMounts(ag: AgentGroup, sessionId: string) {
+    const sess = session(sessionId, ag.id);
+    const resolved = await resolveProviderContribution(sess, ag, containerConfig());
+    return buildMounts(ag, sess, containerConfig(), resolved.provider, resolved.contribution, resolved.surfaces);
+  }
+
   // Each live container's read-only bind sits on the group's CLAUDE.md. A
   // rename over that file from the host detaches the bind in every other live
   // container of the group, leaving the file writable through the group mount.
@@ -509,19 +517,53 @@ describe('buildMounts agent surfaces', () => {
     await ensureContainerConfig(ag.id);
     await initGroupFilesystem(ag, {});
     const groupDir = path.join(GROUPS_DIR, ag.folder);
+    const groupFile = path.join(groupDir, 'CLAUDE.md');
+    // A live group's file still holds the text the old code last composed into it.
+    fs.writeFileSync(groupFile, 'composed before this change\n');
+    const read = (file: string) => ({ inode: fs.statSync(file).ino, bytes: fs.readFileSync(file) });
+    const groupBefore = read(groupFile);
 
-    const first = await buildMounts(ag, session('session-a', ag.id), containerConfig(), 'claude', {});
-    const files = [
-      path.join(groupDir, 'CLAUDE.md'),
-      first.find((m) => m.containerPath === '/workspace/agent/CLAUDE.md')!.hostPath,
-    ];
-    const read = () => files.map((file) => ({ inode: fs.statSync(file).ino, bytes: fs.readFileSync(file) }));
-    const before = read();
+    const first = await spawnMounts(ag, 'session-a');
+    const firstDoc = first.find((m) => m.containerPath === '/workspace/agent/CLAUDE.md')!.hostPath;
+    const firstBefore = read(firstDoc);
+    await spawnMounts(ag, 'session-b');
 
-    await buildMounts(ag, session('session-b', ag.id), containerConfig(), 'claude', {});
-
-    expect(read()).toEqual(before);
+    expect(read(groupFile)).toEqual(groupBefore);
+    expect(read(firstDoc)).toEqual(firstBefore);
     expect(fs.readdirSync(groupDir).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  // A container whose provider binds a different file name sees this one as a
+  // plain path on its read-write group mount, so its seat can replace it.
+  it('spawns over a symlink planted at the mount point without touching its target', async () => {
+    const ag = group('ag-doc-symlink', 'doc-symlink');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const target = path.join(TEST_ROOT, 'symlink-target');
+    fs.writeFileSync(target, 'not the group file\n');
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    fs.symlinkSync(target, groupFile);
+
+    await spawnMounts(ag, 's1');
+
+    expect(fs.lstatSync(groupFile).isFile()).toBe(true);
+    expect(fs.readFileSync(target, 'utf-8')).toBe('not the group file\n');
+  });
+
+  it('spawns over a read-only file at the mount point without replacing it', async () => {
+    const ag = group('ag-doc-readonly', 'doc-readonly');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    fs.writeFileSync(groupFile, 'composed before this change\n');
+    fs.chmodSync(groupFile, 0o444);
+    const inode = fs.statSync(groupFile).ino;
+
+    await spawnMounts(ag, 's1');
+
+    expect(fs.statSync(groupFile).ino).toBe(inode);
   });
 
   it('binds the composed document from a file no read-write mount reaches', async () => {
@@ -530,7 +572,7 @@ describe('buildMounts agent surfaces', () => {
     await ensureContainerConfig(ag.id);
     await initGroupFilesystem(ag, {});
 
-    const mounts = await buildMounts(ag, session('s1', ag.id), containerConfig(), 'claude', {});
+    const mounts = await spawnMounts(ag, 's1');
 
     const doc = mounts.find((m) => m.containerPath === '/workspace/agent/CLAUDE.md')!;
     expect(doc.readonly).toBe(true);

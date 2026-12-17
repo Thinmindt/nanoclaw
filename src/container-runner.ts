@@ -68,7 +68,6 @@ import './provider-contracts/index.js';
 import { getProviderHostContract } from './provider-contracts/registry.js';
 import { resolveProviderName } from './providers/provider-name.js';
 import {
-  appendOpenClose,
   providerStateVolumePath,
   realizeProviderSpawnSurfaces,
   syncSharedSkillLinks,
@@ -1174,6 +1173,19 @@ export async function resolveProviderContribution(
   return { provider, contribution: surfaces.contribution, surfaces };
 }
 
+/**
+ * Leave a regular file at `filePath` for the project document's bind to sit on.
+ * A regular file already there is kept as it is: live containers' binds sit on
+ * it, and replacing it would drop them. Anything else (a symlink, a pipe, a
+ * folder a seat left on its read-write group mount) carries no bind and goes.
+ */
+function ensureMountPoint(filePath: string): void {
+  const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (existing?.isFile()) return;
+  if (existing) fs.rmSync(filePath, { recursive: true, force: true });
+  fs.closeSync(fs.openSync(filePath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
+}
+
 export async function buildMounts(
   agentGroup: AgentGroup,
   session: Session,
@@ -1294,11 +1306,10 @@ export async function buildMounts(
   // dir, holding the full text of every instruction source. `container/CLAUDE.md`
   // is read on the host at compose time, so nothing needs it inside the container.
   // The source is the session's host-only file. The group's file of the same
-  // name is only the mount point: created when missing, never replaced, since
-  // replacing it would drop this bind in every other live container of the group.
+  // name is only the mount point (ensureMountPoint).
   if (projectDocument || defaultSurfaces) {
     const fileName = projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName;
-    appendOpenClose(path.join(groupDir, fileName));
+    ensureMountPoint(path.join(groupDir, fileName));
     const mount = {
       hostPath: path.join(docDir, fileName),
       containerPath: projectDocument?.containerPath ?? '/workspace/agent/CLAUDE.md',

@@ -29,7 +29,7 @@ vi.mock('../config.js', async (importOriginal) => ({
   GROUPS_DIR: `${process.env.TEST_TMP}/nanoclaw-codex-host-contribution-test/groups`,
 }));
 
-import { buildMounts } from '../container-runner.js';
+import { buildMounts, resolveProviderContribution } from '../container-runner.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../db/index.js';
 import { ensureContainerConfig, updateContainerConfigJson } from '../db/container-configs.js';
 import { getProviderContainerConfig } from './provider-container-registry.js';
@@ -199,22 +199,15 @@ describe('codex host contribution against real core', () => {
       additionalMounts: [],
       skills: [],
     };
-    const context = {
-      sessionDir: path.join(DATA_DIR, 'v2-sessions', ag.id, session.id),
-      agentGroupId: ag.id,
-      groupDir,
-      selectedSkills: [],
-      hostEnv: process.env,
-      coreOwnsProviderSurfaces: true as const,
-    };
+    // The order wakeContainer uses: compose here, then buildMounts with the realized surfaces.
+    const resolved = await resolveProviderContribution(session, ag, { ...config, provider: 'codex' });
+    expect(resolved.contribution).toEqual({});
 
-    const contribution = await getProviderContainerConfig('codex')!(context);
-    expect(contribution).toEqual({});
-
-    const mounts = await buildMounts(ag, session, config, 'codex', contribution);
+    const mounts = await buildMounts(ag, session, config, resolved.provider, resolved.contribution, resolved.surfaces);
     expect(mounts.filter((mount) => mount.containerPath === '/home/node/.codex')).toHaveLength(1);
     const agentsMd = mounts.filter((mount) => mount.containerPath === '/workspace/agent/AGENTS.md');
     expect(agentsMd).toHaveLength(1);
+    expect(fs.readFileSync(agentsMd[0].hostPath, 'utf-8')).toMatch(/^<!-- Composed at spawn/);
     // A read-write mount over the composed file would let the seat edit what it runs under.
     for (const rw of mounts.filter((mount) => !mount.readonly)) {
       expect(
