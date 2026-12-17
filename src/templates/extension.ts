@@ -14,6 +14,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { listProviderHostContracts } from '../provider-contracts/index.js';
 import { readTasks, type TemplateTask } from './tasks.js';
 
 export const NANOCLAW_EXTENSION_NS = 'ai.nanoco.nanoclaw';
@@ -93,10 +94,11 @@ function readContextExtras(contextDir: string): { name: string; content: string 
     .map((f) => f.split(path.sep).join('/'))
     .filter((f) => f.endsWith('.md') && f !== 'instructions.md' && fs.lstatSync(path.join(contextDir, f)).isFile())
     .sort();
-  // Stamping and restamp remove and rewrite each extra in the group folder. The
-  // group's project-document file is where live containers' read-only binds sit,
-  // and replacing it would drop them.
-  const clash = names.find((name) => name === 'CLAUDE.md' || name === 'AGENTS.md');
+  // Stamping and restamp remove and rewrite each extra in the group folder. A
+  // provider's project-document file there is where live containers' read-only
+  // binds sit, and replacing it would drop them.
+  const docNames = new Set(listProviderHostContracts().map((contract) => contract.projectDocument?.fileName));
+  const clash = names.find((name) => docNames.has(name));
   if (clash) throw new Error(`${NANOCLAW_EXTENSION_NS}/context/${clash} would replace the composed project document`);
   return names.map((name) => ({ name, content: fs.readFileSync(path.join(contextDir, name), 'utf-8') }));
 }
