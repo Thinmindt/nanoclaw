@@ -3,10 +3,22 @@ import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { PROVIDER_HOST_CONTRACT_SEAM_VERSION, registerProviderHostContract } from '../provider-contracts/index.js';
 import { NANOCLAW_EXTENSION_NS } from './extension.js';
 import { MCP_SCHEMA_URL, PLUGIN_SCHEMA_URL } from './manifest.js';
 import { parseTemplate } from './parse.js';
 import { readPluginSkills } from './skills.js';
+
+// A provider added later, whose project document has a name of its own.
+registerProviderHostContract('parse-test-gemini', {
+  seamVersion: PROVIDER_HOST_CONTRACT_SEAM_VERSION,
+  projectDocument: { fileName: 'GEMINI.md', containerPath: '/workspace/agent/GEMINI.md', mountClass: 'group-state' },
+  stateVolumes: [],
+  skillBackings: [],
+  skillViews: [],
+  files: [],
+  commands: { nativeAdmin: [], nativeFiltered: [] },
+});
 
 let dir: string;
 
@@ -97,6 +109,16 @@ describe('parseTemplate', () => {
     expect(tpl.tasks).toEqual([]);
     expect(tpl.skills.map((s) => s.name)).toEqual(['greet']);
     expect(tpl.report).toEqual([]);
+  });
+
+  // A restamp removes and rewrites each context extra in the group folder; on
+  // a provider's project-document name that would replace the file a live
+  // container's read-only bind sits on.
+  it.each(['CLAUDE.md', 'AGENTS.md', 'GEMINI.md'])('refuses a context extra named %s', (name) => {
+    writeManifest();
+    write(`${NANOCLAW_EXTENSION_NS}/context/${name}`, '# Mine');
+
+    expect(() => parseTemplate(dir)).toThrow(`${NANOCLAW_EXTENSION_NS}/context/${name}`);
   });
 
   it('emits the migration error for the pre-plugin template layout', () => {

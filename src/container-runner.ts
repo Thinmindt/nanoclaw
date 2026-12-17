@@ -28,7 +28,7 @@ import { CONTAINER_PLUGINS_DIR, materializeContainerJson } from './container-con
 import { getAllContainerConfigs, getContainerConfig } from './db/container-configs.js';
 import { updateContainerConfigScalars } from './db/container-configs.js';
 import { CONTAINER_RUNTIME_BIN } from './container-runtime.js';
-import { composeGroupProjectDoc, DEFAULT_PROJECT_DOC } from './project-doc-compose.js';
+import { composeSessionProjectDoc, DEFAULT_PROJECT_DOC } from './project-doc-compose.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import {
   getLiveHostInstance,
@@ -86,6 +86,7 @@ import {
   heartbeatPath,
   markContainerRunning,
   markContainerStopped,
+  projectDocDir,
   sessionContextPath,
   sessionDir,
   writeSessionContext,
@@ -1165,10 +1166,34 @@ export async function resolveProviderContribution(
     context.selectedSkills,
     {
       legacyOverlay: () => Promise.resolve(fn?.({ ...context, coreOwnsProviderSurfaces: true as const }) ?? {}),
-      composeProjectDocument: (spec) => composeGroupProjectDoc(agentGroup, context.groupDir, spec),
+      composeProjectDocument: (spec) =>
+        composeSessionProjectDoc(agentGroup, context.groupDir, spec, projectDocDir(agentGroup.id, session.id)),
     },
   );
   return { provider, contribution: surfaces.contribution, surfaces };
+}
+
+/**
+ * Leave a regular file at `filePath` for the project document's bind to sit on.
+ * A regular file already there is kept as it is: live containers' binds sit on
+ * it, and replacing it would drop them. Anything else (a symlink, a pipe, a
+ * folder a seat left on its read-write group mount) carries no bind and goes.
+ */
+function ensureMountPoint(filePath: string, agentGroupId: string): void {
+  const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
+  if (existing?.isFile()) return;
+  try {
+    if (existing) {
+      log.warn('Removing what a seat left at the project-document mount point', { agentGroupId, path: filePath });
+      fs.rmSync(filePath, { recursive: true });
+    }
+    fs.closeSync(fs.openSync(filePath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
+  } catch (err) {
+    // Every later spawn would fail the same way, so this is not a transient fault.
+    throw specInvalid(
+      `${filePath} cannot be made the project-document mount point (${(err as Error).message}); remove it`,
+    );
+  }
 }
 
 export async function buildMounts(
@@ -1189,6 +1214,7 @@ export async function buildMounts(
   const groupDir = path.resolve(GROUPS_DIR, agentGroup.folder);
   const claudeDir = path.join(DATA_DIR, 'v2-sessions', agentGroup.id, '.claude-shared');
   const sessDir = sessionDir(agentGroup.id, session.id);
+  const docDir = projectDocDir(agentGroup.id, session.id);
   const projectDocument = contract?.projectDocument;
   let lateProjectDocumentMount: VolumeMount | undefined;
   const lateStateVolumeMounts = new Map<string, VolumeMount>();
@@ -1205,7 +1231,7 @@ export async function buildMounts(
       {
         legacyOverlay: async () => providerContribution,
         composeProjectDocument: (spec) =>
-          composeGroupProjectDoc(agentGroup, groupDir, spec, selectedSkillNames(containerConfig)),
+          composeSessionProjectDoc(agentGroup, groupDir, spec, docDir, selectedSkillNames(containerConfig)),
       },
     );
     skillBackingPaths = providerSurfaces.skillBackingPaths;
@@ -1214,7 +1240,13 @@ export async function buildMounts(
 
     // Compose CLAUDE.md fresh every spawn: every instruction source inlined
     // into one flat file. See `project-doc-compose.ts`.
-    await composeGroupProjectDoc(agentGroup, groupDir, DEFAULT_PROJECT_DOC, selectedSkillNames(containerConfig));
+    await composeSessionProjectDoc(
+      agentGroup,
+      groupDir,
+      DEFAULT_PROJECT_DOC,
+      docDir,
+      selectedSkillNames(containerConfig),
+    );
   }
 
   const mounts: VolumeMount[] = [];
@@ -1283,10 +1315,13 @@ export async function buildMounts(
   // The composed project document — one nested RO mount on top of the RW group
   // dir, holding the full text of every instruction source. `container/CLAUDE.md`
   // is read on the host at compose time, so nothing needs it inside the container.
-  const composedProjectDocument = path.join(groupDir, projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName);
-  if ((projectDocument || defaultSurfaces) && fs.existsSync(composedProjectDocument)) {
+  // The source is the session's host-only file. The group's file of the same
+  // name is only the mount point (ensureMountPoint).
+  if (projectDocument || defaultSurfaces) {
+    const fileName = projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName;
+    ensureMountPoint(path.join(groupDir, fileName), agentGroup.id);
     const mount = {
-      hostPath: composedProjectDocument,
+      hostPath: path.join(docDir, fileName),
       containerPath: projectDocument?.containerPath ?? '/workspace/agent/CLAUDE.md',
       readonly: true,
       mountClass: projectDocument?.mountClass ?? 'group-state',

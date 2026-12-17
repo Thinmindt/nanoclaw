@@ -20,6 +20,7 @@ vi.mock('./config.js', async () => {
 import {
   destroySessionMailbox,
   initSessionFolder,
+  projectDocDir,
   sessionContextPath,
   sessionDir,
   withMailboxSession,
@@ -81,6 +82,15 @@ describe('withMailboxSession', () => {
     expect(fs.existsSync(inboundDbPath(AG, SESS))).toBe(false);
     expect(fs.existsSync(outboundDbPath(AG, SESS))).toBe(false);
     expect(fs.readFileSync(workspaceFile, 'utf8')).toBe('keep');
+  });
+
+  it("removes the session's composed project document", async () => {
+    fs.mkdirSync(projectDocDir(AG, SESS), { recursive: true });
+    fs.writeFileSync(path.join(projectDocDir(AG, SESS), 'CLAUDE.md'), 'composed');
+
+    await destroySessionMailbox(AG, SESS);
+
+    expect(fs.existsSync(projectDocDir(AG, SESS))).toBe(false);
   });
 });
 

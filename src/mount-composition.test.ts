@@ -24,7 +24,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 // under test; every path it would write is created below instead.
 vi.mock('./project-doc-compose.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./project-doc-compose.js')>()),
-  composeGroupProjectDoc: vi.fn(),
+  composeSessionProjectDoc: vi.fn(),
 }));
 vi.mock('./log.js', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
@@ -60,7 +60,6 @@ beforeAll(() => {
   fs.mkdirSync(claudeShared, { recursive: true });
   fs.mkdirSync(path.join(groupDir, 'plugins'), { recursive: true });
   fs.writeFileSync(path.join(groupDir, 'container.json'), '{}');
-  fs.writeFileSync(path.join(groupDir, 'CLAUDE.md'), '# composed\n');
 });
 
 afterAll(() => {

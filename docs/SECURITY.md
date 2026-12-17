@@ -43,7 +43,7 @@ spawn. For the default (Claude) provider these are:
 | `/mailbox` | `data/v2-sessions/<group>/.inbound/<session>/` | RO | `inbound.db`: what the seat receives, which it cannot write |
 | `/workspace/agent` | `groups/<folder>/` | RW | Agent working files, standing instructions, and shared memory tree |
 | `/workspace/agent/container.json` | group `container.json` | RO | Container config — readable, not writable |
-| `/workspace/agent/CLAUDE.md` | composed `CLAUDE.md` | RO | The complete project document, every instruction source inlined; regenerated every spawn |
+| `/workspace/agent/CLAUDE.md` | `data/v2-sessions/<group>/.project-doc/<session>/CLAUDE.md` | RO | The complete project document, every instruction source inlined; regenerated every spawn into this host-only file, never into the group folder |
 | `/home/node/.claude` | `data/v2-sessions/<group>/.claude-shared/` | RW | Claude state, settings, skill symlinks |
 | `/app/src` | `container/agent-runner/src/` | RO | Shared agent-runner source (same for all groups) |
 | `/app/skills` | `container/skills/` | RO | Shared container skills |
@@ -51,7 +51,9 @@ spawn. For the default (Claude) provider these are:
 
 The config mounts (`container.json`, `CLAUDE.md`, `plugins/`) are
 **nested read-only mounts on top of the read-write group dir** — the agent can
-read its config but cannot modify it. The project root is **never mounted**: the
+read its config but cannot modify it. The host never renames or removes a file
+or folder one of them sits on: that would drop the bind in every other live
+container of the group and leave the path writable through the group dir. The project root is **never mounted**: the
 container only ever sees the paths above plus any provider-contributed mounts
 (e.g. an OpenCode XDG dir). Host application source (`src/`, `dist/`,
 `package.json`) is not reachable.

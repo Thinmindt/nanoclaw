@@ -152,8 +152,8 @@ selected group:
    `groups/<group-folder>/instructions.prepend.md`:
    replace an existing `<!-- tavily-upgrade:start -->` to
    `<!-- tavily-upgrade:end -->` block in place, append otherwise. Do not write
-   into `groups/<group-folder>/CLAUDE.md`; it is regenerated at spawn and
-   appended blocks are lost.
+   into `groups/<group-folder>/CLAUDE.md`; it is only the mount point of the
+   composed document, so the agent never sees what is written there.
 4. Have the operator open the composed deeplink once and confirm the create
    dialog loads with host `mcp.tavily.com` prefilled. If they supplied a public
    URL while `APP_URL` was a loopback address, suggest setting the public URL in

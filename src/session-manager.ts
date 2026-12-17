@@ -40,6 +40,14 @@ export function sessionContextPath(agentGroupId: string, sessionId: string): str
   return path.join(DATA_DIR, 'v2-sessions', agentGroupId, '.context', `${sessionId}.json`);
 }
 
+/**
+ * Host-only folder for the session's composed project document, which is bound
+ * read-only over the group's copy. No read-write mount reaches it.
+ */
+export function projectDocDir(agentGroupId: string, sessionId: string): string {
+  return path.join(DATA_DIR, 'v2-sessions', agentGroupId, '.project-doc', sessionId);
+}
+
 /** Materialize the immutable context the runner receives at startup. */
 export function writeSessionContext(agentGroupId: string, sessionId: string, mailbox: unknown): void {
   const contextPath = sessionContextPath(agentGroupId, sessionId);
@@ -222,6 +230,7 @@ export function initSessionFolder(agentGroupId: string, sessionId: string): void
 export async function destroySessionMailbox(agentGroupId: string, sessionId: string): Promise<void> {
   await getAgentMailbox().destroy(mailboxKey(agentGroupId, sessionId));
   fs.rmSync(sessionContextPath(agentGroupId, sessionId), { force: true });
+  fs.rmSync(projectDocDir(agentGroupId, sessionId), { recursive: true, force: true });
 }
 
 /**

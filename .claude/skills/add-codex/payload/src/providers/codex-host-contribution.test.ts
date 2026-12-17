@@ -8,7 +8,7 @@
  * This is what catches core drift that typecheck can't: the
  * DATA_DIR/v2-sessions/<id>/.codex-shared session layout, the
  * getAgentGroup/getContainerConfig reads, the mcp_servers JSON shape consumed
- * by composeGroupAgentsMd, and the mount set buildMounts assembles for a
+ * by the composed AGENTS.md, and the mount set buildMounts assembles for a
  * surfaces-providing provider. (codex-registration.test.ts only guards that
  * the name is registered; provider-surfaces.test.ts drives a FAKE provider to
  * test the seam itself.)
@@ -29,10 +29,11 @@ vi.mock('../config.js', async (importOriginal) => ({
   GROUPS_DIR: `${process.env.TEST_TMP}/nanoclaw-codex-host-contribution-test/groups`,
 }));
 
-import { buildMounts } from '../container-runner.js';
+import { buildMounts, resolveProviderContribution } from '../container-runner.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../db/index.js';
 import { ensureContainerConfig, updateContainerConfigJson } from '../db/container-configs.js';
 import { getProviderContainerConfig } from './provider-container-registry.js';
+import { projectDocDir } from '../session-manager.js';
 import './index.js'; // the real host provider barrel
 import type { ContainerConfig } from '../container-config.js';
 import type { AgentGroup, Session } from '../types.js';
@@ -56,13 +57,13 @@ function codexMounts(mounts: readonly MountShape[]): MountShape[] {
     .map(({ containerPath, hostPath, readonly }) => ({ containerPath, hostPath, readonly }));
 }
 
-function expectedCodexMounts(groupDir: string, codexShared: string): MountShape[] {
+function expectedCodexMounts(groupDir: string, codexShared: string, agentsMd: string): MountShape[] {
   const agentsDir = path.join(groupDir, '.agents');
   return [
     { containerPath: '/home/node/.codex', hostPath: codexShared, readonly: false },
     { containerPath: '/workspace/agent/.agents', hostPath: agentsDir, readonly: true },
     { containerPath: '/home/node/.agents', hostPath: agentsDir, readonly: true },
-    { containerPath: '/workspace/agent/AGENTS.md', hostPath: path.join(groupDir, 'AGENTS.md'), readonly: true },
+    { containerPath: '/workspace/agent/AGENTS.md', hostPath: agentsMd, readonly: true },
   ];
 }
 
@@ -112,11 +113,6 @@ describe('codex host contribution against real core', () => {
     const codexMount = contribution.mounts?.find((m) => m.containerPath === '/home/node/.codex');
     expect(codexMount).toMatchObject({ hostPath: codexShared, readonly: false });
 
-    // AGENTS.md composed from the real DB row — MCP instructions included.
-    const agentsMd = fs.readFileSync(path.join(groupDir, 'AGENTS.md'), 'utf-8');
-    expect(agentsMd).toContain('MCP Server: tooling');
-    expect(agentsMd).toContain('use the tooling server for builds');
-
     // The full mount set: codex surfaces in, default claude surfaces out.
     const session = { id: 'session-1', agent_group_id: ag.id } as Session;
     const config: ContainerConfig = {
@@ -127,11 +123,17 @@ describe('codex host contribution against real core', () => {
     };
     const mounts = await buildMounts(ag, session, config, 'codex', contribution);
     const containerPaths = mounts.map((m) => m.containerPath);
-    // The same four codex mounts on either core generation; only their order
-    // differs (the contract core realizes declared surfaces first), so the set
-    // is asserted here and the order in the contract-core test below.
-    expect(byContainerPath(codexMounts(mounts))).toEqual(byContainerPath(expectedCodexMounts(groupDir, codexShared)));
+    const agentsMdPath = path.join(projectDocDir(ag.id, session.id), 'AGENTS.md');
+    // The set is asserted here and the order in the contract-core test below.
+    expect(byContainerPath(codexMounts(mounts))).toEqual(
+      byContainerPath(expectedCodexMounts(groupDir, codexShared, agentsMdPath)),
+    );
     expect(containerPaths).not.toContain('/home/node/.claude');
+
+    // AGENTS.md composed from the real DB row — MCP instructions included.
+    const agentsMd = fs.readFileSync(agentsMdPath, 'utf-8');
+    expect(agentsMd).toContain('MCP Server: tooling');
+    expect(agentsMd).toContain('use the tooling server for builds');
   });
 
   newCoreIt('orders the declared codex surfaces ahead of the composed AGENTS.md', async () => {
@@ -155,7 +157,9 @@ describe('codex host contribution against real core', () => {
     };
     const mounts = await buildMounts(ag, session, config, 'codex', contribution);
     const codexShared = path.join(DATA_DIR, 'v2-sessions', ag.id, '.codex-shared');
-    expect(codexMounts(mounts)).toEqual(expectedCodexMounts(groupDir, codexShared));
+    expect(codexMounts(mounts)).toEqual(
+      expectedCodexMounts(groupDir, codexShared, path.join(projectDocDir(ag.id, session.id), 'AGENTS.md')),
+    );
   });
 
   it('mirrors per-group template skills from the Claude plane into .agents/skills', async () => {
@@ -195,21 +199,22 @@ describe('codex host contribution against real core', () => {
       additionalMounts: [],
       skills: [],
     };
-    const context = {
-      sessionDir: path.join(DATA_DIR, 'v2-sessions', ag.id, session.id),
-      agentGroupId: ag.id,
-      groupDir,
-      selectedSkills: [],
-      hostEnv: process.env,
-      coreOwnsProviderSurfaces: true as const,
-    };
+    // The order wakeContainer uses: compose here, then buildMounts with the realized surfaces.
+    const resolved = await resolveProviderContribution(session, ag, { ...config, provider: 'codex' });
+    expect(resolved.contribution).toEqual({});
 
-    const contribution = await getProviderContainerConfig('codex')!(context);
-    expect(contribution).toEqual({});
-
-    const mounts = await buildMounts(ag, session, config, 'codex', contribution);
+    const mounts = await buildMounts(ag, session, config, resolved.provider, resolved.contribution, resolved.surfaces);
     expect(mounts.filter((mount) => mount.containerPath === '/home/node/.codex')).toHaveLength(1);
-    expect(mounts.filter((mount) => mount.containerPath === '/workspace/agent/AGENTS.md')).toHaveLength(1);
+    const agentsMd = mounts.filter((mount) => mount.containerPath === '/workspace/agent/AGENTS.md');
+    expect(agentsMd).toHaveLength(1);
+    expect(fs.readFileSync(agentsMd[0].hostPath, 'utf-8')).toMatch(/^<!-- Composed at spawn/);
+    // A read-write mount over the composed file would let the seat edit what it runs under.
+    for (const rw of mounts.filter((mount) => !mount.readonly)) {
+      expect(
+        path.relative(rw.hostPath, agentsMd[0].hostPath),
+        `${agentsMd[0].hostPath} is under ${rw.hostPath}`,
+      ).toMatch(/^\.\./);
+    }
     for (const destination of ['/workspace/agent/.agents', '/home/node/.agents']) {
       expect(mounts.find((mount) => mount.containerPath === destination)?.hostPath).toBe(
         path.join(groupDir, '.agents'),

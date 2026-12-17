@@ -230,7 +230,7 @@ Key files:
 - `src/channels/` — channel adapter infra and the built-in terminal channel (`cli`); other adapters are installed via `/add-<channel>` skills
 - `src/providers/` — host-side provider config (`claude` baked in; others via skills)
 - `container/agent-runner/` — Bun agent-runner: poll loop, MCP tools, provider abstraction
-- `groups/<folder>/` — per-agent-group memory and working files (its instructions file and `container.json` are rewritten at each spawn)
+- `groups/<folder>/` — per-agent-group memory and working files (`container.json` is rewritten at each spawn; the instructions file there is only the mount point of the read-only composed copy in `data/v2-sessions/<id>/.project-doc/<session>/`)
 
 ## FAQ
 

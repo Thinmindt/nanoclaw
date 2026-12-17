@@ -50,6 +50,7 @@ import {
   type ProviderHostContract,
 } from './provider-contracts/registry.js';
 import { registerProviderContainerConfig } from './providers/provider-container-registry.js';
+import { projectDocDir } from './session-manager.js';
 import type { ContainerConfig } from './container-config.js';
 import type { AgentGroup, Session } from './types.js';
 
@@ -410,8 +411,8 @@ describe('buildMounts agent surfaces', () => {
       mounts.map((mount) => ({ ...mount, hostPath: normalize(mount.hostPath), scope: normalize(mount.scope ?? '') }));
 
     expect(normalizeMounts(declaredMounts)).toEqual(normalizeMounts(legacyMounts));
-    expect(fs.readFileSync(path.join(GROUPS_DIR, declared.folder, 'CLAUDE.md'), 'utf-8')).toBe(
-      fs.readFileSync(path.join(GROUPS_DIR, legacy.folder, 'CLAUDE.md'), 'utf-8'),
+    expect(fs.readFileSync(path.join(projectDocDir(declared.id, 'declared-session'), 'CLAUDE.md'), 'utf-8')).toBe(
+      fs.readFileSync(path.join(projectDocDir(legacy.id, 'legacy-session'), 'CLAUDE.md'), 'utf-8'),
     );
 
     for (const ag of [declared, legacy]) {
@@ -483,7 +484,7 @@ describe('buildMounts agent surfaces', () => {
 
     const byContainerPath = new Map(mounts.map((m) => [m.containerPath, m]));
     expect(byContainerPath.get('/workspace/agent/CLAUDE.md')).toMatchObject({
-      hostPath: path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md'),
+      hostPath: path.join(projectDocDir(ag.id, 's1'), 'CLAUDE.md'),
       readonly: true,
     });
     expect(byContainerPath.get('/home/node/.claude')).toMatchObject({
@@ -496,7 +497,138 @@ describe('buildMounts agent surfaces', () => {
         .map((mount) => mount.containerPath),
     ).toEqual(['/workspace/agent/CLAUDE.md', '/home/node/.claude']);
     // Composer ran: the generated project doc exists on disk.
-    expect(fs.existsSync(path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md'))).toBe(true);
+    expect(fs.existsSync(path.join(projectDocDir(ag.id, 's1'), 'CLAUDE.md'))).toBe(true);
+  });
+
+  // The order wakeContainer uses: compose in resolveProviderContribution, then
+  // buildMounts with the realized surfaces, so buildMounts composes nothing.
+  async function spawnMounts(ag: AgentGroup, sessionId: string) {
+    const sess = session(sessionId, ag.id);
+    const resolved = await resolveProviderContribution(sess, ag, containerConfig());
+    return buildMounts(ag, sess, containerConfig(), resolved.provider, resolved.contribution, resolved.surfaces);
+  }
+
+  // Each live container's read-only bind sits on the group's CLAUDE.md. A
+  // rename over that file from the host detaches the bind in every other live
+  // container of the group, leaving the file writable through the group mount.
+  it('composes for a second session without replacing the group file or the first session file', async () => {
+    const ag = group('ag-doc-second-spawn', 'doc-second-spawn');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const groupDir = path.join(GROUPS_DIR, ag.folder);
+    const groupFile = path.join(groupDir, 'CLAUDE.md');
+    // A live group's file still holds the text the old code last composed into it.
+    fs.writeFileSync(groupFile, 'composed before this change\n');
+    const read = (file: string) => ({ inode: fs.statSync(file).ino, bytes: fs.readFileSync(file) });
+    const groupBefore = read(groupFile);
+
+    const first = await spawnMounts(ag, 'session-a');
+    const firstDoc = first.find((m) => m.containerPath === '/workspace/agent/CLAUDE.md')!.hostPath;
+    const firstBefore = read(firstDoc);
+    await spawnMounts(ag, 'session-b');
+
+    expect(read(groupFile)).toEqual(groupBefore);
+    expect(read(firstDoc)).toEqual(firstBefore);
+    expect(fs.readdirSync(groupDir).filter((name) => name.includes('.tmp-'))).toEqual([]);
+  });
+
+  // A container whose provider binds a different file name sees this one as a
+  // plain path on its read-write group mount, so its seat can replace it.
+  it.each([
+    ['symlink', (file: string, target: string) => fs.symlinkSync(target, file)],
+    [
+      'folder',
+      (file: string) => {
+        fs.mkdirSync(file);
+        fs.writeFileSync(path.join(file, 'note.md'), 'a seat file\n');
+      },
+    ],
+  ])('spawns over a %s planted at the mount point without touching what it points at', async (kind, plant) => {
+    const ag = group(`ag-doc-planted-${kind}`, `doc-planted-${kind}`);
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const target = path.join(TEST_ROOT, `planted-target-${kind}`);
+    fs.writeFileSync(target, 'not the group file\n');
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    plant(groupFile, target);
+
+    await spawnMounts(ag, 's1');
+
+    expect(fs.lstatSync(groupFile).isFile()).toBe(true);
+    expect(fs.readFileSync(target, 'utf-8')).toBe('not the group file\n');
+    expect(log.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ path: groupFile }));
+  });
+
+  // Every spawn would fail the same way, so the failure is a configuration error, logged at error level.
+  it('refuses the spawn as invalid when a planted folder cannot be removed', async () => {
+    const ag = group('ag-doc-stuck', 'doc-stuck');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const locked = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md', 'locked');
+    fs.mkdirSync(locked, { recursive: true });
+    fs.writeFileSync(path.join(locked, 'note.md'), 'a seat file\n');
+    fs.chmodSync(locked, 0o555);
+    try {
+      await expect(spawnMounts(ag, 's1')).rejects.toMatchObject({ kind: 'spec-invalid' });
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
+
+  // The seat runs while the host spawns, so it can plant a symlink again
+  // between the removal and the create; the host must not follow it.
+  it('refuses a symlink planted between removing the old entry and creating the mount point', async () => {
+    const ag = group('ag-doc-race', 'doc-race');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    const target = path.join(TEST_ROOT, 'race-target');
+    fs.mkdirSync(groupFile);
+    const rmSync = fs.rmSync;
+    const spy = vi.spyOn(fs, 'rmSync').mockImplementation((file, options) => {
+      rmSync(file, options);
+      fs.symlinkSync(target, file);
+    });
+    try {
+      await expect(spawnMounts(ag, 's1')).rejects.toMatchObject({ kind: 'spec-invalid' });
+    } finally {
+      spy.mockRestore();
+    }
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
+  it('spawns over a read-only file at the mount point without replacing it', async () => {
+    const ag = group('ag-doc-readonly', 'doc-readonly');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
+    fs.writeFileSync(groupFile, 'composed before this change\n');
+    fs.chmodSync(groupFile, 0o444);
+    const inode = fs.statSync(groupFile).ino;
+
+    await spawnMounts(ag, 's1');
+
+    expect(fs.statSync(groupFile).ino).toBe(inode);
+  });
+
+  it('binds the composed document from a file no read-write mount reaches', async () => {
+    const ag = group('ag-doc-reach', 'doc-reach');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+
+    const mounts = await spawnMounts(ag, 's1');
+
+    const doc = mounts.find((m) => m.containerPath === '/workspace/agent/CLAUDE.md')!;
+    expect(doc.readonly).toBe(true);
+    for (const rw of mounts.filter((m) => !m.readonly)) {
+      expect(path.relative(rw.hostPath, doc.hostPath), `${doc.hostPath} is under ${rw.hostPath}`).toMatch(/^\.\./);
+    }
   });
 
   it('suppresses the default surfaces and keeps contributed mounts for a surfaces-providing provider', async () => {
@@ -522,7 +654,7 @@ describe('buildMounts agent surfaces', () => {
     expect(containerPaths).not.toContain('/home/node/.claude');
     expect(containerPaths).not.toContain('/workspace/agent/CLAUDE.md');
     // Composer did NOT run for this group.
-    expect(fs.existsSync(path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md'))).toBe(false);
+    expect(fs.existsSync(projectDocDir(ag.id, 's2'))).toBe(false);
     // Core mounts and the provider's own contribution are intact.
     expect(containerPaths).toContain('/workspace');
     expect(containerPaths).toContain('/workspace/agent');
