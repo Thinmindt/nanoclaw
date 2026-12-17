@@ -1,7 +1,7 @@
 /**
  * Project-document composition for agent groups.
  *
- * One flat file per group: standing instructions, the provider's base document,
+ * One flat file per session, from the group's sources: standing instructions, the provider's base document,
  * its pointer blocks, and one section per enabled capability. Every source is
  * read here, on the host, and written out as text.
  *
@@ -69,7 +69,7 @@ export interface ProviderInstructionFacts {
 
 /** Everything that differs between providers. The composition itself does not. */
 export interface ProjectDocSpec {
-  /** File written into the group directory, e.g. `CLAUDE.md`. */
+  /** The document's file name, e.g. `CLAUDE.md`, both composed and as the agent sees it. */
   fileName: string;
   /** Provider variables for the canonical instruction template. */
   instructions?: ProviderInstructionFacts;
@@ -160,8 +160,12 @@ const MCP_TOOLS_HOST_SUBPATH = path.join('container', 'agent-runner', 'src', 'mc
 const SKILLS_HOST_SUBPATH = path.join('container', 'skills');
 
 /**
- * Regenerate `groups/<folder>/<spec.fileName>` from every instruction source
- * the group has switched on. Deterministic: same inputs, same file.
+ * Regenerate `<outputDir>/<spec.fileName>` from every instruction source the
+ * group has switched on. Deterministic: same inputs, same file.
+ *
+ * Never writes into `groupDir`: the group's copy of the file is where each
+ * live container's read-only bind sits, and replacing it from the host drops
+ * that bind in every other live container of the group.
  *
  * Reads nothing the agent can author except `instructions.prepend.md`, which
  * `readGroupPersona` opens with O_NOFOLLOW | O_NONBLOCK.
@@ -170,9 +174,11 @@ export async function composeGroupProjectDoc(
   group: AgentGroup,
   groupDir: string,
   spec: ProjectDocSpec,
+  outputDir: string,
   runtimeSkills?: readonly string[],
 ): Promise<void> {
   if (!fs.existsSync(groupDir)) fs.mkdirSync(groupDir, { recursive: true });
+  fs.mkdirSync(outputDir, { recursive: true });
 
   const configRow = await getContainerConfig(group.id);
   // Re-validated rather than cast: these `instructions` strings are the only
@@ -247,7 +253,7 @@ export async function composeGroupProjectDoc(
 
   const content =
     spec.maxBytes === undefined ? render(sections) : fitToCap(sections, spec.maxBytes, spec.fileName, group.name);
-  writeAtomic(path.join(groupDir, spec.fileName), content);
+  writeAtomic(path.join(outputDir, spec.fileName), content);
 }
 
 function block(section: ProjectDocSection): string {
@@ -324,18 +330,12 @@ function fitToCap(sections: ProjectDocSection[], maxBytes: number, fileName: str
 }
 
 /**
- * LOAD-BEARING, both halves. The group directory is mounted read-write at
- * `/workspace/agent`, so the agent can create entries beside the document the
- * host is about to write. A predictable temp name (the old `.tmp-<pid>`, and
- * the host pid is stable for the life of the process) is therefore a path the
- * agent can pre-plant: a symlink there redirects this write to any file the
- * host user can reach, and a directory there fails the spawn on every retry.
- *
- * The random name means there is nothing to pre-plant; `wx` (O_CREAT|O_EXCL)
- * refuses an existing path, symlink included, so a lucky guess fails closed;
- * and the cleanup cannot throw, because a leftover temp file must never be
- * able to dark a group. Mirrors `migrate-claude-memory-settings.ts`, which
- * runs once at startup and so can use pid+time where this needs randomness.
+ * Write to a temp file and rename it into place, so a container still bound to
+ * the previous file (an adopted one, for the same session) keeps reading it
+ * whole. The folder is host-only; the random name and `wx` (O_CREAT|O_EXCL)
+ * date from when this wrote into the agent-writable group folder, and the
+ * cleanup cannot throw, because a leftover temp file must never be able to
+ * dark a group.
  */
 function writeAtomic(filePath: string, content: string): void {
   const tmp = `${filePath}.tmp-${randomUUID()}`;

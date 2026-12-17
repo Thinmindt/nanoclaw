@@ -68,6 +68,7 @@ import './provider-contracts/index.js';
 import { getProviderHostContract } from './provider-contracts/registry.js';
 import { resolveProviderName } from './providers/provider-name.js';
 import {
+  appendOpenClose,
   providerStateVolumePath,
   realizeProviderSpawnSurfaces,
   syncSharedSkillLinks,
@@ -86,6 +87,7 @@ import {
   heartbeatPath,
   markContainerRunning,
   markContainerStopped,
+  projectDocDir,
   sessionContextPath,
   sessionDir,
   writeSessionContext,
@@ -1165,7 +1167,8 @@ export async function resolveProviderContribution(
     context.selectedSkills,
     {
       legacyOverlay: () => Promise.resolve(fn?.({ ...context, coreOwnsProviderSurfaces: true as const }) ?? {}),
-      composeProjectDocument: (spec) => composeGroupProjectDoc(agentGroup, context.groupDir, spec),
+      composeProjectDocument: (spec) =>
+        composeGroupProjectDoc(agentGroup, context.groupDir, spec, projectDocDir(agentGroup.id, session.id)),
     },
   );
   return { provider, contribution: surfaces.contribution, surfaces };
@@ -1189,6 +1192,7 @@ export async function buildMounts(
   const groupDir = path.resolve(GROUPS_DIR, agentGroup.folder);
   const claudeDir = path.join(DATA_DIR, 'v2-sessions', agentGroup.id, '.claude-shared');
   const sessDir = sessionDir(agentGroup.id, session.id);
+  const docDir = projectDocDir(agentGroup.id, session.id);
   const projectDocument = contract?.projectDocument;
   let lateProjectDocumentMount: VolumeMount | undefined;
   const lateStateVolumeMounts = new Map<string, VolumeMount>();
@@ -1205,7 +1209,7 @@ export async function buildMounts(
       {
         legacyOverlay: async () => providerContribution,
         composeProjectDocument: (spec) =>
-          composeGroupProjectDoc(agentGroup, groupDir, spec, selectedSkillNames(containerConfig)),
+          composeGroupProjectDoc(agentGroup, groupDir, spec, docDir, selectedSkillNames(containerConfig)),
       },
     );
     skillBackingPaths = providerSurfaces.skillBackingPaths;
@@ -1214,7 +1218,13 @@ export async function buildMounts(
 
     // Compose CLAUDE.md fresh every spawn: every instruction source inlined
     // into one flat file. See `project-doc-compose.ts`.
-    await composeGroupProjectDoc(agentGroup, groupDir, DEFAULT_PROJECT_DOC, selectedSkillNames(containerConfig));
+    await composeGroupProjectDoc(
+      agentGroup,
+      groupDir,
+      DEFAULT_PROJECT_DOC,
+      docDir,
+      selectedSkillNames(containerConfig),
+    );
   }
 
   const mounts: VolumeMount[] = [];
@@ -1283,10 +1293,14 @@ export async function buildMounts(
   // The composed project document — one nested RO mount on top of the RW group
   // dir, holding the full text of every instruction source. `container/CLAUDE.md`
   // is read on the host at compose time, so nothing needs it inside the container.
-  const composedProjectDocument = path.join(groupDir, projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName);
-  if ((projectDocument || defaultSurfaces) && fs.existsSync(composedProjectDocument)) {
+  // The source is the session's host-only file. The group's file of the same
+  // name is only the mount point: created when missing, never replaced, since
+  // replacing it would drop this bind in every other live container of the group.
+  if (projectDocument || defaultSurfaces) {
+    const fileName = projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName;
+    appendOpenClose(path.join(groupDir, fileName));
     const mount = {
-      hostPath: composedProjectDocument,
+      hostPath: path.join(docDir, fileName),
       containerPath: projectDocument?.containerPath ?? '/workspace/agent/CLAUDE.md',
       readonly: true,
       mountClass: projectDocument?.mountClass ?? 'group-state',

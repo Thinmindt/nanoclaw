@@ -39,6 +39,10 @@ function groupDirOf(folder: string): string {
   return path.join(TEST_ROOT, folder);
 }
 
+function outDirOf(folder: string): string {
+  return path.join(TEST_ROOT, 'composed', folder);
+}
+
 async function seed(id: string, folder: string): Promise<AgentGroup> {
   const ag = group(id, folder);
   await createAgentGroup(ag);
@@ -52,8 +56,8 @@ function writePersona(folder: string, text: string): void {
 }
 
 async function compose(ag: AgentGroup, spec: ProjectDocSpec = CLAUDE_SPEC): Promise<string> {
-  await composeGroupProjectDoc(ag, groupDirOf(ag.folder), spec);
-  return fs.readFileSync(path.join(groupDirOf(ag.folder), spec.fileName), 'utf-8');
+  await composeGroupProjectDoc(ag, groupDirOf(ag.folder), spec, outDirOf(ag.folder));
+  return fs.readFileSync(path.join(outDirOf(ag.folder), spec.fileName), 'utf-8');
 }
 
 beforeEach(async () => {
@@ -158,41 +162,13 @@ describe('composeGroupProjectDoc delivery', () => {
   });
 });
 
-describe('composeGroupProjectDoc temp-file safety', () => {
-  // The group dir is the agent's read-write working directory, so anything the
-  // composer writes there by a guessable name is a path the agent can pre-plant.
-  // Red if writeAtomic goes back to a predictable name or drops the 'wx' flag.
-  it('does not follow a symlink planted where the temp file used to land', async () => {
-    const ag = await seed('ag-squat', 'squat-group');
-    const victim = path.join(TEST_ROOT, 'victim.txt');
-    fs.writeFileSync(victim, 'ORIGINAL');
-    // Exactly the name the old implementation used, and the pid is stable for
-    // the life of the host process.
-    const squat = path.join(groupDirOf(ag.folder), `CLAUDE.md.tmp-${process.pid}`);
-    fs.symlinkSync(victim, squat);
-
-    const doc = await compose(ag);
-
-    expect(fs.readFileSync(victim, 'utf-8')).toBe('ORIGINAL');
-    expect(doc).toContain('# NanoClaw Runtime Contract');
-    expect(fs.lstatSync(squat).isSymbolicLink()).toBe(true); // left alone, not ours
-  });
-
-  // A directory squatting the temp path used to make the finally-rm throw
-  // ERR_FS_EISDIR, which rides wakeContainer's retry and darks the group forever.
-  it('composes even when a directory occupies the old temp path', async () => {
-    const ag = await seed('ag-squat-dir', 'squat-dir-group');
-    fs.mkdirSync(path.join(groupDirOf(ag.folder), `CLAUDE.md.tmp-${process.pid}`), { recursive: true });
-
-    await expect(compose(ag)).resolves.toContain('# NanoClaw Runtime Contract');
-  });
-
+describe('composeGroupProjectDoc temp file', () => {
   it('leaves no temp file behind', async () => {
     const ag = await seed('ag-tmp', 'tmp-group');
 
     await compose(ag);
 
-    expect(fs.readdirSync(groupDirOf(ag.folder)).filter((f) => f.includes('.tmp-'))).toEqual([]);
+    expect(fs.readdirSync(outDirOf(ag.folder)).filter((f) => f.includes('.tmp-'))).toEqual([]);
   });
 });
 

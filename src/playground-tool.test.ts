@@ -690,6 +690,8 @@ describe('runPlayground', () => {
       additionalMounts: [],
       skills: [],
     } as unknown as ContainerConfig;
+    // The spawn path creates the group folder before it builds mounts.
+    fs.mkdirSync(path.resolve(GROUPS_DIR, agentGroup.folder), { recursive: true });
     try {
       const mounts = await buildMounts(agentGroup, session, containerConfig, 'claude', {});
       expect(mounts.length).toBeGreaterThan(0);

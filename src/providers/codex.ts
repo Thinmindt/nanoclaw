@@ -5,12 +5,13 @@
  * surfaces, so core skips the default (Claude) compose/mounts and this
  * contribution supplies them instead:
  *
- *   - AGENTS.md — codex's project doc, composed fresh every spawn
- *     (see ./codex-agents-md.ts), mounted RO over the RW group dir.
  *   - .agents/skills — codex-native skill links synced to the group's
  *     container.json selection, mounted RO.
  *   - ~/.codex — a per-GROUP private state dir (`.codex-shared`), persistent
  *     across sessions so thread metadata and config.toml survive respawns.
+ *
+ * AGENTS.md is not composed here: core composes and mounts it from the codex
+ * host contract (src/provider-contracts/codex.ts).
  *
  * Credentials: NONE here — v2's invariant is that containers never receive
  * raw API keys; OneCLI is the sole credential path. The OpenAI key (or
@@ -30,9 +31,7 @@ import fs from 'fs';
 import path from 'path';
 
 import { DATA_DIR } from '../config.js';
-import { getAgentGroup } from '../db/agent-groups.js';
 import { materializeTemplateSkills } from '../group-skills.js';
-import { composeGroupAgentsMd } from './codex-agents-md.js';
 import { registerProviderContainerConfig } from './provider-container-registry.js';
 
 registerProviderContainerConfig(
@@ -52,9 +51,7 @@ registerProviderContainerConfig(
     // The 'a' flag creates the file if missing, never truncates an existing one.
     fs.closeSync(fs.openSync(path.join(codexDir, 'auth.json'), 'a'));
 
-    // Compose this group's AGENTS.md and sync codex-native skill links.
-    const group = await getAgentGroup(ctx.agentGroupId);
-    if (group) await composeGroupAgentsMd(group, ctx.groupDir);
+    // Sync codex-native skill links.
     syncCodexSkillLinks(ctx.groupDir, ctx.selectedSkills);
     // Template skills live on the Claude plane (.claude-shared/skills); codex
     // reads .agents/skills (RO-mounted), so mirror them here, host-side, via the
@@ -70,12 +67,6 @@ registerProviderContainerConfig(
     // never rides env vars, only the stub. Duplicating any of it here would
     // be a second source of truth.
     const mounts = [{ hostPath: codexDir, containerPath: '/home/node/.codex', readonly: false }];
-    const composedAgentsMd = path.join(ctx.groupDir, 'AGENTS.md');
-    if (fs.existsSync(composedAgentsMd)) {
-      // RO over the RW group dir — regenerated every spawn, agent edits would
-      // be clobbered anyway. Memory behavior is edited via memory/system/.
-      mounts.push({ hostPath: composedAgentsMd, containerPath: '/workspace/agent/AGENTS.md', readonly: true });
-    }
     const agentsDir = path.join(ctx.groupDir, '.agents');
     if (fs.existsSync(agentsDir)) {
       mounts.push({ hostPath: agentsDir, containerPath: '/workspace/agent/.agents', readonly: true });

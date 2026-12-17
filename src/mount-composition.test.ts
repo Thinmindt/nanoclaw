@@ -60,7 +60,6 @@ beforeAll(() => {
   fs.mkdirSync(claudeShared, { recursive: true });
   fs.mkdirSync(path.join(groupDir, 'plugins'), { recursive: true });
   fs.writeFileSync(path.join(groupDir, 'container.json'), '{}');
-  fs.writeFileSync(path.join(groupDir, 'CLAUDE.md'), '# composed\n');
 });
 
 afterAll(() => {
