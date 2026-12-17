@@ -535,20 +535,47 @@ describe('buildMounts agent surfaces', () => {
 
   // A container whose provider binds a different file name sees this one as a
   // plain path on its read-write group mount, so its seat can replace it.
-  it('spawns over a symlink planted at the mount point without touching its target', async () => {
-    const ag = group('ag-doc-symlink', 'doc-symlink');
+  it.each([
+    ['symlink', (file: string, target: string) => fs.symlinkSync(target, file)],
+    [
+      'folder',
+      (file: string) => {
+        fs.mkdirSync(file);
+        fs.writeFileSync(path.join(file, 'note.md'), 'a seat file\n');
+      },
+    ],
+  ])('spawns over a %s planted at the mount point without touching what it points at', async (kind, plant) => {
+    const ag = group(`ag-doc-planted-${kind}`, `doc-planted-${kind}`);
     await createAgentGroup(ag);
     await ensureContainerConfig(ag.id);
     await initGroupFilesystem(ag, {});
-    const target = path.join(TEST_ROOT, 'symlink-target');
+    const target = path.join(TEST_ROOT, `planted-target-${kind}`);
     fs.writeFileSync(target, 'not the group file\n');
     const groupFile = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md');
-    fs.symlinkSync(target, groupFile);
+    plant(groupFile, target);
 
     await spawnMounts(ag, 's1');
 
     expect(fs.lstatSync(groupFile).isFile()).toBe(true);
     expect(fs.readFileSync(target, 'utf-8')).toBe('not the group file\n');
+    expect(log.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ path: groupFile }));
+  });
+
+  // Every spawn would fail the same way, so it must not ride the retry loop at warn level.
+  it('refuses the spawn as invalid when a planted folder cannot be removed', async () => {
+    const ag = group('ag-doc-stuck', 'doc-stuck');
+    await createAgentGroup(ag);
+    await ensureContainerConfig(ag.id);
+    await initGroupFilesystem(ag, {});
+    const locked = path.join(GROUPS_DIR, ag.folder, 'CLAUDE.md', 'locked');
+    fs.mkdirSync(locked, { recursive: true });
+    fs.writeFileSync(path.join(locked, 'note.md'), 'a seat file\n');
+    fs.chmodSync(locked, 0o555);
+    try {
+      await expect(spawnMounts(ag, 's1')).rejects.toMatchObject({ kind: 'spec-invalid' });
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
   });
 
   it('spawns over a read-only file at the mount point without replacing it', async () => {

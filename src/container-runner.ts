@@ -28,7 +28,7 @@ import { CONTAINER_PLUGINS_DIR, materializeContainerJson } from './container-con
 import { getAllContainerConfigs, getContainerConfig } from './db/container-configs.js';
 import { updateContainerConfigScalars } from './db/container-configs.js';
 import { CONTAINER_RUNTIME_BIN } from './container-runtime.js';
-import { composeGroupProjectDoc, DEFAULT_PROJECT_DOC } from './project-doc-compose.js';
+import { composeSessionProjectDoc, DEFAULT_PROJECT_DOC } from './project-doc-compose.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import {
   getLiveHostInstance,
@@ -1167,7 +1167,7 @@ export async function resolveProviderContribution(
     {
       legacyOverlay: () => Promise.resolve(fn?.({ ...context, coreOwnsProviderSurfaces: true as const }) ?? {}),
       composeProjectDocument: (spec) =>
-        composeGroupProjectDoc(agentGroup, context.groupDir, spec, projectDocDir(agentGroup.id, session.id)),
+        composeSessionProjectDoc(agentGroup, context.groupDir, spec, projectDocDir(agentGroup.id, session.id)),
     },
   );
   return { provider, contribution: surfaces.contribution, surfaces };
@@ -1179,11 +1179,26 @@ export async function resolveProviderContribution(
  * it, and replacing it would drop them. Anything else (a symlink, a pipe, a
  * folder a seat left on its read-write group mount) carries no bind and goes.
  */
-function ensureMountPoint(filePath: string): void {
+function ensureMountPoint(filePath: string, agentGroupId: string): void {
   const existing = fs.lstatSync(filePath, { throwIfNoEntry: false });
   if (existing?.isFile()) return;
-  if (existing) fs.rmSync(filePath, { recursive: true, force: true });
-  fs.closeSync(fs.openSync(filePath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
+  try {
+    if (existing) {
+      const found = existing.isSymbolicLink() ? 'symlink' : existing.isDirectory() ? 'folder' : 'special file';
+      log.warn('Removing what a seat left at the project-document mount point', {
+        agentGroupId,
+        path: filePath,
+        found,
+      });
+      fs.rmSync(filePath, { recursive: true });
+    }
+    fs.closeSync(fs.openSync(filePath, fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_WRONLY));
+  } catch (err) {
+    // Every later spawn would fail the same way, so this is not a transient fault.
+    throw specInvalid(
+      `${filePath} cannot be made the project-document mount point (${(err as Error).message}); remove it`,
+    );
+  }
 }
 
 export async function buildMounts(
@@ -1221,7 +1236,7 @@ export async function buildMounts(
       {
         legacyOverlay: async () => providerContribution,
         composeProjectDocument: (spec) =>
-          composeGroupProjectDoc(agentGroup, groupDir, spec, docDir, selectedSkillNames(containerConfig)),
+          composeSessionProjectDoc(agentGroup, groupDir, spec, docDir, selectedSkillNames(containerConfig)),
       },
     );
     skillBackingPaths = providerSurfaces.skillBackingPaths;
@@ -1230,7 +1245,7 @@ export async function buildMounts(
 
     // Compose CLAUDE.md fresh every spawn: every instruction source inlined
     // into one flat file. See `project-doc-compose.ts`.
-    await composeGroupProjectDoc(
+    await composeSessionProjectDoc(
       agentGroup,
       groupDir,
       DEFAULT_PROJECT_DOC,
@@ -1309,7 +1324,7 @@ export async function buildMounts(
   // name is only the mount point (ensureMountPoint).
   if (projectDocument || defaultSurfaces) {
     const fileName = projectDocument?.fileName ?? DEFAULT_PROJECT_DOC.fileName;
-    ensureMountPoint(path.join(groupDir, fileName));
+    ensureMountPoint(path.join(groupDir, fileName), agentGroup.id);
     const mount = {
       hostPath: path.join(docDir, fileName),
       containerPath: projectDocument?.containerPath ?? '/workspace/agent/CLAUDE.md',
