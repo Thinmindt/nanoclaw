@@ -99,6 +99,16 @@ describe('parseTemplate', () => {
     expect(tpl.report).toEqual([]);
   });
 
+  // A restamp removes and rewrites each context extra in the group folder; on
+  // these two names that would replace the file a live container's read-only
+  // project-document bind sits on.
+  it.each(['CLAUDE.md', 'AGENTS.md'])('refuses a context extra named %s', (name) => {
+    writeManifest();
+    write(`${NANOCLAW_EXTENSION_NS}/context/${name}`, '# Mine');
+
+    expect(() => parseTemplate(dir)).toThrow(`${NANOCLAW_EXTENSION_NS}/context/${name}`);
+  });
+
   it('emits the migration error for the pre-plugin template layout', () => {
     write('context/instructions.md', 'Old-style template.');
     expect(() => parseTemplate(dir)).toThrow(/predates the plugin format.*re-fetch/s);

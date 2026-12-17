@@ -89,9 +89,14 @@ export function readNanoclawExtension(
  */
 function readContextExtras(contextDir: string): { name: string; content: string }[] {
   if (!fs.existsSync(contextDir)) return [];
-  return (fs.readdirSync(contextDir, { recursive: true }) as string[])
+  const names = (fs.readdirSync(contextDir, { recursive: true }) as string[])
     .map((f) => f.split(path.sep).join('/'))
     .filter((f) => f.endsWith('.md') && f !== 'instructions.md' && fs.lstatSync(path.join(contextDir, f)).isFile())
-    .sort()
-    .map((name) => ({ name, content: fs.readFileSync(path.join(contextDir, name), 'utf-8') }));
+    .sort();
+  // Stamping and restamp remove and rewrite each extra in the group folder. The
+  // group's project-document file is where live containers' read-only binds sit,
+  // and replacing it would drop them.
+  const clash = names.find((name) => name === 'CLAUDE.md' || name === 'AGENTS.md');
+  if (clash) throw new Error(`${NANOCLAW_EXTENSION_NS}/context/${clash} would replace the composed project document`);
+  return names.map((name) => ({ name, content: fs.readFileSync(path.join(contextDir, name), 'utf-8') }));
 }
