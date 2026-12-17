@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import { log } from './log.js';
 import {
   BASE_INSTRUCTIONS_PATH,
   composeGroupProjectDoc,
+  composeSessionProjectDoc,
   DEFAULT_PROJECT_DOC,
   MEMORY_NOTE_PLACEHOLDER,
   renderBaseInstructions,
@@ -57,7 +58,7 @@ function writePersona(folder: string, text: string): void {
 }
 
 async function compose(ag: AgentGroup, spec: ProjectDocSpec = CLAUDE_SPEC): Promise<string> {
-  await composeGroupProjectDoc(ag, groupDirOf(ag.folder), spec, outDirOf(ag.folder));
+  await composeSessionProjectDoc(ag, groupDirOf(ag.folder), spec, outDirOf(ag.folder));
   return fs.readFileSync(path.join(outDirOf(ag.folder), spec.fileName), 'utf-8');
 }
 
@@ -174,7 +175,7 @@ describe('composeGroupProjectDoc writing', () => {
 
   // A provider payload from before host contracts passes no output folder and
   // reads the group's file back. That file is where live containers' binds sit.
-  it('writes the group file in place when no output folder is given', async () => {
+  it('writes the group file in place for a pre-contract payload', async () => {
     const ag = await seed('ag-in-place', 'in-place-group');
     const groupFile = path.join(groupDirOf(ag.folder), 'CLAUDE.md');
     fs.writeFileSync(groupFile, 'composed before this change\n');
@@ -186,19 +187,57 @@ describe('composeGroupProjectDoc writing', () => {
     expect(fs.readFileSync(groupFile, 'utf-8')).toMatch(/^<!-- Composed at spawn/);
   });
 
-  // The group folder is the seat's to write: it can leave either at the path.
-  it.each([
-    ['symlink', (file: string, target: string) => fs.symlinkSync(target, file)],
-    ['pipe', (file: string) => execFileSync('mkfifo', [file])],
-  ])('refuses to write the group file through a %s', async (kind, plant) => {
-    const ag = await seed(`ag-planted-${kind}`, `planted-${kind}`);
+  it('refuses to write the group file through a symlink', async () => {
+    const ag = await seed('ag-planted-symlink', 'planted-symlink');
     const target = path.join(TEST_ROOT, 'outside.md');
     fs.writeFileSync(target, 'not the group file\n');
-    plant(path.join(groupDirOf(ag.folder), 'CLAUDE.md'), target);
+    fs.symlinkSync(target, path.join(groupDirOf(ag.folder), 'CLAUDE.md'));
 
     await expect(composeGroupProjectDoc(ag, groupDirOf(ag.folder), CLAUDE_SPEC)).rejects.toThrow();
     expect(fs.readFileSync(target, 'utf-8')).toBe('not the group file\n');
   });
+
+  // The seat holds the read end, so whatever is written there reaches it.
+  it('refuses to write the group file into a pipe the seat is reading', async () => {
+    const ag = await seed('ag-planted-pipe', 'planted-pipe');
+    const pipe = path.join(groupDirOf(ag.folder), 'CLAUDE.md');
+    execFileSync('mkfifo', [pipe]);
+    const reader = fs.openSync(pipe, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      await expect(composeGroupProjectDoc(ag, groupDirOf(ag.folder), CLAUDE_SPEC)).rejects.toThrow(
+        'not a regular file',
+      );
+    } finally {
+      fs.closeSync(reader);
+    }
+  });
+
+  it('refuses a pipe with no reader without blocking', () => {
+    const groupDir = groupDirOf('planted-pipe-alone');
+    fs.mkdirSync(groupDir, { recursive: true });
+    execFileSync('mkfifo', [path.join(groupDir, 'CLAUDE.md')]);
+    // Run in a child with a timeout: a blocking open would hang this worker
+    // instead of failing the test.
+    const source = `
+      const db = await import('./src/db/index.ts');
+      await db.runMigrations(await db.initTestDb());
+      const ag = { id: 'ag-pipe', name: 'pipe', folder: 'pipe', agent_provider: null, created_at: new Date().toISOString() };
+      await db.createAgentGroup(ag);
+      const { composeGroupProjectDoc } = await import('./src/project-doc-compose.ts');
+      const result = await composeGroupProjectDoc(ag, process.argv[1], { fileName: 'CLAUDE.md' }).then(
+        () => 'resolved',
+        (err) => 'rejected: ' + err.message,
+      );
+      console.log('result=' + result);
+    `;
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', source, groupDir], {
+      cwd: path.resolve(import.meta.dirname, '..'),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(result.signal, 'compose blocked on a pipe').toBeNull();
+    expect(result.stdout, result.stderr).toContain('result=rejected');
+  }, 30_000);
 });
 
 describe('composeGroupProjectDoc corrupt skill selection', () => {

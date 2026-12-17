@@ -160,27 +160,49 @@ const MCP_TOOLS_HOST_SUBPATH = path.join('container', 'agent-runner', 'src', 'mc
 const SKILLS_HOST_SUBPATH = path.join('container', 'skills');
 
 /**
- * Regenerate `<outputDir>/<spec.fileName>` from every instruction source the
- * group has switched on. Deterministic: same inputs, same file.
- *
- * Never replaces the group's copy of the file: that is where each live
- * container's read-only bind sits, and replacing it from the host drops that
- * bind in every other live container of the group. Without `outputDir` (a
- * provider payload from before host contracts) the group's file is written in
- * place instead.
- *
- * Reads nothing the agent can author except `instructions.prepend.md`, which
- * `readGroupPersona` opens with O_NOFOLLOW | O_NONBLOCK.
+ * Regenerate `<outputDir>/<spec.fileName>` for one session from every
+ * instruction source the group has switched on. Deterministic: same inputs,
+ * same file. The group's copy of the file is never touched: each live
+ * container's read-only bind sits on it, and replacing it from the host drops
+ * that bind in every other live container of the group.
+ */
+export async function composeSessionProjectDoc(
+  group: AgentGroup,
+  groupDir: string,
+  spec: ProjectDocSpec,
+  outputDir: string,
+  runtimeSkills?: readonly string[],
+): Promise<void> {
+  const content = await renderProjectDoc(group, groupDir, spec, runtimeSkills);
+  fs.mkdirSync(outputDir, { recursive: true });
+  writeAtomic(path.join(outputDir, spec.fileName), content);
+}
+
+/**
+ * The entry provider payloads from before host contracts call: they read the
+ * group's file back. It is written in place, through its existing inode, so the
+ * binds on it hold. Core composes per session (composeSessionProjectDoc).
  */
 export async function composeGroupProjectDoc(
   group: AgentGroup,
   groupDir: string,
   spec: ProjectDocSpec,
-  outputDir?: string,
   runtimeSkills?: readonly string[],
 ): Promise<void> {
+  writeInPlace(path.join(groupDir, spec.fileName), await renderProjectDoc(group, groupDir, spec, runtimeSkills));
+}
+
+/**
+ * Reads nothing the agent can author except `instructions.prepend.md`, which
+ * `readGroupPersona` opens with O_NOFOLLOW | O_NONBLOCK.
+ */
+async function renderProjectDoc(
+  group: AgentGroup,
+  groupDir: string,
+  spec: ProjectDocSpec,
+  runtimeSkills?: readonly string[],
+): Promise<string> {
   if (!fs.existsSync(groupDir)) fs.mkdirSync(groupDir, { recursive: true });
-  if (outputDir) fs.mkdirSync(outputDir, { recursive: true });
 
   const configRow = await getContainerConfig(group.id);
   // Re-validated rather than cast: these `instructions` strings are the only
@@ -253,10 +275,7 @@ export async function composeGroupProjectDoc(
     if (mcp.instructions) push(`MCP Server: ${name}`, mcp.instructions, true);
   }
 
-  const content =
-    spec.maxBytes === undefined ? render(sections) : fitToCap(sections, spec.maxBytes, spec.fileName, group.name);
-  if (outputDir) writeAtomic(path.join(outputDir, spec.fileName), content);
-  else writeInPlace(path.join(groupDir, spec.fileName), content);
+  return spec.maxBytes === undefined ? render(sections) : fitToCap(sections, spec.maxBytes, spec.fileName, group.name);
 }
 
 function block(section: ProjectDocSection): string {
@@ -333,13 +352,16 @@ function fitToCap(sections: ProjectDocSection[], maxBytes: number, fileName: str
 }
 
 /**
- * Write through the file's existing inode, so the binds on it hold. O_NOFOLLOW
- * and O_NONBLOCK because a seat can leave a symlink or a pipe there.
+ * Write through the file's existing inode, so the binds on it hold. A seat can
+ * leave a symlink or a pipe there: O_NOFOLLOW refuses the symlink, and O_RDWR
+ * opens a pipe without waiting for a reader, so the regular-file check after
+ * the open refuses it.
  */
 function writeInPlace(filePath: string, content: string): void {
-  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
-  const fd = fs.openSync(filePath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK);
+  const { O_RDWR, O_CREAT, O_TRUNC, O_NOFOLLOW } = fs.constants;
+  const fd = fs.openSync(filePath, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW);
   try {
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`${filePath} is not a regular file`);
     fs.writeFileSync(fd, content);
   } finally {
     fs.closeSync(fd);

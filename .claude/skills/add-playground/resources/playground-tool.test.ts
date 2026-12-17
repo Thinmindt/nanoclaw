@@ -14,7 +14,7 @@ vi.mock('./env.js', () => ({ readEnvFile: () => ({}) }));
 // Composing an agent's instructions needs the central DB, and the mounts test below only reads the mounts.
 vi.mock('./project-doc-compose.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./project-doc-compose.js')>()),
-  composeGroupProjectDoc: vi.fn(),
+  composeSessionProjectDoc: vi.fn(),
 }));
 
 import {

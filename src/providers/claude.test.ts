@@ -19,7 +19,7 @@ vi.mock('../env.js', async (importOriginal) => ({
 // The DB-backed project-doc compose is not under test here.
 vi.mock('../project-doc-compose.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../project-doc-compose.js')>()),
-  composeGroupProjectDoc: async () => {},
+  composeSessionProjectDoc: async () => {},
 }));
 
 import { resolveProviderContribution } from '../container-runner.js';
