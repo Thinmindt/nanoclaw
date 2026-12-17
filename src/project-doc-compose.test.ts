@@ -1,3 +1,4 @@
+import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -162,13 +163,41 @@ describe('composeGroupProjectDoc delivery', () => {
   });
 });
 
-describe('composeGroupProjectDoc temp file', () => {
+describe('composeGroupProjectDoc writing', () => {
   it('leaves no temp file behind', async () => {
     const ag = await seed('ag-tmp', 'tmp-group');
 
     await compose(ag);
 
     expect(fs.readdirSync(outDirOf(ag.folder)).filter((f) => f.includes('.tmp-'))).toEqual([]);
+  });
+
+  // A provider payload from before host contracts passes no output folder and
+  // reads the group's file back. That file is where live containers' binds sit.
+  it('writes the group file in place when no output folder is given', async () => {
+    const ag = await seed('ag-in-place', 'in-place-group');
+    const groupFile = path.join(groupDirOf(ag.folder), 'CLAUDE.md');
+    fs.writeFileSync(groupFile, 'composed before this change\n');
+    const inode = fs.statSync(groupFile).ino;
+
+    await composeGroupProjectDoc(ag, groupDirOf(ag.folder), CLAUDE_SPEC);
+
+    expect(fs.statSync(groupFile).ino).toBe(inode);
+    expect(fs.readFileSync(groupFile, 'utf-8')).toMatch(/^<!-- Composed at spawn/);
+  });
+
+  // The group folder is the seat's to write: it can leave either at the path.
+  it.each([
+    ['symlink', (file: string, target: string) => fs.symlinkSync(target, file)],
+    ['pipe', (file: string) => execFileSync('mkfifo', [file])],
+  ])('refuses to write the group file through a %s', async (kind, plant) => {
+    const ag = await seed(`ag-planted-${kind}`, `planted-${kind}`);
+    const target = path.join(TEST_ROOT, 'outside.md');
+    fs.writeFileSync(target, 'not the group file\n');
+    plant(path.join(groupDirOf(ag.folder), 'CLAUDE.md'), target);
+
+    await expect(composeGroupProjectDoc(ag, groupDirOf(ag.folder), CLAUDE_SPEC)).rejects.toThrow();
+    expect(fs.readFileSync(target, 'utf-8')).toBe('not the group file\n');
   });
 });
 

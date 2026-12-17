@@ -163,9 +163,11 @@ const SKILLS_HOST_SUBPATH = path.join('container', 'skills');
  * Regenerate `<outputDir>/<spec.fileName>` from every instruction source the
  * group has switched on. Deterministic: same inputs, same file.
  *
- * Never writes into `groupDir`: the group's copy of the file is where each
- * live container's read-only bind sits, and replacing it from the host drops
- * that bind in every other live container of the group.
+ * Never replaces the group's copy of the file: that is where each live
+ * container's read-only bind sits, and replacing it from the host drops that
+ * bind in every other live container of the group. Without `outputDir` (a
+ * provider payload from before host contracts) the group's file is written in
+ * place instead.
  *
  * Reads nothing the agent can author except `instructions.prepend.md`, which
  * `readGroupPersona` opens with O_NOFOLLOW | O_NONBLOCK.
@@ -174,11 +176,11 @@ export async function composeGroupProjectDoc(
   group: AgentGroup,
   groupDir: string,
   spec: ProjectDocSpec,
-  outputDir: string,
+  outputDir?: string,
   runtimeSkills?: readonly string[],
 ): Promise<void> {
   if (!fs.existsSync(groupDir)) fs.mkdirSync(groupDir, { recursive: true });
-  fs.mkdirSync(outputDir, { recursive: true });
+  if (outputDir) fs.mkdirSync(outputDir, { recursive: true });
 
   const configRow = await getContainerConfig(group.id);
   // Re-validated rather than cast: these `instructions` strings are the only
@@ -253,7 +255,8 @@ export async function composeGroupProjectDoc(
 
   const content =
     spec.maxBytes === undefined ? render(sections) : fitToCap(sections, spec.maxBytes, spec.fileName, group.name);
-  writeAtomic(path.join(outputDir, spec.fileName), content);
+  if (outputDir) writeAtomic(path.join(outputDir, spec.fileName), content);
+  else writeInPlace(path.join(groupDir, spec.fileName), content);
 }
 
 function block(section: ProjectDocSection): string {
@@ -327,6 +330,20 @@ function fitToCap(sections: ProjectDocSection[], maxBytes: number, fileName: str
     });
   }
   return content;
+}
+
+/**
+ * Write through the file's existing inode, so the binds on it hold. O_NOFOLLOW
+ * and O_NONBLOCK because a seat can leave a symlink or a pipe there.
+ */
+function writeInPlace(filePath: string, content: string): void {
+  const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(filePath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK);
+  try {
+    fs.writeFileSync(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 /**
