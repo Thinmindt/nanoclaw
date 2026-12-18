@@ -78,8 +78,8 @@ type Fields = Partial<Record<(typeof FIELDS)[number], string>>;
 export interface ItemFile {
   /**
    * The file's name in its project's items folder, as listed. An entry with a
-   * fault may name a folder instead, always with a `/` in it, so no parent
-   * field can match it.
+   * fault may name a folder instead, always with a `/` in it. No item file
+   * name holds a `/`, so a folder's entry never shadows a listed item.
    */
   name: string;
   text: string;
@@ -136,7 +136,7 @@ export interface Card {
 
 export interface Board {
   columns: Record<ColumnId, Card[]>;
-  /** "Doesn't fit": every item the grid does not place, with the reason. */
+  /** "Doesn't fit": every item the grid does not place and every entry the reader could not read, with the reason. */
   strip: { name: string; reason: string }[];
   /** Parents, which have no card of their own. */
   labels: string[];

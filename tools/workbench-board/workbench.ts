@@ -48,7 +48,7 @@ export function readItemFiles(workbench: string): ItemFile[] {
       try {
         return readProject(projects, project);
       } catch (err) {
-        // The slash keeps a folder's entry from matching an item a parent field names.
+        // No item file name holds a slash, so a folder's entry never shadows a listed item.
         return [unreadable(`${project}/`, err)];
       }
     });

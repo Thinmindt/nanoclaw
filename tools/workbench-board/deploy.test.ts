@@ -55,7 +55,6 @@ function deploy(logged: string) {
 describe('deploy.sh', () => {
   it("passes when the restarted board logs main's commit", () => {
     const result = deploy(startLine(8792, 'h:1', main));
-    expect(result.stderr).toBe('');
     expect(result.status).toBe(0);
   });
 

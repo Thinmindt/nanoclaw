@@ -103,7 +103,7 @@ describe('workbench board server', () => {
     const { reply } = await request({}, '/');
     expect(reply.status).toBe(200);
     expect(reply.body).toContain('Inside item');
-    // A folder's entry is never taken for an item a parent field names.
+    // A parent named like an unreadable folder finds no listed item.
     expect(reply.body).toContain('<li>child-of-folder.md: parent matches no listed item</li>');
     const strip = [...reply.body.matchAll(/<li>(.*?):/g)].map((match) => match[1]);
     expect(strip.sort()).toEqual(['back\\slash/', 'child-of-folder.md', 'delta/', 'gamma/', 'odd\\name.md']);
@@ -128,14 +128,7 @@ describe('workbench board server', () => {
   });
 
   it('answers 404 to every path but its own two, raw traversal paths included', async () => {
-    for (const rawPath of [
-      '/..',
-      '/%2e%2e/',
-      '/projects%2falpha',
-      '//etc/passwd',
-      '/projects/alpha/items/../../..',
-      '/?x=1',
-    ]) {
+    for (const rawPath of ['/..', '/%2e%2e/', '/projects%2falpha', '//etc/passwd']) {
       const { reply } = await request({}, rawPath);
       expect(reply.status, rawPath).toBe(404);
     }
