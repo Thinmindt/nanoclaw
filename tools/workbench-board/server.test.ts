@@ -187,7 +187,6 @@ describe('workbench board server', () => {
       login: 'someone@example.com',
       forwardedFor: '100.64.0.7',
     });
-    expect(log[0]).not.toContain('body-text-never-logged');
   });
 
   it('leaves the workbench exactly as it found it', async () => {

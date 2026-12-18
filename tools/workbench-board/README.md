@@ -6,8 +6,8 @@ a card per item, and a "Doesn't fit" strip above them for any item the grid in `
 place, and any item file or project folder that fails to read (a folder's name ends in `/`). A parent
 item has no card: its title and "n of m done" sit on each child's card.
 
-It reads `projects/*/items/*.md` under the workbench on every request and never writes there. It never
-follows a symlink: a linked project or item file, or anything that is not a real folder or file, is
+It reads `projects/*/items/*.md` under the workbench on every request and never writes there. Below the
+workbench root it never follows a symlink: a linked project or item file, or anything that is not a real folder or file, is
 skipped and not shown; a project whose `items` is a link or a file fails to read. It
 listens on `127.0.0.1:8792` only and is reached through Tailscale Serve on Windows, tailnet only.
 
