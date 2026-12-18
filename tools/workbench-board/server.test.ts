@@ -38,6 +38,11 @@ beforeAll(() => {
   write(path.join(workbench, 'projects', 'delta', 'items'), 'a file where the items folder should be');
   fs.mkdirSync(path.join(workbench, 'projects', 'back\\slash'));
   write(path.join(items, 'odd\\name.md'), '---\nstate: Gap\npriority: P1\nsize: S\n---\n\n# Odd name\n');
+  // A parent named like the unreadable project folder: no listed item has that name.
+  write(
+    path.join(items, 'child-of-folder.md'),
+    '---\nstate: Gap\npriority: P1\nsize: S\nparent: back\\slash\n---\n\n# Child of a folder\n',
+  );
 });
 
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -98,8 +103,10 @@ describe('workbench board server', () => {
     const { reply } = await request({}, '/');
     expect(reply.status).toBe(200);
     expect(reply.body).toContain('Inside item');
+    // A folder's entry is never taken for an item a parent field names.
+    expect(reply.body).toContain('<li>child-of-folder.md: parent matches no listed item</li>');
     const strip = [...reply.body.matchAll(/<li>(.*?):/g)].map((match) => match[1]);
-    expect(strip.sort()).toEqual(['back\\slash', 'delta/items', 'gamma/items', 'odd\\name.md']);
+    expect(strip.sort()).toEqual(['back\\slash/', 'child-of-folder.md', 'delta/items', 'gamma/items', 'odd\\name.md']);
     // The strip says why, so the operator knows what to fix.
     expect(reply.body).toContain(
       '<li>gamma/items: could not be read: refusing &#39;items&#39;: not a real directory</li>',

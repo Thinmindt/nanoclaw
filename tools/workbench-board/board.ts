@@ -76,7 +76,11 @@ const FIELDS = ['state', 'kind', 'owner', 'parent', 'priority', 'size', 'updated
 type Fields = Partial<Record<(typeof FIELDS)[number], string>>;
 
 export interface ItemFile {
-  /** The file's name in its project's items folder, as listed. */
+  /**
+   * The file's name in its project's items folder, as listed. An entry with a
+   * fault may name a folder instead, always with a `/` in it, so no parent
+   * field can match it.
+   */
   name: string;
   text: string;
   /** Why the reader could not read it, if it could not. */
