@@ -26,6 +26,8 @@ echo "== Format check"
 pnpm run format:check
 echo "== Typecheck host"
 pnpm exec tsc --noEmit
+echo "== Typecheck workbench board"
+pnpm exec tsc -p tools/workbench-board/tsconfig.json --noEmit
 echo "== Host tests"
 pnpm exec vitest run
 echo "== Lint"

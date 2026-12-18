@@ -29,6 +29,8 @@ export default defineConfig({
       'setup/**/*.test.ts',
       'scripts/**/*.test.ts',
       'container/*.test.ts',
+      // Tools beside the host, each with its own tsconfig (tools/<name>/tsconfig.json).
+      'tools/**/*.test.ts',
       // A gateway skill's own scripts, tested where they live. NOT its
       // `payload/` — those files import as if already installed under `src/`,
       // so they only resolve once the skill has been applied, and the skill
