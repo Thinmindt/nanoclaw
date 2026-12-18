@@ -49,6 +49,9 @@ jobs:
       - name: Typecheck container
         run: pnpm exec tsc -p container/agent-runner/tsconfig.json --noEmit
 
+      - name: Typecheck workbench board
+        run: pnpm exec tsc -p tools/workbench-board/tsconfig.json --noEmit
+
   test:
     runs-on: ubuntu-26.04
     strategy:
