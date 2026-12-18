@@ -3,9 +3,12 @@
 A read-only board of the Project Manager's workbench, for the owner's phone and desk. One page at `/`:
 six columns (Ideas; Waiting on the owner; Building; In review; Waiting on the owner's hands; Done) with
 a card per item, and a "Doesn't fit" strip above them for any item the grid in `board.ts` does not
-place, and any item file or project folder it could not read (a folder's name ends in `/`). A parent item has no card: its title and "n of m done" sit on each child's card.
+place, and any item file or project folder that fails to read (a folder's name ends in `/`). A parent
+item has no card: its title and "n of m done" sit on each child's card.
 
-It reads `projects/*/items/*.md` under the workbench on every request and never writes there. It
+It reads `projects/*/items/*.md` under the workbench on every request and never writes there. It never
+follows a symlink: a linked project or item file, or anything that is not a real folder or file, is
+skipped and not shown; a project whose `items` is a link or a file fails to read. It
 listens on `127.0.0.1:8792` only and is reached through Tailscale Serve on Windows, tailnet only.
 
 | File | What it holds |

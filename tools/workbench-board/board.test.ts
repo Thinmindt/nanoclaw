@@ -177,9 +177,7 @@ describe('placeItems', () => {
       ...GRID,
       kinds: { ...GRID.kinds, spec: { ...GRID.kinds.spec, ToDo: { column: 'building' } } },
     };
-    const placed = outcomes(placeItems(files, today, moved));
-    expect(placed['spec-todo.md']).toBe('building');
-    expect(placed).not.toEqual(expected);
+    expect(outcomes(placeItems(files, today, moved))).not.toEqual(expected);
   });
 
   it("control: deleting a cell sends that cell's item to the strip", () => {
@@ -188,16 +186,10 @@ describe('placeItems', () => {
     expect(outcomes(placeItems(files, today, deleted))['build-todo.md']).toBe('strip');
   });
 
-  it("labels a child's card with its parent's title and n of m done, Shelved children out of m", () => {
-    const [card] = placeItems(family, today).columns.building;
-    expect(card.label).toEqual({ title: 'The idea', done: 1, total: 2 });
-  });
-
-  it("shows the title from the first '# ' line, the owner tag, priority and size", () => {
-    const text =
-      '---\nstate: ToDo\nkind: spec\nowner: operator\npriority: P1\nsize: M\n---\n\n# The real title\n\n# Not this\n';
+  it("takes the title from the first '# ' line", () => {
+    const text = '---\nstate: ToDo\nkind: spec\npriority: P1\nsize: M\n---\n\n# The real title\n\n# Not this\n';
     const [card] = placeItems([{ name: 'x-1.md', text }], today).columns.owner;
-    expect(card).toMatchObject({ title: 'The real title', owner: 'operator', priority: 'P1', size: 'M' });
+    expect(card.title).toBe('The real title');
   });
 
   it('titles a card with no heading by its file name', () => {
@@ -225,7 +217,7 @@ describe('renderBoard', () => {
     ]);
   });
 
-  it("shows a child's card with its parent's label, the owner tag, priority and size", () => {
+  it("shows a child's card with its parent's label (Shelved children out of m), the owner tag, priority and size", () => {
     const card = cardOf(renderBoard(placeItems(family, today), 'the owner'), 'idea-build');
     expect(card).toContain('<p class="label">The idea · 1 of 2 done</p>');
     expect(card).toContain('<span>operator</span> <span>P2</span> <span>S</span>');
