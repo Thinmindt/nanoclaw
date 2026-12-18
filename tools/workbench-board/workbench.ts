@@ -20,8 +20,6 @@ function readProject(projects: AnchoredDir, project: string): ItemFile[] {
   let items: AnchoredDir | null;
   try {
     items = projectDir.openDir('items');
-  } catch (err) {
-    return [unreadable(`${project}/items`, err)];
   } finally {
     projectDir.close();
   }

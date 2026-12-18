@@ -106,11 +106,9 @@ describe('workbench board server', () => {
     // A folder's entry is never taken for an item a parent field names.
     expect(reply.body).toContain('<li>child-of-folder.md: parent matches no listed item</li>');
     const strip = [...reply.body.matchAll(/<li>(.*?):/g)].map((match) => match[1]);
-    expect(strip.sort()).toEqual(['back\\slash/', 'child-of-folder.md', 'delta/items', 'gamma/items', 'odd\\name.md']);
+    expect(strip.sort()).toEqual(['back\\slash/', 'child-of-folder.md', 'delta/', 'gamma/', 'odd\\name.md']);
     // The strip says why, so the operator knows what to fix.
-    expect(reply.body).toContain(
-      '<li>gamma/items: could not be read: refusing &#39;items&#39;: not a real directory</li>',
-    );
+    expect(reply.body).toContain('<li>gamma/: could not be read: refusing &#39;items&#39;: not a real directory</li>');
   });
 
   it('refuses to start without each of its three settings', () => {
