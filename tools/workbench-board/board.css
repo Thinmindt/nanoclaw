@@ -1,0 +1,89 @@
+body {
+  margin: 0;
+  font: 15px/1.35 system-ui, sans-serif;
+  background: #f4f4f2;
+  color: #1d1d1b;
+}
+
+h2 {
+  margin: 0 0 8px;
+  font-size: 15px;
+}
+
+.count {
+  color: #6b6b66;
+  font-weight: normal;
+}
+
+.strip {
+  margin: 8px;
+  padding: 8px 12px;
+  border-left: 4px solid #c2410c;
+  background: #fff7ed;
+}
+
+.strip ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+/* Six columns side by side; the row scrolls sideways on a phone. */
+.board {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  overflow-x: auto;
+  scroll-snap-type: x proximity;
+}
+
+.column {
+  flex: 0 0 min(280px, 85vw);
+  scroll-snap-align: start;
+}
+
+.card {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 12%);
+}
+
+.card h3 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+
+.label {
+  margin: 0 0 4px;
+  color: #4b5563;
+  font-size: 13px;
+}
+
+.tags {
+  margin: 0;
+  font-size: 13px;
+}
+
+.tags span {
+  display: inline-block;
+  padding: 0 6px;
+  border-radius: 4px;
+  background: #e7e5e4;
+}
+
+.tags .id {
+  background: none;
+  padding: 0;
+  color: #6b6b66;
+}
+
+.tags .queued {
+  background: #fde68a;
+}
+
+.older {
+  color: #6b6b66;
+  font-size: 13px;
+}
