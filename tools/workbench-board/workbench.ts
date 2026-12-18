@@ -2,38 +2,58 @@
  * Reads the item files, `projects/<project>/items/*.md`, under the workbench.
  * Seats write the workbench, so every folder below the root is opened through
  * an anchored descriptor that never follows a symlink, and only real
- * directories and regular files are read. The server never writes here.
+ * directories and regular files are read. An entry that cannot be read comes
+ * back with a fault, for the strip, so one bad entry never hides the rest.
+ * The server never writes here.
  */
 import { AnchoredDir } from '../../src/anchored-dir.js';
 
 import type { ItemFile } from './board.js';
 
-function withDir<T>(dir: AnchoredDir, use: (dir: AnchoredDir) => T): T {
+function unreadable(name: string, err: unknown): ItemFile {
+  return { name, text: '', fault: `could not be read: ${err instanceof Error ? err.message : String(err)}` };
+}
+
+function readProject(projects: AnchoredDir, project: string): ItemFile[] {
+  if (!projects.lstat(project).isDirectory()) return [];
+  const projectDir = projects.openDir(project)!;
+  let items: AnchoredDir | null;
   try {
-    return use(dir);
+    items = projectDir.openDir('items');
+  } catch (err) {
+    return [unreadable(`${project}/items`, err)];
   } finally {
-    dir.close();
+    projectDir.close();
+  }
+  if (!items) return [];
+  try {
+    return items
+      .entries()
+      .filter((name) => name.endsWith('.md'))
+      .flatMap((name) => {
+        try {
+          return items.lstat(name).isFile() ? [{ name, text: items.readFile(name).toString('utf8') }] : [];
+        } catch (err) {
+          return [unreadable(name, err)];
+        }
+      });
+  } finally {
+    items.close();
   }
 }
 
 export function readItemFiles(workbench: string): ItemFile[] {
   const projects = AnchoredDir.open(workbench, ['projects']);
   if (!projects) throw new Error(`no projects folder in the workbench at ${workbench}`);
-  return withDir(projects, (projects) =>
-    projects
-      .entries()
-      .filter((project) => projects.lstat(project).isDirectory())
-      .flatMap((project) =>
-        withDir(projects.openDir(project)!, (projectDir) => {
-          const items = projectDir.openDir('items');
-          if (!items) return [];
-          return withDir(items, (items) =>
-            items
-              .entries()
-              .filter((name) => name.endsWith('.md') && items.lstat(name).isFile())
-              .map((name) => ({ name, text: items.readFile(name).toString('utf8') })),
-          );
-        }),
-      ),
-  );
+  try {
+    return projects.entries().flatMap((project) => {
+      try {
+        return readProject(projects, project);
+      } catch (err) {
+        return [unreadable(project, err)];
+      }
+    });
+  } finally {
+    projects.close();
+  }
 }

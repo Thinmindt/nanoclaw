@@ -79,6 +79,8 @@ export interface ItemFile {
   /** The file's name in its project's items folder, as listed. */
   name: string;
   text: string;
+  /** Why the reader could not read it, if it could not. */
+  fault?: string;
 }
 
 interface Item {
@@ -98,6 +100,7 @@ function parseItem(file: ItemFile): Item {
   const closing = lines[0] === '---' ? lines.indexOf('---', 1) : -1;
   const heading = lines.slice(closing + 1).find((line) => line.startsWith('# '));
   const item: Item = { name: file.name, stem, title: heading?.slice(2).trim() ?? stem, fields: {} };
+  if (file.fault) return { ...item, fault: file.fault };
   if (closing === -1) return { ...item, fault: 'no frontmatter' };
   let data: unknown;
   try {
@@ -146,6 +149,8 @@ function misfit(item: Item, children: Item[], parent: Item | undefined): string 
   if (priority === undefined) return 'missing priority';
   if (size === undefined) return 'missing size';
   if (item.fields.parent !== undefined && !parent) return 'parent matches no listed item';
+  // A parent with a fault has unread fields, so whether it has a parent of its own is unknown.
+  if (parent?.fault) return "its parent doesn't fit";
   if (parent?.fields.parent !== undefined) return 'its parent has a parent';
   if (kind !== undefined && children.length > 0) return 'has a kind and children';
   return undefined;

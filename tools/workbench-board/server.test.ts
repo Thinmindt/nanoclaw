@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { type BoardConfig, createBoardServer, readSettings, SECURITY_HEADERS } from './server.js';
+import { type BoardConfig, createBoardServer, readSettings } from './server.js';
 
 const HOST = 'board.example.ts.net:8443';
 
@@ -32,6 +32,12 @@ beforeAll(() => {
   fs.symlinkSync(outside, path.join(workbench, 'projects', 'linked-project'));
   write(path.join(workbench, 'projects', 'README.md'), 'a file among the projects');
   fs.mkdirSync(path.join(workbench, 'projects', 'no-items-yet'));
+  // Entries the reader refuses: each goes to the strip, and the rest of the board still shows.
+  fs.mkdirSync(path.join(workbench, 'projects', 'gamma'));
+  fs.symlinkSync(path.join(outside, 'items'), path.join(workbench, 'projects', 'gamma', 'items'));
+  write(path.join(workbench, 'projects', 'delta', 'items'), 'a file where the items folder should be');
+  fs.mkdirSync(path.join(workbench, 'projects', 'back\\slash'));
+  write(path.join(items, 'odd\\name.md'), '---\nstate: Gap\npriority: P1\nsize: S\n---\n\n# Odd name\n');
 });
 
 afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -54,7 +60,7 @@ async function request(
   const server = createBoardServer({
     host: HOST,
     workbench,
-    ownerName: 'Sam',
+    ownerName: 'the owner',
     log: (line) => log.push(line),
     ...config,
   });
@@ -88,9 +94,21 @@ describe('workbench board server', () => {
     expect(reply.body).not.toContain('notes.txt');
   });
 
+  it('sends an entry it cannot read to the strip and still shows the rest', async () => {
+    const { reply } = await request({}, '/');
+    expect(reply.status).toBe(200);
+    expect(reply.body).toContain('Inside item');
+    const strip = [...reply.body.matchAll(/<li>(.*?):/g)].map((match) => match[1]);
+    expect(strip.sort()).toEqual(['back\\slash', 'delta/items', 'gamma/items', 'odd\\name.md']);
+    // The strip says why, so the operator knows what to fix.
+    expect(reply.body).toContain(
+      '<li>gamma/items: could not be read: refusing &#39;items&#39;: not a real directory</li>',
+    );
+  });
+
   it('refuses to start without each of its three settings', () => {
-    const env = { BOARD_HOST: HOST, BOARD_WORKBENCH: '/wb', BOARD_OWNER: 'Sam' };
-    expect(readSettings(env)).toEqual({ host: HOST, workbench: '/wb', ownerName: 'Sam' });
+    const env = { BOARD_HOST: HOST, BOARD_WORKBENCH: '/wb', BOARD_OWNER: 'the owner' };
+    expect(readSettings(env)).toEqual({ host: HOST, workbench: '/wb', ownerName: 'the owner' });
     for (const name of Object.keys(env)) {
       expect(() => readSettings({ ...env, [name]: '' }), name).toThrow(`${name} is not set`);
     }
@@ -121,10 +139,11 @@ describe('workbench board server', () => {
     expect(reply.headers['content-type']).toBe('text/css; charset=utf-8');
   });
 
-  it('answers 500 and logs why when the workbench cannot be read', async () => {
+  it("answers 500 when the workbench cannot be read, with the reason in the request's one log line", async () => {
     const { reply, log } = await request({ workbench: path.join(root, 'missing') }, '/');
     expect(reply.status).toBe(500);
-    expect(log[0]).toContain('no projects folder');
+    expect(log).toHaveLength(1);
+    expect(JSON.parse(log[0]).error).toContain('no projects folder');
   });
 
   it('puts the security headers on every response and never sets a cookie', async () => {
@@ -135,9 +154,15 @@ describe('workbench board server', () => {
       request({ workbench: path.join(root, 'missing') }, '/'),
     ]);
     for (const { reply } of replies) {
-      expect(reply.headers).toMatchObject(
-        Object.fromEntries(Object.entries(SECURITY_HEADERS).map(([key, value]) => [key.toLowerCase(), value])),
-      );
+      // The values as the criterion writes them, not the module's constant.
+      expect(reply.headers).toMatchObject({
+        'content-security-policy':
+          "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
+          "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        'x-content-type-options': 'nosniff',
+        'referrer-policy': 'no-referrer',
+        'cache-control': 'no-store',
+      });
       expect(reply.headers['set-cookie']).toBeUndefined();
     }
   });

@@ -15,8 +15,6 @@ export interface BoardConfig {
   workbench: string;
   /** The owner's name, for the two "Waiting on" columns. */
   ownerName: string;
-  /** Today, for the Done window. */
-  now?: () => Date;
   log?: (line: string) => void;
 }
 
@@ -34,7 +32,7 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
 }
 
 /** On every response, whatever its status. No route sets a cookie. */
-export const SECURITY_HEADERS = {
+const SECURITY_HEADERS = {
   'Content-Security-Policy':
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
     "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
@@ -53,14 +51,16 @@ const ROUTES = new Map<string, Route>([
     '/',
     (config) => ({
       type: 'text/html; charset=utf-8',
-      body: renderBoard(
-        placeItems(readItemFiles(config.workbench), (config.now ?? (() => new Date()))()),
-        config.ownerName,
-      ),
+      body: renderBoard(placeItems(readItemFiles(config.workbench), new Date()), config.ownerName),
     }),
   ],
   ['/board.css', () => ({ type: 'text/css; charset=utf-8', body: css })],
 ]);
+
+/** The line the server logs once it listens; deploy.sh reads the commit from its end. */
+export function startLine(port: number, host: string, commit: string): string {
+  return `workbench-board: listening on 127.0.0.1:${port} for ${host}, commit ${commit}`;
+}
 
 function respond(res: http.ServerResponse, status: number, type: string, body: string | Buffer): void {
   res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': type });
@@ -71,6 +71,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
   const log = config.log ?? ((line: string) => console.log(line));
   return http.createServer((req, res) => {
     // One line per request, from the headers only; JSON keeps a header's newline from forging a line.
+    let error: string | undefined;
     res.on('finish', () =>
       log(
         JSON.stringify({
@@ -81,6 +82,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
           origin: req.headers.origin,
           login: req.headers['tailscale-user-login'],
           forwardedFor: req.headers['x-forwarded-for'],
+          error,
         }),
       ),
     );
@@ -91,7 +93,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
     try {
       page = route(config);
     } catch (err) {
-      log(`workbench-board: ${req.url} failed: ${err instanceof Error ? err.message : String(err)}`);
+      error = err instanceof Error ? err.message : String(err);
       return respond(res, 500, 'text/plain; charset=utf-8', 'board unavailable\n');
     }
     respond(res, 200, page.type, page.body);

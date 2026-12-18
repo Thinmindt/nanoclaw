@@ -126,6 +126,20 @@ add(item('child-of-kind', { ...base, state: 'In progress', kind: 'build', parent
 add({ name: 'no-frontmatter.md', text: '# Just a heading\nstate: Gap\npriority: P2\nsize: S\nend' }, 'strip');
 add({ name: 'empty-frontmatter.md', text: '---\n---\n# Empty\n' }, 'strip');
 add({ name: 'bad-yaml.md', text: '---\nstate: [ToDo\n---\n# Bad\n' }, 'strip');
+// A child whose parent's own fields don't read, so the parent's parent is unknown.
+// faulty-parent's `parent:` is never read, so faulty-top has no child the board can see: a lone Agreed item.
+add(item('faulty-top', { ...base, state: 'Agreed' }), 'strip');
+add(item('faulty-parent', { ...base, state: 'Agreed', kind: '[spec]', parent: 'faulty-top' }), 'strip');
+add(item('child-of-faulty', { ...base, state: 'In progress', kind: 'build', parent: 'faulty-parent' }), 'strip');
+// Line endings written from Windows.
+add({ name: 'crlf.md', text: '---\r\nstate: Gap\r\npriority: P2\r\nsize: S\r\n---\r\n# Crlf\r\n' }, 'ideas');
+
+const family = [
+  item('idea', { ...base, state: 'Agreed' }, 'The idea'),
+  item('idea-spec', { ...base, state: 'Done', kind: 'spec', parent: 'idea' }),
+  item('idea-build', { ...base, state: 'In progress', kind: 'build', owner: 'operator', parent: 'idea' }),
+  item('idea-dropped', { ...base, state: 'Shelved', kind: 'owner-step', parent: 'idea' }),
+];
 
 /** Each file's place on the board, as `expected` names it. */
 function outcomes(board: Board): Record<string, string> {
@@ -175,12 +189,6 @@ describe('placeItems', () => {
   });
 
   it("labels a child's card with its parent's title and n of m done, Shelved children out of m", () => {
-    const family = [
-      item('idea', { ...base, state: 'Agreed' }, 'The idea'),
-      item('idea-spec', { ...base, state: 'Done', kind: 'spec', parent: 'idea' }),
-      item('idea-build', { ...base, state: 'In progress', kind: 'build', parent: 'idea' }),
-      item('idea-dropped', { ...base, state: 'Shelved', kind: 'owner-step', parent: 'idea' }),
-    ];
     const [card] = placeItems(family, today).columns.building;
     expect(card.label).toEqual({ title: 'The idea', done: 1, total: 2 });
   });
@@ -200,25 +208,32 @@ describe('placeItems', () => {
 });
 
 describe('renderBoard', () => {
+  /** The rendered card of the item file `stem`. */
+  const cardOf = (page: string, stem: string) =>
+    page.match(new RegExp(`<article class="card">(?:(?!</article>).)*${stem}(?:(?!</article>).)*</article>`))?.[0];
+
   it('shows six columns in order, the two waiting columns named for the owner', () => {
-    const page = renderBoard(placeItems([], today), 'Sam');
+    const page = renderBoard(placeItems([], today), 'the owner');
     const headings = [...page.matchAll(/<section class="column"><h2>(.*?) <span/g)].map((match) => match[1]);
     expect(headings).toEqual([
       'Ideas',
-      'Waiting on Sam',
+      'Waiting on the owner',
       'Building',
       'In review',
-      'Waiting on Sam&#39;s hands',
+      'Waiting on the owner&#39;s hands',
       'Done',
     ]);
   });
 
+  it("shows a child's card with its parent's label, the owner tag, priority and size", () => {
+    const card = cardOf(renderBoard(placeItems(family, today), 'the owner'), 'idea-build');
+    expect(card).toContain('<p class="label">The idea · 1 of 2 done</p>');
+    expect(card).toContain('<span>operator</span> <span>P2</span> <span>S</span>');
+  });
+
   it('marks a queued build, and counts the Done items past the window', () => {
-    const page = renderBoard(placeItems(files, today), 'Sam');
-    const card = page.match(
-      /<article class="card">(?:(?!<\/article>).)*build-todo(?:(?!<\/article>).)*<\/article>/,
-    )?.[0];
-    expect(card).toContain('<span class="queued">queued</span>');
+    const page = renderBoard(placeItems(files, today), 'the owner');
+    expect(cardOf(page, 'build-todo')).toContain('<span class="queued">queued</span>');
     expect(page).toContain('<p class="older">2 done earlier</p>');
   });
 
@@ -227,9 +242,12 @@ describe('renderBoard', () => {
       item('script', { ...base, state: 'Gap' }, '<script>alert(1)</script>'),
       item('onerror', { ...base, state: 'Gap', owner: '"<b>"' }, '<img src=x onerror=alert(1)>'),
       { name: '<i>odd</i>.md', text: 'no frontmatter' },
+      // A parent's title reaches the page as its children's label, a file name as the card's id.
+      item('hostile-parent', { ...base, state: 'Agreed' }, '<svg onload=alert(1)>'),
+      item('<u>kid</u>', { ...base, state: 'In progress', kind: 'build', parent: 'hostile-parent' }),
     ];
-    const page = renderBoard(placeItems(hostile, today), 'Sam');
-    expect(page).not.toMatch(/<script|<img|<b>|<i>/);
+    const page = renderBoard(placeItems(hostile, today), 'the owner');
+    expect(page).not.toMatch(/<script|<img|<b>|<i>|<svg|<u>/);
     expect(page).toContain('&#60;script&#62;alert(1)&#60;/script&#62;');
     expect(page).toContain('&#60;img src=x onerror=alert(1)&#62;');
   });
