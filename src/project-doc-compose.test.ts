@@ -27,6 +27,8 @@ import {
   renderBaseInstructions,
   type ProjectDocSpec,
 } from './project-doc-compose.js';
+import { getProviderHostContract } from './provider-contracts/index.js';
+import { providerProjectDocSpec } from './provider-contracts/realize.js';
 import type { AgentGroup } from './types.js';
 
 const CLAUDE_SPEC: ProjectDocSpec = {
@@ -336,14 +338,16 @@ describe('composeGroupProjectDoc skill selection', () => {
 
 describe('composeGroupProjectDoc cli_scope', () => {
   // Red-on-delete guard for the `scheduling`/`cli` exclusion: the agent is
-  // taught `ncl tasks` iff it has ncl.
-  it('inlines the scheduling module at the default cli_scope', async () => {
-    const ag = await seed('ag-sched', 'sched-group');
+  // taught `ncl tasks` iff it has ncl. The fixed phrase pins the write-down
+  // rule every provider's document must carry.
+  it.each(['claude', 'codex'])('inlines the scheduling module at the default cli_scope (%s)', async (provider) => {
+    const ag = await seed(`ag-sched-${provider}`, `sched-group-${provider}`);
 
-    const doc = await compose(ag);
+    const doc = await compose(ag, providerProjectDocSpec(getProviderHostContract(provider)!)!);
 
     expect(doc).toContain('# NanoClaw Module: scheduling');
     expect(doc).toContain('# NanoClaw Module: cli');
+    expect(doc).toContain('goes into the file the run picks its work from');
   });
 
   it('excludes both scheduling and cli when cli_scope is disabled', async () => {
