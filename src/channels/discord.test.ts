@@ -116,11 +116,11 @@ describe('checkApplicationRecord', () => {
 });
 
 describe('dropBotPosts', () => {
-  function post(isBot: boolean): InboundMessage {
+  function post(isBot: boolean, text = 'hello'): InboundMessage {
     return {
       id: 'm1',
       kind: 'chat-sdk',
-      content: { text: 'hello', author: { userId: 'u1', userName: 'someone', isBot, isMe: false } },
+      content: { text, author: { userId: 'u1', userName: 'someone', isBot, isMe: false } },
       timestamp: '2026-01-01T00:00:00.000Z',
     };
   }
@@ -141,6 +141,12 @@ describe('dropBotPosts', () => {
   it("drops a bot's post before the router", async () => {
     const { setup, routed } = wrapped();
     await setup.onInbound('discord:g1:c1', null, post(true));
+    expect(routed).toEqual([]);
+  });
+
+  it("drops a bot's post that carries the broadcast word and an @-mention", async () => {
+    const { setup, routed } = wrapped();
+    await setup.onInbound('discord:g1:c1', null, post(true, 'allseats <@123> the plan is up'));
     expect(routed).toEqual([]);
   });
 

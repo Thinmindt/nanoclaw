@@ -90,6 +90,43 @@ describe('migrations', () => {
     }
   });
 
+  it('clears engage_pattern on mention wirings and leaves pattern wirings alone (027)', async () => {
+    await createMessagingGroup({
+      id: 'mg-1',
+      channel_type: 'discord',
+      platform_id: 'chan-1',
+      name: null,
+      is_group: 1,
+      unknown_sender_policy: 'strict',
+      created_at: now(),
+    });
+    const modes = ['pattern', 'mention', 'mention-sticky'] as const;
+    for (const mode of modes) {
+      await createAgentGroup({ id: `ag-${mode}`, name: mode, folder: mode, agent_provider: null, created_at: now() });
+      await createMessagingGroupAgent({
+        id: `mga-${mode}`,
+        messaging_group_id: 'mg-1',
+        agent_group_id: `ag-${mode}`,
+        engage_mode: mode,
+        engage_pattern: '.',
+        sender_scope: 'all',
+        ignored_message_policy: 'drop',
+        session_mode: 'shared',
+        priority: 0,
+        created_at: now(),
+      });
+    }
+
+    // Run 027 again, as the first start after the deploy will, over these rows.
+    await getDb().run(`DELETE FROM schema_version WHERE name = 'mention-wiring-patterns'`);
+    await runMigrations(getDb());
+
+    const patterns = await Promise.all(
+      modes.map(async (m) => (await getMessagingGroupAgent(`mga-${m}`))!.engage_pattern),
+    );
+    expect(patterns).toEqual(['.', null, null]);
+  });
+
   it('persists ask_user_question card bodies for terminal rendering (026)', async () => {
     const db = await initSqliteTestDb();
     await runMigrations(db);

@@ -179,7 +179,13 @@ describe('registerSessionCreatedHook', () => {
     await activate();
     // A mention-mode wiring with accumulate policy: a non-mention message
     // takes the accumulate path (wake=false) and still creates the session.
-    await seedWiring({ isGroup: 1, engageMode: 'mention', ignoredMessagePolicy: 'accumulate', sessionMode: 'shared' });
+    await seedWiring({
+      isGroup: 1,
+      engageMode: 'mention',
+      engagePattern: null,
+      ignoredMessagePolicy: 'accumulate',
+      sessionMode: 'shared',
+    });
 
     const events: SessionCreatedEvent[] = [];
     registerSessionCreatedHook((event) => {
