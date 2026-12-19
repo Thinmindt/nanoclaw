@@ -96,8 +96,9 @@ A hook the agent writes in its Codex home or its workspace stays untrusted and n
 Web search is off the same way: `codex-requirements.toml`, installed root-owned at
 `/etc/codex/requirements.toml`, allows only the `disabled` mode, so Codex refuses any mode the
 agent's own `config.toml` asks for. Web search runs on OpenAI's side, where the egress gateway
-never sees the query. The same file pins off the eight feature switches the runner writes off
-(apps, plugins, remote plugins, the three browser-use switches, computer use and native memory),
+never sees the query. The same file pins off the fourteen feature switches the runner writes off
+(apps, plugins, remote plugins, the three browser-use switches, computer use, native memory,
+Codex's self-update, and five more from the review of 0.179.0, each with its reason there),
 so a config file the agent writes cannot turn one back on; for a project config file the smoke
 test shows Codex holding the switch off, with no warning. A unit test fails when the pin and the runner's
 values differ, and a change to the pin takes an image rebuild. `codex-requirements.control.toml`

@@ -17,3 +17,15 @@ browser_use_full_cdp_access = false
 browser_use_external = false
 computer_use = false
 memories = false
+# Codex updating itself past the image's pin.
+daemon_updates = false
+# Default turned on at 0.179.0: it would import other agents' memory from the seat's folders as instructions.
+external_agent_memory_import = false
+# Default turned on at 0.179.0: the model would see skill names without the descriptions it picks them by.
+omit_skill_descriptions = false
+# Off, under development: lets the agent propose changes to its own live settings.
+config_tools = false
+# Off, under development: several saved ChatGPT logins in one seat.
+chatgpt_account_switching = false
+# Off, under development: fetches Statsig decisions, a third-party call.
+statsig_gates = false

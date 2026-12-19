@@ -33,7 +33,7 @@ function readBeside(file: string): string {
   return fs.readFileSync(new URL(`./${file}`, import.meta.url), 'utf-8');
 }
 
-// Codex 0.169.0 answers in one page of 215; a page asked for with a limit comes back with
+// Codex 0.179.0 answers in one page of 254; a page asked for with a limit comes back with
 // the next page's cursor, and null on the last.
 const PAGE_CAP = 20;
 

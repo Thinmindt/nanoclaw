@@ -50,16 +50,7 @@ async function hooksRunAtFirstTurn(): Promise<string[]> {
 // The workflow runs this file twice: on the image as built, which pins these switches off
 // (codex-requirements.toml), and with codex-requirements.control.toml mounted over the pin.
 const control = Boolean(process.env.CODEX_SMOKE_CONTROL);
-const PINNED = [
-  'apps',
-  'plugins',
-  'remote_plugin',
-  'browser_use',
-  'browser_use_full_cdp_access',
-  'browser_use_external',
-  'computer_use',
-  'memories',
-];
+const PINNED = readPinnedSwitches();
 // A value the runner's own config sets to 32768, so 31337 reads back only from a planted file.
 const MARKER = 'project_doc_max_bytes = 31337';
 // Where Codex calls the ChatGPT apps server, under chatgpt_base_url.
@@ -364,8 +355,6 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     expect(read.enabled.apps).toBe(control);
   }, 60_000);
 
-  // The pins come from the source requirements file, not /etc/codex: the control run mounts
-  // a file there that pins nothing, and both runs must agree.
   // The schema the contract test checks the runner's requests against
   // (codex-app-server.contract.test.ts) is the one this Codex generates.
   it('generates the committed app-server schema', () => {
@@ -378,6 +367,8 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     );
   });
 
+  // The pins come from the source requirements file, not /etc/codex: the control run mounts
+  // a file there that pins nothing, and both runs must agree.
   it('reports every switch pinned off or allowed with a reason, and the same switches as the CLI', async () => {
     writeCodexConfigToml({});
     const server = spawnCodexAppServer();
