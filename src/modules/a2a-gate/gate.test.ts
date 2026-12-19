@@ -138,7 +138,7 @@ describe('a2a-gate on messages to the scout', () => {
     'Your message to Scout was not sent: no approval policy is set on this line. Ask the owner to add one; rephrasing will not help.';
   const REPHRASE = 'Rephrase without it and send again.';
   const BEGAN =
-    'The rest of this note, after "The message began:", is the refused message\'s first line, copied as sent. The message began:';
+    'The rest of this note, after "The message began:", is the refused message\'s first non-blank line in the sender\'s words, with invisible characters removed and cut at 80 characters. The message began:';
 
   it('refuses a clean question on a line with no approval policy, and tells the sender why', async () => {
     await expect(send(architect, SCOUT, 'Which Bun release first read pnpm workspace globs?')).rejects.toThrow(
