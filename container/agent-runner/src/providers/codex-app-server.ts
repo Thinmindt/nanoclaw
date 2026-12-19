@@ -295,7 +295,6 @@ export async function startOrResumeCodexThread(
     baseInstructions: params.baseInstructions,
     developerInstructions: params.developerInstructions,
     personality: params.personality ?? codexTone.default,
-    persistExtendedHistory: false,
   };
 
   if (threadId) {
