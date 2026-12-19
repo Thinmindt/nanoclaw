@@ -366,6 +366,18 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
 
   // The pins come from the source requirements file, not /etc/codex: the control run mounts
   // a file there that pins nothing, and both runs must agree.
+  // The schema the contract test checks the runner's requests against
+  // (codex-app-server.contract.test.ts) is the one this Codex generates.
+  it('generates the committed app-server schema', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-schema-'));
+    execFileSync('codex', ['app-server', 'generate-json-schema', '--experimental', '-o', out]);
+    const root = path.join(import.meta.dir, 'codex-app-server-schema');
+    const [version] = fs.readdirSync(root);
+    expect(fs.readFileSync(path.join(out, 'ClientRequest.json'), 'utf8')).toBe(
+      fs.readFileSync(path.join(root, version, 'ClientRequest.json'), 'utf8'),
+    );
+  });
+
   it('reports every switch pinned off or allowed with a reason, and the same switches as the CLI', async () => {
     writeCodexConfigToml({});
     const server = spawnCodexAppServer();

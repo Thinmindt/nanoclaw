@@ -51,12 +51,14 @@ rm -f src/providers/codex.ts \
       container/agent-runner/src/providers/codex-contract-parity.test.ts \
       container/agent-runner/src/providers/codex.conformance.test.ts \
       container/agent-runner/src/providers/codex-cli-tools.test.ts \
+      container/agent-runner/src/providers/codex-app-server.contract.test.ts \
       container/agent-runner/src/provider-contracts/codex.ts \
       setup/providers/codex.ts \
       setup/providers/codex.test.ts \
       setup/providers/codex-registration.test.ts \
       scripts/codex-auth.ts \
       .github/workflows/codex-smoke.yml
+rm -rf container/agent-runner/src/providers/codex-app-server-schema
 ```
 
 This skill itself (`.claude/skills/add-codex/`) stays — it ships with trunk so the provider can be re-added later.

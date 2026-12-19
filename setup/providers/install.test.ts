@@ -119,6 +119,7 @@ describe('OpenCode setup installation and refresh', () => {
     const codexSkill = '.claude/skills/add-codex';
     fs.cpSync(codexSkill, path.join(directory, codexSkill), { recursive: true });
     const directives = parseDirectives(fs.readFileSync(path.join(codexSkill, 'SKILL.md'), 'utf8'));
+    let pin = '';
     for (const directive of directives) {
       if (directive.kind === 'copy') {
         for (const mapping of directive.body) {
@@ -132,6 +133,7 @@ describe('OpenCode setup installation and refresh', () => {
         fs.appendFileSync(path.join(directory, String(directive.attrs.to)), directive.body.join('\n') + '\n');
       } else if (directive.kind === 'json-merge') {
         fs.writeFileSync(path.join(directory, String(directive.attrs.into)), `[${directive.body.join('\n')}]`);
+        pin = JSON.parse(directive.body.join('\n')).version;
       }
     }
     const before = tree(directory);
@@ -140,6 +142,7 @@ describe('OpenCode setup installation and refresh', () => {
     expect(result.changed).toBe(false);
     expect(fixture.commands).toEqual([
       `grep -qsF ./exchange-archive.js container/agent-runner/src/providers/codex.ts || grep -qsF providers/exchange-archive.js container/agent-runner/src/provider-contracts/codex.ts || rm -f container/agent-runner/src/providers/exchange-archive.ts container/agent-runner/src/providers/exchange-archive.test.ts`,
+      `for d in container/agent-runner/src/providers/codex-app-server-schema/*/; do [ "$d" = container/agent-runner/src/providers/codex-app-server-schema/${pin}/ ] || rm -rf "$d"; done`,
     ]);
     expect(tree(directory)).toEqual(before);
   });
