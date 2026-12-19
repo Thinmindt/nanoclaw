@@ -77,7 +77,7 @@ CREATE TABLE messaging_group_agents (
 ```
 
 - `session_mode`: `shared` (one session per channel), `per-thread` (one per thread), `agent-shared` (one per agent group across all channels).
-- `engage_mode` / `engage_pattern` / `sender_scope` / `ignored_message_policy`: four orthogonal axes (migration 010) that replaced v1's opaque `trigger_rules` JSON + `response_scope` enum. `engage_mode='pattern'` requires `engage_pattern` (`'.'` matches every message — the "always respond" flavor); `sender_scope='known'` restricts engagement to group members; `ignored_message_policy='accumulate'` keeps ignored messages as context instead of dropping them.
+- `engage_mode` / `engage_pattern` / `sender_scope` / `ignored_message_policy`: four orthogonal axes (migration 010) that replaced v1's opaque `trigger_rules` JSON + `response_scope` enum. `engage_mode='pattern'` requires `engage_pattern` (`'.'` matches every message — the "always respond" flavor); on `engage_mode='mention'` an `engage_pattern` is an optional broadcast word that also wakes the agent, matched case-insensitively, and `mention-sticky` ignores it; `sender_scope='known'` restricts engagement to group members; `ignored_message_policy='accumulate'` keeps ignored messages as context instead of dropping them.
 - **Side effect:** creating a wiring must also populate `agent_destinations` — don't mutate one without the other (see §1.10).
 
 ### 1.4 `users`
@@ -444,6 +444,7 @@ Several early migrations were later renamed/retired and replaced by "module" fil
 | 21 | `approval-question-render-metadata` | `021-approval-question.ts` | `question` card-body column on all three approval tables so terminal edits retain the original request |
 | 22 | `messaging-group-detached-at` | `022-messaging-group-detached.ts` | `messaging_groups.detached_at` — records when the bot left a channel without deleting its wiring |
 | 26 | `pending-question-body` | `026-pending-question-body.ts` | `pending_questions.question` — the card body, so an answered ask_user_question card keeps its question |
+| 27 | `mention-wiring-patterns` | `027-mention-wiring-patterns.ts` | clears `messaging_group_agents.engage_pattern` on `mention` and `mention-sticky` rows; on `mention` it became the broadcast word |
 
 Numbers 5 and 6 are intentionally absent — migrations were renumbered during early development.
 
