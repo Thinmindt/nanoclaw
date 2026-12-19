@@ -35,8 +35,9 @@ message is not delivered. The sender gets one system note saying which rule matc
 matched (for a term, the term as listed, and whether it was found with spaces and punctuation
 removed), so it can rephrase and send again. Every refusal note the gate writes ends with the
 refused message's first non-blank line, cut at 80 code points, with invisible characters removed,
-last and with no marks around it, so nothing in it can end it early ("The message began: ..."; "(no
-text)" when it has none), so a sender with two messages in flight knows which one was refused. The host log carries the rule only, never the matched text or the quote.
+last and with no marks around it, so nothing in it can end it early. A host sentence before it says
+the rest of the note, after "The message began:", is the refused message's first line, copied as sent
+("The message began: (no text)" when it has none, with no such sentence), so a sender with two messages in flight knows which one was refused. The host log carries the rule only, never the matched text or the quote.
 If either term file is
 missing or unreadable, every gated message is refused: an unconfigured gate is a closed gate.
 Pairs whose target is not gated are untouched.

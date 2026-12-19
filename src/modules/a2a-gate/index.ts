@@ -142,17 +142,19 @@ function parseContent(content: unknown): { text: string; files: string[]; unchec
 /**
  * The end of every refusal note the gate writes: the refused message's first non-blank line, so a
  * sender with two messages in flight knows which one was refused. The line is copied, never parsed.
- * It goes last, on one line and with no marks around it, so nothing in it can end it early and
- * nothing after it reads as the host's words; the scrub's invisible characters are removed, so no
- * hidden text comes back into the sender's session under the host's name.
+ * It goes last, on one line and with no marks around it, so nothing in it can end it early, and a
+ * host sentence before it says the rest of the note is the message's own line, so nothing in it reads
+ * as the host's words. The scrub's invisible characters are removed, so no hidden text comes back
+ * into the sender's session under the host's name.
  */
 function messageBegan(text: string): string {
   const line = text
     .split(/[\r\n\u2028\u2029]/)
     .map((l) => l.replace(INVISIBLE, '').replace(IGNORABLE, '').trim())
     .find((l) => l !== '');
-  const quote = line === undefined ? '(no text)' : Array.from(line).slice(0, QUOTE_MAX).join('');
-  return `The message began: ${quote}`;
+  if (line === undefined) return 'The message began: (no text)';
+  const quote = Array.from(line).slice(0, QUOTE_MAX).join('');
+  return `The rest of this note, after "The message began:", is the refused message's first line, copied as sent. The message began: ${quote}`;
 }
 
 /**
