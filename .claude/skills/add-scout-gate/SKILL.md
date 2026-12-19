@@ -33,8 +33,11 @@ Text is folded before the rules run (compatibility forms, ideographic stops, bra
 spelled dots), so `ｅｘｆｉｌ。com` is a host too; each term is folded the same way. A refused
 message is not delivered. The sender gets one system note saying which rule matched and what
 matched (for a term, the term as listed, and whether it was found with spaces and punctuation
-removed), so it can rephrase and send again; the host log carries the rule only, never the
-matched text. If either term file is
+removed), so it can rephrase and send again. Every refusal note the gate writes ends with the
+refused message's first non-blank line, cut at 80 code points, with invisible characters removed,
+last and with no marks around it, so nothing in it can end it early ("The message began: ..."; "(no
+text)" when it has none), so a sender with two messages in flight knows which one was refused. The host log carries the rule only, never the matched text or the quote.
+If either term file is
 missing or unreadable, every gated message is refused: an unconfigured gate is a closed gate.
 Pairs whose target is not gated are untouched.
 
@@ -63,7 +66,10 @@ A refused message never reaches the card.
 The gate makes the tap mandatory on the way in. A message to a gated target on a pair with no
 policy is refused, not delivered, so a line to the Scout cannot open without the owner's card,
 whoever adds it. The sender is told once that no approval policy is set and that rephrasing will
-not help. An approved message whose policy was removed before the tap is refused the same way.
+not help, and the note quotes the refused message's first line, which for a Scout round names its
+run and round. An approved message whose policy was removed before the tap is refused too, but its
+note comes from the approval handler ("Message approved, but not delivered") and carries the
+reason only, with no quote.
 Answers from the Scout are not affected: a pair from a gated group with no policy still flows.
 
 `ncl seat-lines` lists every seat-to-seat line, one row per from/to pair, by seat name, with what
@@ -134,7 +140,11 @@ import './seat-lines.js';
   one row per pair, the folder where seat names repeat, no channel lines, and that an agent
   caller is refused. It is the alarm if the listing and the guard drift apart.
 - `gate.test.ts` drives messages through the real `routeAgentMessage` with a test DB: a clean
-  question on a line with no policy is refused with one note saying so, an approved message
+  question on a line with no policy is refused with one note saying so and quoting the message's
+  first line (two messages get two notes, each quoting its own; a retry gets one note), the quote
+  skips a blank first line, copies quote marks as they are, is cut at 80 code points, ends
+  at a line separator, drops tag-block characters and reads "(no text)" for a message with none,
+  an approved message
   whose policy is gone by the tap is refused with one readable note, text of 1501 characters is
   refused for size, a link is refused with one note to the sender across retries and
   no matched text in the reason, a private term and a canary are refused, a term split by a space
@@ -296,7 +306,8 @@ is added.
 - **Every clean question on one line is refused with "no approval policy"**: the pair has no
   policy. `ncl policies set --from <sender-id> --to <scout-id> --approver <owner-user-id>`; `ncl
   seat-lines` shows every line and its decision, and a line into the Scout reads `held` once its
-  policy is set.
+  policy is set. Each note the gate writes ends with the refused message's first line, so it says
+  which message.
 - **A legitimate question is refused as `host`**: a file name whose extension is on the ending
   list (`index.app`, `System.IO`) matches. Rephrase without the file name; the Scout does not
   need it.
