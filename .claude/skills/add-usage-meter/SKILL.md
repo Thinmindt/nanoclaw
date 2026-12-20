@@ -221,11 +221,10 @@ Optionally, tell the agents that read it, for example in their memory:
   the error (`claude` not on `PATH`, a wrong distro or path, a missing out dir). No last run at
   all: the owner was not logged on, or the task is disabled
   (`schtasks /Change /TN "NanoClaw usage meter" /Enable`).
-- **Always `unavailable` from the task:** `claude` ran but gave no reply the meter reads, for
-  example on an expired login; the task's console is hidden, so run `usage-meter.cmd` by hand (step
-  4.3) to see what it prints. Otherwise the reply changed shape. Log the reply's key names, never
-  its values: run
-  `claude -p "/usage" --output-format stream-json --verbose --no-session-persistence` and list
-  each line's keys.
+- **Always `unavailable` from the task:** `claude` ran but gave no reply the meter reads (an
+  expired login is assumed to look like this). What it printed went into the pipe, not to the
+  window, so run the command alone in a terminal and read what it prints:
+  `claude -p "/usage" --output-format stream-json --verbose --no-session-persistence`. If it prints
+  a reply, the reply changed shape: list each line's key names, never its values.
 - **`skill-sync.test.ts` fails:** make the same edit on both sides; `resources/` is the canonical
   copy.
