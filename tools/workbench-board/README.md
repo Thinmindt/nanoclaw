@@ -59,15 +59,16 @@ The confirm page is sent with `Referrer-Policy: same-origin`, so the form's `Ori
 rather than `null`, and with `frame-ancestors 'none'` and `Cross-Origin-Opener-Policy: same-origin`.
 
 A move that passes is recorded in `board/` under `BOARD_EXPORTS`: first a copy of the item file as
-shown, `confirmed/<n>-<id>.md`, then one line in `moves.jsonl`:
+shown, `confirmed/<n>.md`, then one line in `moves.jsonl`:
 
 ```
 {"n":1,"time":"2026-12-20T09:30:01-08:00","item":"nanoclaw-1","from":"ToDo","to":"In progress","login":"<login>","sha256":"<hex>"}
 ```
 
 Numbers start at 1 and follow the file's last line, across restarts. A step that fails leaves no line
-without its copy (a copy with no line is a move that failed, replaced by the next move that takes its
-number), and the page says the move was not recorded. The server never edits an item file: the PM reads
+without its copy (a copy with no line is a move that failed, replaced by the next move, which takes its
+number), and the page says the move was not recorded. A copy counts only once a line names its number.
+A line that does not parse stops every later move with a 500 until it is taken out of the file. The server never edits an item file: the PM reads
 `moves.jsonl` and `confirmed/` through its read-only exports mount, applies each move to its own records,
 and regenerates the site.
 
@@ -98,7 +99,7 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 | File | What it holds |
 |-------|--------------|
 | `board.ts` | The workbench states, and an item file's state and title. Pure. |
-| `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks, the line. Pure but for the hash and the token's random bytes. |
+| `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks on the request, the line. Pure but for the hash and the token's random bytes. |
 | `move-record.ts` | Writes the copy and the line in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id and the site's files through `src/anchored-dir.ts`: no symlink is followed below the workbench root. |
 | `plants.ts` | The plant page's decisions: its cards, and whether a tap becomes a line. Pure. |
@@ -121,8 +122,8 @@ BOARD_EXPORTS=/home/<user>/exports
 ```
 
 `BOARD_PLANTS_ANCHOR` is a folder no seat can write that holds `agent-share/`; the plant page opens
-`agent-share/plants/` below it. `BOARD_EXPORTS` is a folder no seat can write; the server creates
-`board/` and `board/confirmed/` in it on the first move. The server does not start without every setting.
+`agent-share/plants/` below it. `BOARD_EXPORTS` is an existing folder no seat can write; the server creates
+`board/` and `board/confirmed/` in it on the first move, and refuses a move if the folder is missing. The server does not start without every setting.
 
 `BOARD_HOST` is the one Host header the server answers; every other gets 421. Browsers drop the port
 from Host only for 443, so write it with the port.
@@ -147,6 +148,10 @@ tailscale serve status
 
 ## Deploy
 
+If the merge adds a setting, add it to `.env` before `deploy-live`: the server does not start without
+it, and the unit may restart on its own at any time once the checkout has moved. The running server
+ignores a key it does not read.
+
 After `deploy-live` has moved `~/nanoclaw` to the merge, restart the board by hand and check it runs
 `main`:
 
@@ -155,8 +160,7 @@ bash ~/nanoclaw/tools/workbench-board/deploy.sh
 ```
 
 If the merge changed `workbench-board.service`, copy it again and run `systemctl --user daemon-reload`
-first (the install steps above). If it added a setting, add it to `.env` first: the server does not start
-without it.
+first (the install steps above).
 
 ## Tests
 
