@@ -112,6 +112,27 @@ export async function getMessagingGroupForOwnDestination(
 }
 
 /**
+ * The messaging group a session's send to `(channelType, platformId)` goes out through, ORIGIN-SESSION-FIRST: when the
+ * address is the session's own chat, the origin row wins even if sibling instances share it, so the send goes out
+ * through the instance the conversation came in on. Otherwise the sender's own destination-mapped instance (correct
+ * even when sibling instances share the address), falling back to the by-platform lookup (default instance first) when
+ * the sender has no matching destination.
+ */
+export async function getMessagingGroupForSend(
+  agentGroupId: string,
+  originMessagingGroupId: string | null,
+  channelType: string,
+  platformId: string,
+): Promise<MessagingGroup | undefined> {
+  const originMg = originMessagingGroupId ? await getMessagingGroup(originMessagingGroupId) : undefined;
+  if (originMg && originMg.channel_type === channelType && originMg.platform_id === platformId) return originMg;
+  return (
+    (await getMessagingGroupForOwnDestination(agentGroupId, channelType, platformId)) ??
+    (await getMessagingGroupByPlatform(channelType, platformId))
+  );
+}
+
+/**
  * Combined lookup for the router's fast-drop path. Returns the messaging
  * group (if it exists) and a count of wired agents in one query — lets
  * `routeInbound` short-circuit messages for unwired / unknown channels
