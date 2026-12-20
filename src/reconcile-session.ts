@@ -154,16 +154,16 @@ async function reconcileActiveSession(session: Session): Promise<void> {
   const agentGroup = await getAgentGroup(session.agent_group_id);
   if (!agentGroup) return;
 
+  const givenUp: MessageRetry[] = [];
   try {
     let dueCount = 0;
     let shouldWake = false;
-    let givenUp: MessageRetry[] = [];
     const exists = await withExistingMailboxSession(agentGroup.id, session.id, async (mailbox) => {
       mailbox.applyProcessingAcks(mailbox.getTerminalProcessingAcks());
       dueCount = mailbox.countDueMessages();
       shouldWake = dueCount > 0 && !isContainerRunning(session.id);
       if (!shouldWake) {
-        givenUp = await maintainSessionMailbox(mailbox, session, agentGroup.id);
+        await maintainSessionMailbox(mailbox, session, agentGroup.id, givenUp);
       }
       return true;
     });
@@ -176,33 +176,36 @@ async function reconcileActiveSession(session: Session): Promise<void> {
       log.info('Waking container for due messages', { sessionId: session.id, count: dueCount });
       await requestWake(session, 'due-message');
 
-      givenUp =
-        (await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
-          maintainSessionMailbox(mailbox, session, agentGroup.id),
-        )) ?? [];
+      await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
+        maintainSessionMailbox(mailbox, session, agentGroup.id, givenUp),
+      );
     }
-
-    // Outside the mailbox hold: a send to a channel or another session's mailbox never holds this one.
-    await tellSenders(session, agentGroup.name, givenUp);
   } catch (err) {
     log.error('Session mailbox sweep failed', {
       agentGroupId: agentGroup.id,
       sessionId: session.id,
       err,
     });
+  } finally {
+    // Outside the mailbox hold: a send to a channel or another session's mailbox never holds this one. After a throw
+    // too: a message marked failed is never read again, so its sender is told now or never.
+    await tellSenders(session, agentGroup.name, givenUp);
   }
 }
 
-/** Returns the messages it gave up on whose senders are owed a line. */
+/** Adds the messages it gives up on whose senders are owed a line to `givenUp`, before any later step can throw. */
 async function maintainSessionMailbox(
   mailbox: InboundMailbox & OutboundMailbox,
   session: Session,
   agentGroupId: string,
-): Promise<MessageRetry[]> {
+  givenUp: MessageRetry[],
+): Promise<void> {
   const alive = isContainerRunning(session.id);
-  const givenUp = alive
-    ? await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId)
-    : await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
+  givenUp.push(
+    ...(alive
+      ? await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId)
+      : await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running')),
+  );
 
   // MODULE-HOOK:scheduling-recurrence:start
   const { handleRecurrence } = await import('./modules/scheduling/recurrence.js');
@@ -226,7 +229,6 @@ async function maintainSessionMailbox(
     log.error('Echo backlog prune failed', { sessionId: session.id, err });
   }
   // MODULE-HOOK:cross-session-echo-prune:end
-  return givenUp;
 }
 
 function heartbeatMtimeMs(agentGroupId: string, sessionId: string): number {

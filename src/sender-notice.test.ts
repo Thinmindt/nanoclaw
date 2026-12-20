@@ -11,23 +11,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('./config.js', async () => ({
   ...(await vi.importActual<typeof import('./config.js')>('./config.js')),
   DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-sender-notice`,
-  TIMEZONE: 'UTC',
+  TIMEZONE: 'America/New_York',
 }));
 vi.mock('./container-runner.js', () => ({
-  getContainerStartedAtMs: vi.fn(() => Date.now()),
-  isContainerRunning: vi.fn().mockReturnValue(false),
+  getContainerStartedAtMs: vi.fn(),
+  isContainerRunning: vi.fn(),
   wakeContainer: vi.fn().mockResolvedValue(true),
   killContainer: vi.fn(),
 }));
+vi.mock('./modules/scheduling/recurrence.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./modules/scheduling/recurrence.js')>();
+  return { ...actual, handleRecurrence: vi.fn(actual.handleRecurrence) };
+});
 
-import { wakeContainer } from './container-runner.js';
+import { getContainerStartedAtMs, isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
 import { createMessagingGroup, setMessagingGroupDetachedAt } from './db/messaging-groups.js';
 import { createSession, updateSession } from './db/sessions.js';
 import { _resetDeliveryStateForTesting, setDeliveryAdapter } from './delivery.js';
 import { log } from './log.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
-import { reconcileSession } from './reconcile-session.js';
+import { handleRecurrence } from './modules/scheduling/recurrence.js';
+import { owedGiveUpLine, reconcileSession } from './reconcile-session.js';
 import { destroySessionMailbox, initSessionFolder, withExistingMailboxSession } from './session-manager.js';
 
 const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-sender-notice`;
@@ -35,6 +40,7 @@ const AG = 'ag-dying';
 const SESS = 'sess-dying';
 const PEER_AG = 'ag-peer';
 const PEER_SESS = 'sess-peer';
+/** 04:05 in the host's zone (America/New_York in this file), so a line in UTC or the process's zone shows. */
 const SENT_AT = '2026-12-20T09:05:00.000Z';
 const NOT_SENT = 'Sender not told: no delivery adapter, or no attached chat';
 
@@ -130,6 +136,9 @@ beforeEach(async () => {
   deliver.mockReset().mockResolvedValue('plat-1');
   setDeliveryAdapter({ deliver });
   vi.mocked(wakeContainer).mockClear();
+  vi.mocked(killContainer).mockClear();
+  vi.mocked(isContainerRunning).mockReturnValue(false);
+  vi.mocked(getContainerStartedAtMs).mockImplementation(() => Date.now());
 });
 
 afterEach(async () => {
@@ -155,7 +164,7 @@ describe('a person whose message the sweep kills', () => {
         'thread-7',
         'chat',
         JSON.stringify({
-          text: "Your message at 09:05 ('Could you look at the porch light schedu…') was not processed. Please send it again.",
+          text: "Your message at 04:05 ('Could you look at the porch light schedu…') was not processed. Please send it again.",
         }),
         undefined,
         'discord',
@@ -179,7 +188,7 @@ describe('a person whose message the sweep kills', () => {
     await reconcileSession(SESS);
 
     expect(JSON.parse(deliver.mock.calls[0][4]).text).toBe(
-      "Your message at 09:05 ('lights?') was not processed. Please send it again.",
+      "Your message at 04:05 ('lights?') was not processed. Please send it again.",
     );
   });
 
@@ -189,7 +198,7 @@ describe('a person whose message the sweep kills', () => {
     await reconcileSession(SESS);
 
     expect(JSON.parse(deliver.mock.calls[0][4]).text).toBe(
-      'Your message at 09:05 was not processed. Please send it again.',
+      'Your message at 04:05 was not processed. Please send it again.',
     );
   });
 
@@ -206,6 +215,28 @@ describe('a person whose message the sweep kills', () => {
     await reconcileSession(SESS);
 
     expect(seen).toEqual({ status: 'failed', notices: 1 });
+  });
+
+  it('is told when a running container went silent on it and was killed', async () => {
+    claimed({ content: { sender: 'Pat', text: 'hello' } });
+    vi.mocked(isContainerRunning).mockReturnValue(true);
+
+    await reconcileSession(SESS);
+
+    expect(killContainer).toHaveBeenCalledWith(SESS, 'claim-stuck');
+    expect(rows(AG, SESS)[0].status).toBe('failed');
+    expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('is told when a later step of the same pass throws', async () => {
+    claimed({ content: { sender: 'Pat', text: 'hello' } });
+    vi.mocked(handleRecurrence).mockRejectedValueOnce(new Error('database is locked'));
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await reconcileSession(SESS);
+
+    expect(rows(AG, SESS)[0].status).toBe('failed');
+    expect(deliver).toHaveBeenCalledTimes(1);
   });
 
   it('a send that throws is logged once; the row stays failed, the session line stands, and nothing is resent', async () => {
@@ -276,6 +307,10 @@ describe('a person whose message the sweep kills', () => {
     expect(notices(AG, SESS)).toHaveLength(1);
   });
 
+  it('a row whose content is not JSON is owed no line, and deciding that does not throw', () => {
+    expect(owedGiveUpLine({ trigger: 1, content: 'not json' })).toBe(false);
+  });
+
   it('guard (a): a row that asked for no turn tells nobody', async () => {
     claimed({ trigger: 0, content: { sender: 'Pat', text: 'earlier line' } });
 
@@ -300,7 +335,7 @@ describe('a peer seat whose message the sweep kills', () => {
     expect(JSON.parse(notice.content)).toMatchObject({
       sender: 'system',
       failureNotice: true,
-      text: "Your message to Worker at 09:05 ('Please review PR 12') was not processed. Please send it again.",
+      text: "Your message to Worker at 04:05 ('Please review PR 12') was not processed. Please send it again.",
     });
     expect(vi.mocked(wakeContainer).mock.calls.map(([session]) => session.id)).not.toContain(PEER_SESS);
     expect(deliver).not.toHaveBeenCalled();
