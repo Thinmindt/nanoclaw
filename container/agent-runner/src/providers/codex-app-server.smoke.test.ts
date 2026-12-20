@@ -59,6 +59,38 @@ const APPS_PATH = '/backend-api/ps/mcp';
 // calls came about 30 ms after the start on the first runs.
 const CALL_WAIT_MS = 5_000;
 
+/**
+ * A model provider on localhost, written into the config of the current Codex home, that
+ * answers every request, a turn or a compaction's summary, with one reply. Codex's own
+ * provider compacts remotely, so offline a compaction fails; against this one it compacts locally.
+ */
+function serveLocalModel(): { stop: () => void } {
+  const reply = [
+    { type: 'response.created', response: { id: 'resp' } },
+    {
+      type: 'response.output_item.done',
+      item: { type: 'message', role: 'assistant', id: 'msg', content: [{ type: 'output_text', text: 'ok' }] },
+    },
+    { type: 'response.completed', response: { id: 'resp' } },
+  ]
+    .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
+    .join('');
+  const stub = Bun.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    fetch: () => new Response(reply, { headers: { 'content-type': 'text/event-stream' } }),
+  });
+
+  writeCodexConfigToml({});
+  const config = path.join(process.env.HOME!, '.codex', 'config.toml');
+  fs.writeFileSync(
+    config,
+    `model_provider = "stub"\n${fs.readFileSync(config, 'utf8')}\n` +
+      `[model_providers.stub]\nname = "stub"\nbase_url = "http://127.0.0.1:${stub.port}/v1"\nwire_api = "responses"\n`,
+  );
+  return stub;
+}
+
 async function request(server: AppServer, method: string, params: Record<string, unknown>): Promise<any> {
   const response = await sendCodexRequest(server, method, params);
   if (response.error) throw new Error(`${method} failed: ${response.error.message}`);
@@ -220,33 +252,7 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
   }, 60_000);
 
   it('runs the image hook again after a compaction', async () => {
-    // Codex's own provider compacts remotely, so offline the compaction fails and
-    // no hook runs. Against a provider on localhost Codex compacts locally; this
-    // stub answers every request, the turn and the summary, with one reply.
-    const reply = [
-      { type: 'response.created', response: { id: 'resp' } },
-      {
-        type: 'response.output_item.done',
-        item: { type: 'message', role: 'assistant', id: 'msg', content: [{ type: 'output_text', text: 'ok' }] },
-      },
-      { type: 'response.completed', response: { id: 'resp' } },
-    ]
-      .map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`)
-      .join('');
-    const stub = Bun.serve({
-      hostname: '127.0.0.1',
-      port: 0,
-      fetch: () => new Response(reply, { headers: { 'content-type': 'text/event-stream' } }),
-    });
-
-    writeCodexConfigToml({});
-    const config = path.join(os.homedir(), '.codex', 'config.toml');
-    fs.writeFileSync(
-      config,
-      `model_provider = "stub"\n${fs.readFileSync(config, 'utf8')}\n` +
-        `[model_providers.stub]\nname = "stub"\nbase_url = "http://127.0.0.1:${stub.port}/v1"\nwire_api = "responses"\n`,
-    );
-
+    const stub = serveLocalModel();
     const server = spawnCodexAppServer();
     try {
       const hookSources: string[] = [];
@@ -274,6 +280,51 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
       stub.stop();
     }
   }, 60_000);
+
+  // A Codex agent's restart path: a thread id its Codex home no longer has is stale, so the
+  // runner starts a new thread (STALE_THREAD_RE, through startOrResumeCodexThread), while one its
+  // home has resumes. The id is one Codex issued, for a thread that ran a turn: a thread with no
+  // turn has nothing in its home to resume.
+  it('starts a new thread for an id a fresh Codex home does not have, and resumes it in its own', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-resume-'));
+    const home = process.env.HOME;
+    async function inHome<T>(name: string, run: (server: AppServer) => Promise<T>): Promise<T> {
+      process.env.HOME = path.join(root, name);
+      const stub = serveLocalModel();
+      const server = spawnCodexAppServer();
+      try {
+        await initializeCodexAppServer(server);
+        return await run(server);
+      } finally {
+        killCodexAppServer(server);
+        stub.stop();
+      }
+    }
+
+    try {
+      const issued = await inHome('a', async (server) => {
+        const threadId = await startOrResumeCodexThread(server, undefined, { cwd: root });
+        const completed = new Promise<void>((resolve) =>
+          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve()),
+        );
+        await startCodexTurn(server, { threadId, inputText: 'hello', cwd: root });
+        // Each wait has its own bound (this one 30 s, a request 60 s, initialize 30 s), and the
+        // case's timeout is above their sum (420 s), so a slow Codex that answers still passes.
+        // Past the case's timeout, or on a rejection nothing awaits yet, Bun moves on without the
+        // finally blocks, and the cases after this one run in another home.
+        await Promise.race([
+          completed,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('no turn/completed within 30 s')), 30_000)),
+        ]);
+        return threadId;
+      });
+      const resume = (server: AppServer) => startOrResumeCodexThread(server, issued, { cwd: root });
+      expect(await inHome('b', resume)).not.toBe(issued);
+      expect(await inHome('a', resume)).toBe(issued);
+    } finally {
+      process.env.HOME = home;
+    }
+  }, 450_000);
 
   it('reads apps, plugins, browser and computer use and memory as off, image generation as on', () => {
     writeCodexConfigToml({});

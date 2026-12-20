@@ -1,6 +1,7 @@
 # Starts the pinned Codex binary against the Codex runtime inside a freshly built agent
 # image (add-codex). Path-filtered on purpose: it is not a required check, so it runs
-# when the pin, the image or the runtime changes, and by hand from the Actions tab.
+# when the pin, the image, the runtime, its schema folder or this workflow changes, and by
+# hand from the Actions tab.
 name: codex-smoke
 
 on:
@@ -9,7 +10,9 @@ on:
       - container/cli-tools.json
       - container/Dockerfile
       - container/agent-runner/src/providers/codex*
+      - container/agent-runner/src/providers/codex*/**
       - container/agent-runner/src/provider-contracts/codex.ts
+      - .github/workflows/codex-smoke.yml
   workflow_dispatch:
 
 permissions:

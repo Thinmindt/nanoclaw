@@ -26,8 +26,10 @@ import { describe, expect, it } from 'bun:test';
 import {
   type AppServer,
   initializeCodexAppServer,
+  interruptCodexTurn,
   startCodexTurn,
   startOrResumeCodexThread,
+  steerCodexTurn,
 } from './codex-app-server.js';
 
 const SCHEMA_ROOT = path.join(import.meta.dir, 'codex-app-server-schema');
@@ -128,6 +130,18 @@ describe(`Codex app-server requests against the ${version} schema`, () => {
       effort: 'medium',
       cwd: '/workspace/agent',
     });
+    expect(requests.map(violations)).toEqual([[]]);
+  });
+
+  it('turn/steer', async () => {
+    const { server, requests } = recordingServer();
+    await steerCodexTurn(server, 'thread-1', 'turn-1', 'more');
+    expect(requests.map(violations)).toEqual([[]]);
+  });
+
+  it('turn/interrupt', async () => {
+    const { server, requests } = recordingServer();
+    await interruptCodexTurn(server, 'thread-1', 'turn-1');
     expect(requests.map(violations)).toEqual([[]]);
   });
 });
