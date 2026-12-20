@@ -301,13 +301,16 @@ describe('a refused move', () => {
     await expectRefused(() => post('not-a-token'), 'unknown token');
   });
 
-  it('records a token once, and says so when it comes again', async () => {
+  it('records a token once, says so when it comes again, and never logs it', async () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
     expect((await post(token)).status).toBe(200);
     const again = await expectRefused(() => post(token), 'token already used');
     expect(again.body).toContain('This confirm was already used');
     expect(lines()).toHaveLength(1);
+    // The log line has the headers only: the token, sent in the body, is in none of them.
+    expect(board.log.filter((line) => line.includes('"POST"'))).toHaveLength(2);
+    expect(board.log.join('\n')).not.toContain(token);
   });
 
   it('refuses a token past its lifetime', async () => {
