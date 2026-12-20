@@ -8,7 +8,16 @@ import path from 'path';
 import { describe, expect, it } from 'vitest';
 
 const SKILL = path.join('.claude', 'skills', 'add-usage-meter', 'resources');
-const FILES = ['meter.ts', 'meter.test.ts', 'main.ts', 'skill-sync.test.ts'];
+const FILES = [
+  'meter.ts',
+  'meter.test.ts',
+  'main.ts',
+  'usage-report.ts',
+  'usage-report.test.ts',
+  'usage-report-main.ts',
+  'usage-report.fixture.jsonl',
+  'skill-sync.test.ts',
+];
 
 describe('add-usage-meter skill copies', () => {
   it.each(FILES)('resources/%s matches src/usage-meter/%s', (file) => {

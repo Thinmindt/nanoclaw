@@ -8,13 +8,17 @@ import path from 'path';
 
 export const METER_FILE = 'usage.json';
 
-type Row = { used_percent: number; resets_at: string };
+export type Row = { used_percent: number; resets_at: string };
 
-type Common = { read_at: string; claude_code_version: string; fable_used_percent: 'unavailable' };
+type Common = { read_at: string; claude_code_version: string };
+
+type NoFable = { fable_used_percent: 'unavailable' };
+
+type Fable = { fable_used_percent: number; fable_resets_at: string };
 
 export type Reading =
-  | ({ status: 'ok'; numbers_as_of: string; seven_day: Row; five_hour: Row | 'absent' } & Common)
-  | ({ status: 'unavailable'; unavailable_since: string } & Common);
+  | ({ status: 'ok'; numbers_as_of: string; seven_day: Row; five_hour: Row | 'absent' } & (Fable | NoFable) & Common)
+  | ({ status: 'unavailable'; unavailable_since: string } & NoFable & Common);
 
 // A window the payload leaves out or sets to null is 'absent', and so is one whose reset time has
 // passed: Claude Code drops a window once it resets, and its old percent is no longer the week's.
@@ -44,7 +48,7 @@ export function readingFrom(stdinText: string, now: Date): Reading {
     payload = null;
   }
   const at = now.toISOString();
-  const common: Common = {
+  const common: Common & NoFable = {
     read_at: at,
     claude_code_version: typeof payload?.version === 'string' ? payload.version : 'unknown',
     fable_used_percent: 'unavailable',
@@ -61,6 +65,20 @@ export function statusLine(reading: Reading): string {
   return reading.status === 'ok' ? `usage: 7d ${reading.seven_day.used_percent}%` : 'usage: unavailable';
 }
 
+// An unavailable reading that replaces an unavailable file keeps that file's `unavailable_since`, so
+// it says how long the numbers have been gone. Over an ok file, or none, or one that does not parse,
+// it keeps the reading's own time.
+function carriedOver(outDir: string, reading: Reading): Reading {
+  if (reading.status !== 'unavailable') return reading;
+  let previous: { status?: unknown; unavailable_since: string } | null = null;
+  try {
+    previous = JSON.parse(fs.readFileSync(path.join(outDir, METER_FILE), 'utf8'));
+  } catch {
+    // missing or unparsable: the reading's own time stands
+  }
+  return previous?.status === 'unavailable' ? { ...reading, unavailable_since: previous.unavailable_since } : reading;
+}
+
 /**
  * Writes a uniquely named temp file and renames it into place, so a reader never sees half a file,
  * even with two sessions writing at once. A failed write or rename removes its temp file.
@@ -68,7 +86,7 @@ export function statusLine(reading: Reading): string {
 export function writeReading(outDir: string, reading: Reading): void {
   const temp = path.join(outDir, `.${METER_FILE}.${randomUUID()}.tmp`);
   try {
-    fs.writeFileSync(temp, JSON.stringify(reading, null, 2) + '\n');
+    fs.writeFileSync(temp, JSON.stringify(carriedOver(outDir, reading), null, 2) + '\n');
     fs.renameSync(temp, path.join(outDir, METER_FILE));
   } catch (err) {
     fs.rmSync(temp, { force: true });
