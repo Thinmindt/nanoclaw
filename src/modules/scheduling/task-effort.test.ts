@@ -137,7 +137,7 @@ describe('a task with its own effort', () => {
     ).toBeNull();
   });
 
-  it('update --effort on an unknown task names the task', async () => {
+  it('update --effort on an unknown task is refused like any other update', async () => {
     await expect(run('tasks-update', { id: 'nope-1234', effort: 'low' })).rejects.toThrow(
       'no live task matched: nope-1234',
     );

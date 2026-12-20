@@ -365,10 +365,8 @@ async function updateTaskCommand(args: Record<string, unknown>, ctx: CallerConte
     update.recurrence = recurrence;
   }
   if (script !== undefined) update.script = script;
-  if (effort !== undefined) {
-    if (!ownerGroup) throw new Error(`no live task matched: ${id}`);
-    update.effort = await effortArg(effort, ownerGroup);
-  }
+  // An unknown task has no group: its ceiling reads as xhigh, and the update below matches nothing and says so.
+  if (effort !== undefined) update.effort = await effortArg(effort, ownerGroup ?? '');
   if (args.scope !== undefined) update.scope = args.scope as TaskScope;
   if (update.scope === 'read-only') {
     // A read-only run is recognised by its own series' session; the legacy shared thread has none.
