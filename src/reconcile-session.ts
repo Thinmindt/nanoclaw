@@ -40,6 +40,7 @@ import { heartbeatPath, withExistingMailboxSession } from './session-manager.js'
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
 import { requestWake } from './request-wake.js';
 import { isFailureNotice, routeClause, tellGiveUp } from './delivery.js';
+import { tellSenders } from './sender-notice.js';
 import type { Session } from './types.js';
 import type { ContainerState, InboundMailbox, MessageRetry, OutboundMailbox } from './mailbox/index.js';
 
@@ -156,28 +157,33 @@ async function reconcileActiveSession(session: Session): Promise<void> {
   try {
     let dueCount = 0;
     let shouldWake = false;
+    let givenUp: MessageRetry[] = [];
     const exists = await withExistingMailboxSession(agentGroup.id, session.id, async (mailbox) => {
       mailbox.applyProcessingAcks(mailbox.getTerminalProcessingAcks());
       dueCount = mailbox.countDueMessages();
       shouldWake = dueCount > 0 && !isContainerRunning(session.id);
       if (!shouldWake) {
-        await maintainSessionMailbox(mailbox, session, agentGroup.id);
+        givenUp = await maintainSessionMailbox(mailbox, session, agentGroup.id);
       }
       return true;
     });
     if (!exists) return;
 
-    if (!shouldWake) return;
+    if (shouldWake) {
+      // Waking refreshes routing through the mailbox. Keep it outside the
+      // session transaction so serialized implementations do not re-enter
+      // themselves while the sweep still owns the session.
+      log.info('Waking container for due messages', { sessionId: session.id, count: dueCount });
+      await requestWake(session, 'due-message');
 
-    // Waking refreshes routing through the mailbox. Keep it outside the
-    // session transaction so serialized implementations do not re-enter
-    // themselves while the sweep still owns the session.
-    log.info('Waking container for due messages', { sessionId: session.id, count: dueCount });
-    await requestWake(session, 'due-message');
+      givenUp =
+        (await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
+          maintainSessionMailbox(mailbox, session, agentGroup.id),
+        )) ?? [];
+    }
 
-    await withExistingMailboxSession(agentGroup.id, session.id, async (mailbox) => {
-      await maintainSessionMailbox(mailbox, session, agentGroup.id);
-    });
+    // Outside the mailbox hold: a send to a channel or another session's mailbox never holds this one.
+    await tellSenders(session, agentGroup.name, givenUp);
   } catch (err) {
     log.error('Session mailbox sweep failed', {
       agentGroupId: agentGroup.id,
@@ -187,18 +193,16 @@ async function reconcileActiveSession(session: Session): Promise<void> {
   }
 }
 
+/** Returns the messages it gave up on whose senders are owed a line. */
 async function maintainSessionMailbox(
   mailbox: InboundMailbox & OutboundMailbox,
   session: Session,
   agentGroupId: string,
-): Promise<void> {
+): Promise<MessageRetry[]> {
   const alive = isContainerRunning(session.id);
-  if (alive) {
-    await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId);
-  }
-  if (!alive) {
-    await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
-  }
+  const givenUp = alive
+    ? await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId)
+    : await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
 
   // MODULE-HOOK:scheduling-recurrence:start
   const { handleRecurrence } = await import('./modules/scheduling/recurrence.js');
@@ -222,6 +226,7 @@ async function maintainSessionMailbox(
     log.error('Echo backlog prune failed', { sessionId: session.id, err });
   }
   // MODULE-HOOK:cross-session-echo-prune:end
+  return givenUp;
 }
 
 function heartbeatMtimeMs(agentGroupId: string, sessionId: string): number {
@@ -256,7 +261,7 @@ async function enforceRunningContainerSla(
   outDb: OutboundMailbox,
   session: Session,
   agentGroupId: string,
-): Promise<void> {
+): Promise<MessageRetry[]> {
   let incarnationStartMs = 0;
   const claimRow = await getSessionClaim(session.id);
   if (claimRow?.claimed_at) {
@@ -280,7 +285,7 @@ async function enforceRunningContainerSla(
     claims: gatedClaims,
   });
 
-  if (decision.action === 'ok') return;
+  if (decision.action === 'ok') return [];
 
   if (decision.action === 'kill-ceiling') {
     // Most ceiling kills reap an idle container; warn only when one cuts off a claimed message.
@@ -291,8 +296,7 @@ async function enforceRunningContainerSla(
       log.warn('Killing container past absolute ceiling', { ...fields, claimsInFlight: gatedClaims.length });
     }
     killContainer(session.id, 'absolute-ceiling');
-    await resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
-    return;
+    return resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
   }
 
   log.warn('Killing container — message claimed then silent', {
@@ -302,7 +306,7 @@ async function enforceRunningContainerSla(
     toleranceMs: decision.toleranceMs,
   });
   killContainer(session.id, 'claim-stuck');
-  await resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
+  return resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
 }
 
 export function _resetStuckProcessingRowsForTesting(
@@ -310,16 +314,18 @@ export function _resetStuckProcessingRowsForTesting(
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): Promise<void> {
+): Promise<MessageRetry[]> {
   return resetStuckProcessingRows(inDb, outDb, session, reason);
 }
 
+/** Returns the messages it gave up on that asked for a turn and are not failure notices: their senders are owed a line. */
 async function resetStuckProcessingRows(
   inDb: InboundMailbox,
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): Promise<void> {
+): Promise<MessageRetry[]> {
+  const givenUp: MessageRetry[] = [];
   const claims = outDb.getProcessingClaims();
   const now = Date.now();
   for (const { messageId } of claims) {
@@ -338,7 +344,7 @@ async function resetStuckProcessingRows(
         sessionId: session.id,
         reason,
       });
-      await noticeGiveUp(inDb, session, msg, reason);
+      if (await noticeGiveUp(inDb, session, msg, reason)) givenUp.push(msg);
     } else {
       const backoffMs = BACKOFF_BASE_MS * Math.pow(2, msg.tries);
       const backoffSec = Math.floor(backoffMs / 1000);
@@ -364,6 +370,7 @@ async function resetStuckProcessingRows(
   } catch (err) {
     log.warn('Failed to clear orphan processing claims', { sessionId: session.id, err });
   }
+  return givenUp;
 }
 
 /**
@@ -371,16 +378,23 @@ async function resetStuckProcessingRows(
  * saw it under, a task row as a scheduled task run (the agent sees no id for one). Only a message that asked for a turn
  * is told: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch leaves
  * one line. A failure notice is never told about, whatever its trigger (a peer runner's arrives with trigger 1). The
- * line goes where delivery's give-up line goes (tellGiveUp).
+ * line goes where delivery's give-up line goes (tellGiveUp). True when the message is one to tell about, written or
+ * not: its sender is owed a line too.
  */
-async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
-  if (!msg.trigger) return;
+async function noticeGiveUp(
+  inDb: InboundMailbox,
+  session: Session,
+  msg: MessageRetry,
+  reason: string,
+): Promise<boolean> {
+  if (!msg.trigger) return false;
   try {
-    if (isFailureNotice(msg.content)) return;
+    if (isFailureNotice(msg.content)) return false;
     const what = msg.kind === 'task' ? 'a scheduled task run' : `the message id="${msg.seq}"`;
     const text = `Not answered: ${what}${routeClause(' from ', msg)} was given up after ${msg.tries} tries (${reason}).`;
     await tellGiveUp(session, text, (notice) => inDb.insertMessage(notice));
   } catch (err) {
     log.warn('Failed to tell the session a row was given up', { messageId: msg.id, sessionId: session.id, err });
   }
+  return true;
 }

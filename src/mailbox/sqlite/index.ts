@@ -224,6 +224,7 @@ export function wrapSqliteInbound(db: Database.Database, nextSequence = () => ne
       return (
         row && {
           ...row,
+          timestamp: sqliteTimestamp(row.timestamp),
           processAfter: row.processAfter === null ? null : sqliteTimestamp(row.processAfter),
         }
       );
