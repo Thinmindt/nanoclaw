@@ -37,7 +37,9 @@ default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-ac
 ```
 
 set by the server, so nothing in a file can loosen it: the PM's pages run no script, post no form and
-load nothing from elsewhere. With `board-site` or its `index.html` missing, `/` still shows the shell.
+load nothing from elsewhere. The shell and these files are also sent with `Referrer-Policy: no-referrer`,
+so a link tapped out of the site does not tell the other site the board's name. With `board-site` or its
+`index.html` missing, `/` still shows the shell.
 
 ## Moving a card
 

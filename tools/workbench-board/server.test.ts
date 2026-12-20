@@ -37,6 +37,7 @@ describe('workbench board server', () => {
     expect(csp).toContain("frame-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).not.toContain('script-src');
+    expect(reply.headers['referrer-policy']).toBe('no-referrer');
   });
 
   it('still serves the shell with no board-site, and 404 for its page', async () => {

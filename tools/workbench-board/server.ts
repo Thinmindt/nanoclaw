@@ -78,6 +78,7 @@ const SECURITY_HEADERS = {
 const SHELL_HEADERS = {
   ...ALWAYS,
   'Content-Security-Policy': "default-src 'none'; style-src 'self'; frame-src 'self'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
 };
 
 /** The PM's files: set here, so nothing the PM writes can loosen it. */
@@ -86,6 +87,8 @@ const SITE_HEADERS = {
   'Content-Security-Policy':
     "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; " +
     "base-uri 'none'; frame-ancestors 'self'",
+  // A tapped link out of the PM's site does not tell the other site the board's tailnet name.
+  'Referrer-Policy': 'no-referrer',
 };
 
 /**

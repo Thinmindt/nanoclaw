@@ -57,6 +57,7 @@ describe('site route', () => {
       expect(reply.status, rawPath).toBe(200);
       expect(reply.headers['content-type'], rawPath).toBe(type);
       expect(reply.headers['content-security-policy'], rawPath).toBe(SITE_CSP);
+      expect(reply.headers['referrer-policy'], rawPath).toBe('no-referrer');
     }
     expect((await get('/site/index.html')).body).toBe(page);
   });
