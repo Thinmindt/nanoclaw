@@ -133,7 +133,9 @@ ncl tasks update <task-id> --effort none   # back to the group's effort
 
 Setting it needs no approval. It is stored with the task series, so every run
 keeps it, and `ncl tasks get` and `ncl tasks list` show it (`effort: null` when
-the task has none). A change applies from the task's next container start.
+the task has none). A change applies from the task's next container start. A
+task on the legacy shared task thread keeps its group's effort whatever it
+shows, and its run log gets no effort line.
 
 Each group has a ceiling on task effort, `xhigh` unless the operator sets a
 lower one:
