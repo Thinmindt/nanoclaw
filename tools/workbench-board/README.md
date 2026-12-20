@@ -10,7 +10,7 @@ only and is reached through Tailscale Serve on Windows, tailnet only.
 | `GET /site/<path>` | The bytes of `board-site/<path>` in the workbench, the PM's generated site. |
 | `GET /move?item=<id>&to=<state>` | The confirm page, rendered by the host from the item file. |
 | `POST /move` | Records the move that page showed. |
-| `GET /plants`, `POST /plants/tap` | The plant page and its tap (below). |
+| `GET /plants`, `GET /plant-taps.js`, `POST /plants/tap` | The plant page, its script and its tap (below). |
 | `GET /board.css` | The stylesheet of the shell, the confirm pages and the plant page. |
 
 Any other path is 404. A POST outside `/move` meets the plant tap's checks first, so it can get 403, 415,
@@ -18,8 +18,9 @@ Any other path is 404. A POST outside `/move` meets the plant tap's checks first
 and OPTIONS is 405 everywhere. Every request is answered for the one Host `BOARD_HOST` only (421
 otherwise). Every response carries `nosniff` and `no-store`, none sets a cookie, and each request logs one
 JSON line from its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an
-`error` when the confirm page or a tap is refused, a `/site/` file cannot be read, or a read or write
-fails, and `request aborted` when the client leaves before the answer.
+`error` when the confirm page or a move is refused, a `/site/` file cannot be read, or the board cannot
+read or write what it needs; a refused plant tap, a wrong Host or method, and an unknown path log none. It
+holds `request aborted` when the client leaves before the answer.
 
 ## The PM's site
 
