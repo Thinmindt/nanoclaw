@@ -25,9 +25,9 @@ import '../../cli/resources/tasks.js';
 import { createAgentGroup, closeDb, initTestDb, runMigrations } from '../../db/index.js';
 import { ensureContainerConfig } from '../../db/container-configs.js';
 import { createSession, getSession } from '../../db/sessions.js';
-import { initSessionFolder } from '../../session-manager.js';
+import { initSessionFolder, withExistingMailboxSession } from '../../session-manager.js';
 import { createScheduledTask, prepareScheduledTask } from './create.js';
-import { parseTaskEffort, runEffort, taskRunEffort } from './task-effort.js';
+import { parseTaskEffort, taskRunEffort } from './task-effort.js';
 
 const agent: CallerContext = { caller: 'agent', agentGroupId: 'ag-1', sessionId: 'chat-1', messagingGroupId: 'mg-1' };
 const host: CallerContext = { caller: 'host' };
@@ -46,18 +46,9 @@ async function startedEffort(sessionId: unknown) {
   return taskRunEffort((await getSession(String(sessionId)))!);
 }
 
-const runLog = (series: unknown) => fs.readFileSync(`${TEST_DIR}/groups/ag-1/tasks/${String(series)}.md`, 'utf8');
-
 describe('task effort levels', () => {
-  it('refuses max and anything above the ceiling', () => {
+  it('refuses max for a task', () => {
     expect(() => parseTaskEffort('max', 'xhigh')).toThrow('--effort must be one of low, medium, high, xhigh');
-    expect(() => parseTaskEffort('xhigh', 'high')).toThrow("above this seat's task effort ceiling, high");
-    expect(parseTaskEffort('high', 'high')).toBe('high');
-  });
-
-  it('a run is held to the ceiling', () => {
-    expect(runEffort('xhigh', 'medium')).toBe('medium');
-    expect(runEffort('low', 'medium')).toBe('low');
   });
 });
 
@@ -87,12 +78,15 @@ describe('a task with its own effort', () => {
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  it('shows in tasks get and starts its container at that effort, logged in the run log', async () => {
+  it('shows in tasks get, and its session starts at that effort', async () => {
     const task = await createTask('high');
 
     expect((await run('tasks-get', { id: task.series_id })).effort).toBe('high');
-    expect(await startedEffort(task.session_id)).toBe('high');
-    expect(runLog(task.series_id)).toContain("Container started at effort high, the task's own.");
+    expect(await startedEffort(task.session_id)).toEqual({
+      series: task.series_id,
+      effort: 'high',
+      line: "Container started at effort high, the task's own.",
+    });
   });
 
   it('without one, or cleared, runs at the seat effort: no override reaches the container', async () => {
@@ -114,6 +108,15 @@ describe('a task with its own effort', () => {
     expect(await startedEffort('chat-1')).toBeUndefined();
   });
 
+  it('a task session whose series a restamp removed starts at the seat effort', async () => {
+    const task = await createTask('high');
+    // A restamp drops a template task this way, and the session stays.
+    await withExistingMailboxSession('ag-1', String(task.session_id), (mailbox) =>
+      mailbox.deleteTask(String(task.series_id)),
+    );
+    expect(await startedEffort(task.session_id)).toBeUndefined();
+  });
+
   it('is refused above the ceiling the operator set, and a lowered ceiling holds an older task', async () => {
     const task = await createTask('xhigh');
     await run('groups-config-update', { id: 'ag-1', task_effort_ceiling: 'medium' }, host);
@@ -121,8 +124,11 @@ describe('a task with its own effort', () => {
     await expect(run('tasks-update', { id: task.series_id, effort: 'high' })).rejects.toThrow(
       "above this seat's task effort ceiling, medium",
     );
-    expect(await startedEffort(task.session_id)).toBe('medium');
-    expect(runLog(task.series_id)).toContain("effort medium: the task asks xhigh, above this seat's ceiling.");
+    expect(await startedEffort(task.session_id)).toEqual({
+      series: task.series_id,
+      effort: 'medium',
+      line: "Container started at effort medium: the task asks xhigh, above this seat's ceiling.",
+    });
   });
 
   it('the ceiling takes a ladder level or "" for xhigh, never max', async () => {

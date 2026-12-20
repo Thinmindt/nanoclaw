@@ -62,6 +62,7 @@ import { inboundMailboxDir } from './mailbox/sqlite/paths.js';
 import { stopTypingRefresh } from './modules/typing/index.js';
 import { log } from './log.js';
 import { validateAdditionalMounts } from './modules/mount-security/index.js';
+import { appendHostTaskNote } from './modules/scheduling/recurrence.js';
 import { taskRunEffort } from './modules/scheduling/task-effort.js';
 // Provider contracts use a separate barrel so update-skills identity detection
 // remains tied to src/providers/index.ts.
@@ -467,7 +468,8 @@ async function spawnContainer(session: Session): Promise<void> {
   await writeSessionRouting(agentGroup.id, session.id);
   const mailboxKey = { agentGroupId: agentGroup.id, sessionId: session.id };
   const mailbox = getAgentMailbox();
-  writeSessionContext(agentGroup.id, session.id, await mailbox.runnerContext(mailboxKey), await taskRunEffort(session));
+  const taskEffort = await taskRunEffort(session);
+  writeSessionContext(agentGroup.id, session.id, await mailbox.runnerContext(mailboxKey), taskEffort?.effort);
 
   // Materialize container.json from DB — writes fresh file and returns
   // the config object, threaded through provider resolution, buildMounts,
@@ -569,8 +571,10 @@ async function spawnContainer(session: Session): Promise<void> {
     onTerminal: (failure) => {
       void finishAndResolve(session.id, runtime, failure);
     },
-    afterStart: () => {
-      return markContainerRunning(session.id);
+    afterStart: async () => {
+      await markContainerRunning(session.id);
+      // The run log sits in the container-writable group folder: a failed write is logged, never a failed start.
+      if (taskEffort) await appendHostTaskNote(agentGroup.id, taskEffort.series, taskEffort.line);
     },
     beforeStart: () => {
       if (

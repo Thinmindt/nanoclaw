@@ -8,7 +8,6 @@ import { getContainerConfig } from '../../db/container-configs.js';
 import { TASKS_SYSTEM_THREAD_ID } from '../../db/sessions.js';
 import { withExistingMailboxSession } from '../../session-manager.js';
 import type { Session } from '../../types.js';
-import { appendRunLog } from './run-log.js';
 import { isTaskEffort, parseTaskContent, TASK_EFFORTS, type TaskEffort } from './task-content.js';
 
 /** The seat's ceiling from its stored value, which `ncl groups config update` checked; unset means xhigh. */
@@ -48,21 +47,27 @@ function above(a: TaskEffort, b: TaskEffort): boolean {
   return TASK_EFFORTS.indexOf(a) > TASK_EFFORTS.indexOf(b);
 }
 
+/** The effort a task run starts at, and the line its run log gets once the container has started. */
+export interface TaskRunEffort {
+  series: string;
+  effort: TaskEffort;
+  line: string;
+}
+
 /**
- * The effort a task session's container starts at, logged to the task's run
- * log; undefined for any other session and for a task with no effort of its
- * own, which runs at the seat's configured effort.
+ * The effort a task session's container starts at. Undefined for any other
+ * session, for a task with no effort of its own (it runs at the seat's
+ * configured effort), and for a session whose series a restamp removed.
  */
-export async function taskRunEffort(session: Session): Promise<TaskEffort | undefined> {
+export async function taskRunEffort(session: Session): Promise<TaskRunEffort | undefined> {
   if (!session.thread_id?.startsWith(`${TASKS_SYSTEM_THREAD_ID}:`)) return undefined;
   const series = session.thread_id.slice(TASKS_SYSTEM_THREAD_ID.length + 1);
   const task = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
     mailbox.getTask(series),
   );
-  // A task session holds its series' rows until the series is deleted, and the session with it.
-  const asked = parseTaskContent(task!.content).effort;
+  // A restamp that drops a template task deletes its rows and leaves the session.
+  const asked = task ? parseTaskContent(task.content).effort : null;
   if (!asked) return undefined;
   const ceiling = seatCeiling((await getContainerConfig(session.agent_group_id))?.task_effort_ceiling);
-  await appendRunLog(session.agent_group_id, series, runEffortLine(asked, ceiling));
-  return runEffort(asked, ceiling);
+  return { series, effort: runEffort(asked, ceiling), line: runEffortLine(asked, ceiling) };
 }

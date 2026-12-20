@@ -36,12 +36,13 @@ export function scriptBackoffMinutes(fails: number): number {
   return Math.min(2 * 2 ** (fails - 1), SCRIPT_BACKOFF_CAP_MIN);
 }
 
-/** Host-written line in the series run log — no agent session exists to call
- *  append-log when a script-gated series is auto-paused. Uses the shared
+/** Host-written line in the series run log: a script-gated series auto-paused
+ *  (no agent session exists to call append-log), or the effort a task's
+ *  container started at. Uses the shared
  *  appendRunLog helper (one writer format); appendRunLog throws on a bad
  *  series charset or a missing agent group, and the sweep must not crash
  *  over a log line, so failures are logged and swallowed. */
-async function appendHostTaskNote(agentGroupId: string, seriesId: string, note: string): Promise<void> {
+export async function appendHostTaskNote(agentGroupId: string, seriesId: string, note: string): Promise<void> {
   try {
     await appendRunLog(agentGroupId, seriesId, note);
   } catch (err) {
