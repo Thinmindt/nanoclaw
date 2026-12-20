@@ -344,7 +344,10 @@ async function resetStuckProcessingRows(
         sessionId: session.id,
         reason,
       });
-      if (await noticeGiveUp(inDb, session, msg, reason)) givenUp.push(msg);
+      if (owedGiveUpLine(msg)) {
+        await noticeGiveUp(inDb, session, msg, reason);
+        givenUp.push(msg);
+      }
     } else {
       const backoffMs = BACKOFF_BASE_MS * Math.pow(2, msg.tries);
       const backoffSec = Math.floor(backoffMs / 1000);
@@ -374,27 +377,31 @@ async function resetStuckProcessingRows(
 }
 
 /**
- * Never throws. Leaves the session one line about a message the sweep gave up on: a chat message by the id the agent
- * saw it under, a task row as a scheduled task run (the agent sees no id for one). Only a message that asked for a turn
- * is told: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch leaves
- * one line. A failure notice is never told about, whatever its trigger (a peer runner's arrives with trigger 1). The
- * line goes where delivery's give-up line goes (tellGiveUp). True when the message is one to tell about, written or
- * not: its sender is owed a line too.
+ * Whether a message the sweep gave up on is told about, to its session and to its sender. Only a message that asked
+ * for a turn: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch
+ * leaves one line. Never a failure notice, whatever its trigger (a peer runner's arrives with trigger 1), so a notice
+ * is never answered with a notice. Content that is not JSON is not told about.
  */
-async function noticeGiveUp(
-  inDb: InboundMailbox,
-  session: Session,
-  msg: MessageRetry,
-  reason: string,
-): Promise<boolean> {
+export function owedGiveUpLine(msg: Pick<MessageRetry, 'trigger' | 'content'>): boolean {
   if (!msg.trigger) return false;
   try {
-    if (isFailureNotice(msg.content)) return false;
+    return !isFailureNotice(msg.content);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Never throws. Leaves the session one line about a message the sweep gave up on: a chat message by the id the agent
+ * saw it under, a task row as a scheduled task run (the agent sees no id for one). The line goes where delivery's
+ * give-up line goes (tellGiveUp).
+ */
+async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
+  try {
     const what = msg.kind === 'task' ? 'a scheduled task run' : `the message id="${msg.seq}"`;
     const text = `Not answered: ${what}${routeClause(' from ', msg)} was given up after ${msg.tries} tries (${reason}).`;
     await tellGiveUp(session, text, (notice) => inDb.insertMessage(notice));
   } catch (err) {
     log.warn('Failed to tell the session a row was given up', { messageId: msg.id, sessionId: session.id, err });
   }
-  return true;
 }
