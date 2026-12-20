@@ -46,16 +46,16 @@ the line to the Scout needs the owner's policy, and end the run there. Write
 `state.md` as `stopped: no policy on the line to the Scout` and delete
 `/workspace/extra/scratch/<run-id>/`; there is no feedback line to send. A
 feedback line refused this way is skipped: the run ends as "Ending a run"
-says, and the refusal changes nothing. The note names neither the run nor the
-message, so end a run this way only when it is the only run that sent to
-`scout` since your last turn. Otherwise a run among them that is `done` sent
-only its feedback line, and the refusal changes nothing for it. Leave each
-waiting run among them waiting, since its request may have crossed and its
-answer can still arrive: write its next action in `state.md` as
-`wait for round <n>'s answer; if the requester says the policy is set first, send round <n> again`, and tell its
-requester that the line needs the owner's policy and that the run stays open.
-When that requester says the policy is set, send the round again; if it asks
-to drop the run, end it as above.
+says, and the refusal changes nothing. The note ends with the refused
+message's first line, which names its run and round, so end only that run, or
+skip only that feedback line. A no-policy note that quotes no line (one that
+starts "Message approved, but not delivered") names no run: tell the requester
+of each run waiting on `scout` that the line needs the owner's policy, and end
+none of them until its requester says to. Write each such run's next action in
+`state.md` as
+`wait for round <n>'s answer; if the requester says the policy is set first, send round <n> again`.
+When its requester says the policy is set, send the round again; if it asks to
+drop the run, end it as above.
 
 A message the gate lets through is then held for the owner's tap; the Scout's
 answer on its way back is not held. A round can take as long as the owner
@@ -116,7 +116,7 @@ exchange.
 A note that starts "Your message to scout was not sent" is the gate. When it
 names a rule, rephrase the request as the "What may cross" section says and
 send it again in the same turn. When it says no approval policy is set, do as
-that section says for a request or a feedback line.
+that section says for the request or feedback line the note quotes.
 
 ## Ending a run
 

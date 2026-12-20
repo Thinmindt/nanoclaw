@@ -27,8 +27,8 @@
  * note into its session, which is a side effect inside a guard decision and
  * the reason the dedupe set below exists (delivery retries a refused message
  * a few times before giving up). The reason string names the rule only; the
- * matched text goes to the sender, who already has it, never to the host
- * log.
+ * matched text and the message's first line go to the sender, who already
+ * has them, never to the host log.
  *
  * `vetoUnapprovedLine` runs after the policy lookup: a message to a gated
  * target on a pair with no policy row is refused, so every line to the Scout
@@ -49,7 +49,7 @@ import type { GuardInput } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { notifyAgent } from '../approvals/index.js';
 import { describeSanitized, sanitizeAnswer } from './inbound.js';
-import { parseTermList, scrubForScout, type ScrubHit } from './scrub.js';
+import { IGNORABLE, INVISIBLE, parseTermList, scrubForScout, type ScrubHit } from './scrub.js';
 
 /** The agent group name the gate applies to, besides the ids listed in `targets`. */
 const GATED_NAME = 'scout';
@@ -60,6 +60,8 @@ const GATE_DIR = path.join(DATA_DIR, 'a2a-gate');
  * The owner's approval card shows this much in full (`GATE_CARD_BODY_MAX` in ../agent-to-agent/agent-route.ts).
  */
 const MAX_CHARS = 1500;
+/** Longest quote of a refused message's first line in the note to its sender, in code points. */
+const QUOTE_MAX = 80;
 
 const EXPLANATIONS: Record<ScrubHit['rule'], string> = {
   fields: 'carries fields other than its text',
@@ -138,6 +140,24 @@ function parseContent(content: unknown): { text: string; files: string[]; unchec
 }
 
 /**
+ * The end of every refusal note the gate writes: the refused message's first non-blank line, so a
+ * sender with two messages in flight knows which one was refused. The line is copied, never parsed.
+ * It goes last, on one line and with no marks around it, so nothing in it can end it early, and a
+ * host sentence before it says the rest of the note is the sender's line and how the gate shortened it,
+ * so nothing in it reads as the host's words. The scrub's invisible characters are removed, so no hidden text comes back
+ * into the sender's session under the host's name.
+ */
+function messageBegan(text: string): string {
+  const line = text
+    .split(/[\r\n\u2028\u2029]/)
+    .map((l) => l.replace(INVISIBLE, '').replace(IGNORABLE, '').trim())
+    .find((l) => l !== '');
+  if (line === undefined) return 'The message began: (no text)';
+  const quote = Array.from(line).slice(0, QUOTE_MAX).join('');
+  return `The rest of this note, after "The message began:", is the refused message's first non-blank line in the sender's words, with invisible characters removed and cut at 80 characters. The message began: ${quote}`;
+}
+
+/**
  * The a2a.send content check. Returns the refusal reason, or null when the
  * message is not gated or may cross. Never throws: a gate that cannot decide
  * refuses.
@@ -150,8 +170,9 @@ export async function vetoA2aContent(input: GuardInput): Promise<string | null> 
 
   const { gated, name: targetName } = await gatedGroup(to);
   if (!gated) return null;
+  const { text, files, unchecked } = parseContent(input.payload.content);
   const rephrase = (why: string) =>
-    `Your message to ${targetName} was not sent: it ${why}. Rephrase without it and send again.`;
+    `Your message to ${targetName} was not sent: it ${why}. Rephrase without it and send again. ${messageBegan(text)}`;
 
   let privateTerms: string[];
   let canaries: string[];
@@ -166,7 +187,6 @@ export async function vetoA2aContent(input: GuardInput): Promise<string | null> 
   }
   /* eslint-enable no-catch-all/no-catch-all */
 
-  const { text, files, unchecked } = parseContent(input.payload.content);
   const hit: ScrubHit | null =
     unchecked.length > 0
       ? { rule: 'fields', match: unchecked.join(', ') }
@@ -197,7 +217,10 @@ export async function vetoUnapprovedLine(input: GuardInput): Promise<string | nu
   const { gated, name } = await gatedGroup(input.resource?.to ?? '');
   if (!gated) return null;
   const why = 'no approval policy is set on this line. Ask the owner to add one; rephrasing will not help.';
-  if (!input.grant) await tellSender(input, String(input.payload.id), `Your message to ${name} was not sent: ${why}`);
+  if (!input.grant) {
+    const note = `Your message to ${name} was not sent: ${why} ${messageBegan(parseContent(input.payload.content).text)}`;
+    await tellSender(input, String(input.payload.id), note);
+  }
   return `a2a-gate: message to ${name} refused: ${why}`;
 }
 
