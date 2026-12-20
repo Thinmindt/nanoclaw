@@ -43,6 +43,8 @@ const STATUS = JSON.stringify({
 let anchor: string;
 let plants: string;
 let elsewhere: string;
+/** The server's one log line per request. */
+let logged: string[];
 
 beforeEach(() => {
   anchor = fs.mkdtempSync(path.join(os.tmpdir(), 'plants-'));
@@ -58,6 +60,7 @@ beforeEach(() => {
   fs.writeFileSync(path.join(elsewhere, 'status.json'), STATUS);
   fs.writeFileSync(path.join(elsewhere, 'inbox.jsonl'), '');
   between.hook = undefined;
+  logged = [];
 });
 
 afterEach(() => {
@@ -84,7 +87,7 @@ async function request(
     ownerName: 'the owner',
     login: LOGIN,
     plantsAnchor: anchor,
-    log: () => {},
+    log: (line) => logged.push(line),
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -155,6 +158,13 @@ describe('plant route', () => {
     expect((await tap(WRITE, '{"plant":"pothos","type":"fertilize"}')).status).toBe(400);
     expect((await request('POST', '/', WRITE, TAP)).status).toBe(404);
     expect(inbox()).toBe('');
+  });
+
+  it('answers 500 with no agent-share/plants/, creates nothing, and logs why', async () => {
+    fs.rmSync(plants, { recursive: true });
+    expect((await tap()).status).toBe(500);
+    expect(fs.existsSync(plants)).toBe(false);
+    expect(JSON.parse(logged[0]).error).toBe(`no agent-share/plants folder below ${anchor}`);
   });
 
   it('refuses the tap and says so when inbox.jsonl does not exist, and does not create it', async () => {
