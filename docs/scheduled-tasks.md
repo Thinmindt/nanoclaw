@@ -118,6 +118,39 @@ delete tasks can replace a read-only task with a full one, and `ncl tasks list`
 shows which scope each task has. A task on the legacy shared task thread cannot
 be made read-only.
 
+## Effort
+
+A task may carry its own reasoning effort, one of `low`, `medium`, `high` or
+`xhigh` (never `max`). Its runs start at that level instead of the agent
+group's configured effort (`ncl groups config get`, field `effort`); a task
+without one runs at the group's, as before:
+
+```bash
+ncl tasks create --name "nightly pass" --prompt "..." --recurrence "0 1 * * *" --effort medium
+ncl tasks update <task-id> --effort high
+ncl tasks update <task-id> --effort none   # back to the group's effort
+```
+
+Setting it needs no approval. It is stored with the task series, so every run
+keeps it, and `ncl tasks get` and `ncl tasks list` show it (`effort: null` when
+the task has none). A change applies from the task's next container start.
+
+Each group has a ceiling on task effort, `xhigh` unless the operator sets a
+lower one:
+
+```bash
+ncl groups config update --id <agent-group-id> --task-effort-ceiling high
+ncl groups config update --id <agent-group-id> --task-effort-ceiling ""   # back to xhigh
+```
+
+From an agent the change needs admin approval. `--effort` above the ceiling is
+refused. A task set before the ceiling was lowered runs at the ceiling. The
+group's own `--effort` is not held to it.
+
+Each time a task with its own effort starts a container, its run log gets a
+line naming the level it started at, and the ceiling when it held the task
+below its own.
+
 ## Script gates
 
 A task can run a Bash script before waking the agent. This is useful for
