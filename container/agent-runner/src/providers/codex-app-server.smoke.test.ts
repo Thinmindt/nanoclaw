@@ -304,9 +304,12 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     try {
       const issued = await inHome('a', async (server) => {
         const threadId = await startOrResumeCodexThread(server, undefined, { cwd: root });
-        const completed = new Promise<void>((resolve) =>
-          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve()),
-        );
+        // Bounded under the case's timeout: past that Bun skips the finally blocks, and the
+        // cases after this one would run in home A.
+        const completed = new Promise<void>((resolve, reject) => {
+          setTimeout(() => reject(new Error('no turn/completed within 30 s')), 30_000);
+          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve());
+        });
         await startCodexTurn(server, { threadId, inputText: 'hello', cwd: root });
         await completed;
         return threadId;
