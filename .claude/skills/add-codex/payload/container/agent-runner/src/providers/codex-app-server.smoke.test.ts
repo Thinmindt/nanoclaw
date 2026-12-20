@@ -308,9 +308,10 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
           server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve()),
         );
         await startCodexTurn(server, { threadId, inputText: 'hello', cwd: root });
-        // Each wait is bounded under the case's timeout (this one at 30 s, a request at 60 s): past
-        // it, or on a rejection nothing awaits yet, Bun moves on without the finally blocks, and
-        // the cases after this one run in another home.
+        // Each wait has its own bound (this one 30 s, a request 60 s, initialize 30 s), and the
+        // case's timeout is above their sum (420 s), so a slow Codex that answers still passes.
+        // Past the case's timeout, or on a rejection nothing awaits yet, Bun moves on without the
+        // finally blocks, and the cases after this one run in another home.
         await Promise.race([
           completed,
           new Promise((_, reject) => setTimeout(() => reject(new Error('no turn/completed within 30 s')), 30_000)),
@@ -323,7 +324,7 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     } finally {
       process.env.HOME = home;
     }
-  }, 120_000);
+  }, 450_000);
 
   it('reads apps, plugins, browser and computer use and memory as off, image generation as on', () => {
     writeCodexConfigToml({});
