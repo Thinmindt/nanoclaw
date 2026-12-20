@@ -21,11 +21,7 @@ import { appendRunLog } from './modules/scheduling/run-log.js';
 import { logRefusal, noticeRefusal, ReadOnlyRefusal, readOnlyRun, refusedRow } from './task-scope.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { getDb, hasTable } from './db/connection.js';
-import {
-  getMessagingGroup,
-  getMessagingGroupByPlatform,
-  getMessagingGroupForOwnDestination,
-} from './db/messaging-groups.js';
+import { getMessagingGroupForSend } from './db/messaging-groups.js';
 import { clearDeliveryAttempt, recordDeliveryAttempt } from './db/coordination.js';
 import { runGuarded, type DeliveryGuardSpec, type GuardedDeliveryHandler } from './delivery-guard.js';
 import { isUnguarded, type Unguarded } from './guard/index.js';
@@ -756,20 +752,12 @@ async function deliverMessage(
   // which was the pre-refactor bug).
   let deliverInstance: string | undefined;
   if (msg.channelType && msg.platformId) {
-    // Resolve the messaging group ORIGIN-SESSION-FIRST: when the message
-    // targets the session's own chat address, the origin row wins even if
-    // sibling instances share the same (channel_type, platform_id) — so the
-    // reply goes out through the instance the message came in on. Otherwise
-    // prefer the sender's own destination-mapped instance (correct even when
-    // sibling instances share the same channel address), falling back to the
-    // by-platform lookup (default-instance-first) when the sender has no
-    // matching destination.
-    const originMg = session.messaging_group_id ? await getMessagingGroup(session.messaging_group_id) : undefined;
-    const mg =
-      originMg && originMg.channel_type === msg.channelType && originMg.platform_id === msg.platformId
-        ? originMg
-        : ((await getMessagingGroupForOwnDestination(session.agent_group_id, msg.channelType, msg.platformId)) ??
-          (await getMessagingGroupByPlatform(msg.channelType, msg.platformId)));
+    const mg = await getMessagingGroupForSend(
+      session.agent_group_id,
+      session.messaging_group_id,
+      msg.channelType,
+      msg.platformId,
+    );
     if (!mg) {
       throw new Error(`unknown messaging group for ${msg.channelType}/${msg.platformId} (message ${msg.id})`);
     }

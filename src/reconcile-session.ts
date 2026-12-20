@@ -40,6 +40,7 @@ import { heartbeatPath, withExistingMailboxSession } from './session-manager.js'
 import { getContainerStartedAtMs, isContainerRunning, killContainer } from './container-runner.js';
 import { requestWake } from './request-wake.js';
 import { isFailureNotice, routeClause, tellGiveUp } from './delivery.js';
+import { tellSenders } from './sender-notice.js';
 import type { Session } from './types.js';
 import type { ContainerState, InboundMailbox, MessageRetry, OutboundMailbox } from './mailbox/index.js';
 
@@ -153,6 +154,7 @@ async function reconcileActiveSession(session: Session): Promise<void> {
   const agentGroup = await getAgentGroup(session.agent_group_id);
   if (!agentGroup) return;
 
+  const givenUp: MessageRetry[] = [];
   try {
     let dueCount = 0;
     let shouldWake = false;
@@ -161,43 +163,47 @@ async function reconcileActiveSession(session: Session): Promise<void> {
       dueCount = mailbox.countDueMessages();
       shouldWake = dueCount > 0 && !isContainerRunning(session.id);
       if (!shouldWake) {
-        await maintainSessionMailbox(mailbox, session, agentGroup.id);
+        await maintainSessionMailbox(mailbox, session, agentGroup.id, givenUp);
       }
       return true;
     });
     if (!exists) return;
 
-    if (!shouldWake) return;
+    if (shouldWake) {
+      // Waking refreshes routing through the mailbox. Keep it outside the
+      // session transaction so serialized implementations do not re-enter
+      // themselves while the sweep still owns the session.
+      log.info('Waking container for due messages', { sessionId: session.id, count: dueCount });
+      await requestWake(session, 'due-message');
 
-    // Waking refreshes routing through the mailbox. Keep it outside the
-    // session transaction so serialized implementations do not re-enter
-    // themselves while the sweep still owns the session.
-    log.info('Waking container for due messages', { sessionId: session.id, count: dueCount });
-    await requestWake(session, 'due-message');
-
-    await withExistingMailboxSession(agentGroup.id, session.id, async (mailbox) => {
-      await maintainSessionMailbox(mailbox, session, agentGroup.id);
-    });
+      await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) =>
+        maintainSessionMailbox(mailbox, session, agentGroup.id, givenUp),
+      );
+    }
   } catch (err) {
     log.error('Session mailbox sweep failed', {
       agentGroupId: agentGroup.id,
       sessionId: session.id,
       err,
     });
+  } finally {
+    // Outside the mailbox hold: a send to a channel or another session's mailbox never holds this one. After a throw
+    // too: a message marked failed is never read again, so its sender is told now or never.
+    await tellSenders(session, agentGroup.name, givenUp);
   }
 }
 
+/** Adds each message it gives up on whose sender is owed a line to `givenUp` as it is marked failed. */
 async function maintainSessionMailbox(
   mailbox: InboundMailbox & OutboundMailbox,
   session: Session,
   agentGroupId: string,
+  givenUp: MessageRetry[],
 ): Promise<void> {
-  const alive = isContainerRunning(session.id);
-  if (alive) {
-    await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId);
-  }
-  if (!alive) {
-    await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running');
+  if (isContainerRunning(session.id)) {
+    await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId, givenUp);
+  } else {
+    await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running', givenUp);
   }
 
   // MODULE-HOOK:scheduling-recurrence:start
@@ -256,6 +262,7 @@ async function enforceRunningContainerSla(
   outDb: OutboundMailbox,
   session: Session,
   agentGroupId: string,
+  givenUp: MessageRetry[],
 ): Promise<void> {
   let incarnationStartMs = 0;
   const claimRow = await getSessionClaim(session.id);
@@ -291,8 +298,7 @@ async function enforceRunningContainerSla(
       log.warn('Killing container past absolute ceiling', { ...fields, claimsInFlight: gatedClaims.length });
     }
     killContainer(session.id, 'absolute-ceiling');
-    await resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
-    return;
+    return resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling', givenUp);
   }
 
   log.warn('Killing container — message claimed then silent', {
@@ -302,7 +308,7 @@ async function enforceRunningContainerSla(
     toleranceMs: decision.toleranceMs,
   });
   killContainer(session.id, 'claim-stuck');
-  await resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
+  return resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck', givenUp);
 }
 
 export function _resetStuckProcessingRowsForTesting(
@@ -311,14 +317,19 @@ export function _resetStuckProcessingRowsForTesting(
   session: Session,
   reason: string,
 ): Promise<void> {
-  return resetStuckProcessingRows(inDb, outDb, session, reason);
+  return resetStuckProcessingRows(inDb, outDb, session, reason, []);
 }
 
+/**
+ * Adds each message it gives up on whose sender is owed a line to `givenUp` as soon as it is marked failed, so a
+ * throw on a later claim leaves the caller holding it: a failed message is never read again.
+ */
 async function resetStuckProcessingRows(
   inDb: InboundMailbox,
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
+  givenUp: MessageRetry[],
 ): Promise<void> {
   const claims = outDb.getProcessingClaims();
   const now = Date.now();
@@ -338,7 +349,10 @@ async function resetStuckProcessingRows(
         sessionId: session.id,
         reason,
       });
-      await noticeGiveUp(inDb, session, msg, reason);
+      if (owedGiveUpLine(msg)) {
+        await noticeGiveUp(inDb, session, msg, reason);
+        givenUp.push(msg);
+      }
     } else {
       const backoffMs = BACKOFF_BASE_MS * Math.pow(2, msg.tries);
       const backoffSec = Math.floor(backoffMs / 1000);
@@ -367,16 +381,27 @@ async function resetStuckProcessingRows(
 }
 
 /**
+ * Whether a message the sweep gave up on is told about, to its session and to its sender. Only a message that asked
+ * for a turn: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch
+ * leaves one line. Never a failure notice, whatever its trigger (a peer runner's arrives with trigger 1), so a notice
+ * is never answered with a notice. Content that is not JSON is not told about.
+ */
+export function owedGiveUpLine(msg: Pick<MessageRetry, 'trigger' | 'content'>): boolean {
+  if (!msg.trigger) return false;
+  try {
+    return !isFailureNotice(msg.content);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Never throws. Leaves the session one line about a message the sweep gave up on: a chat message by the id the agent
- * saw it under, a task row as a scheduled task run (the agent sees no id for one). Only a message that asked for a turn
- * is told: the trigger-0 rows claimed with it (earlier chat lines, echoes) asked for no answer, so a stuck batch leaves
- * one line. A failure notice is never told about, whatever its trigger (a peer runner's arrives with trigger 1). The
- * line goes where delivery's give-up line goes (tellGiveUp).
+ * saw it under, a task row as a scheduled task run (the agent sees no id for one). The line goes where delivery's
+ * give-up line goes (tellGiveUp).
  */
 async function noticeGiveUp(inDb: InboundMailbox, session: Session, msg: MessageRetry, reason: string): Promise<void> {
-  if (!msg.trigger) return;
   try {
-    if (isFailureNotice(msg.content)) return;
     const what = msg.kind === 'task' ? 'a scheduled task run' : `the message id="${msg.seq}"`;
     const text = `Not answered: ${what}${routeClause(' from ', msg)} was given up after ${msg.tries} tries (${reason}).`;
     await tellGiveUp(session, text, (notice) => inDb.insertMessage(notice));
