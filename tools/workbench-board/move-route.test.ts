@@ -4,6 +4,7 @@
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,6 +117,15 @@ describe('the confirm page', () => {
     write(path.join(root, 'outside.md'), item('Gap', 'Outside'));
     fs.symlinkSync(path.join(root, 'outside.md'), path.join(workbench, 'projects', 'beta', 'items', 'beta-3.md'));
     write(path.join(workbench, 'projects', 'beta', 'items', 'beta-4.md'), item('Gap', 'Fine'));
+    // Entries the lookup passes over: a file, a linked project, a linked items folder, a project with no items yet.
+    write(path.join(workbench, 'projects', 'README.md'), 'a file among the projects');
+    fs.symlinkSync(path.join(workbench, 'projects', 'beta'), path.join(workbench, 'projects', 'linked'));
+    fs.mkdirSync(path.join(workbench, 'projects', 'gamma'));
+    fs.symlinkSync(
+      path.join(workbench, 'projects', 'beta', 'items'),
+      path.join(workbench, 'projects', 'gamma', 'items'),
+    );
+    fs.mkdirSync(path.join(workbench, 'projects', 'empty'));
     const cases = {
       '/move?item=Alpha-1&to=Done': 'not an item id',
       '/move?item=..%2Falpha-1&to=Done': 'not an item id',
@@ -133,7 +143,7 @@ describe('the confirm page', () => {
       expect(reply.body, rawPath).toContain(problem);
       expect(reply.body, rawPath).not.toContain('<form');
     }
-    // Control: a readable item, one target away.
+    // Control: a readable item, one target away, found once though two links lead to its folder.
     expect((await confirm('beta-4', 'Done')).body).toContain('<form');
   });
 
@@ -323,10 +333,29 @@ describe('a refused move', () => {
     await expectRefused(() => move(board, 'alpha-1', 'Gap'), 'daily cap');
   });
 
-  it('refuses a body over 4 KB', async () => {
+  it('refuses a body over 4 KB as soon as it passes the cap, without waiting for the rest', async () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
-    await expectRefused(() => post(token, TAP, `&pad=${'x'.repeat(4096)}`), 'body too large');
+    const before = recorded();
+    const reply = await new Promise<Reply>((resolve) => {
+      const req = http.request(
+        { host: '127.0.0.1', port: board.port, path: '/move', method: 'POST', headers: TAP },
+        (res) => {
+          let text = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk: string) => (text += chunk));
+          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
+        },
+      );
+      // The server may close the socket on the rest of the body; the answer is what this test reads.
+      req.on('error', () => {});
+      // Written, never ended: the answer must not wait for the end.
+      req.write(`token=${token}&pad=${'x'.repeat(4096)}`);
+    });
+    expect(reply.status).toBe(413);
+    expect(reply.body).toContain('The move was not recorded');
+    expect(recorded()).toBe(before);
+    expect(JSON.parse(board.log.at(-1)!).error).toBe('body too large');
   });
 
   it('spends the token: the same POST with the fault put right is still refused', async () => {

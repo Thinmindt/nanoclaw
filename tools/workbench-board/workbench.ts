@@ -11,16 +11,6 @@ import { AnchoredDir } from '../../src/anchored-dir.js';
 /** An item file found under one project: its bytes, or why it could not be read. */
 export type Found = { project: string; bytes: Buffer } | { project: string; fault: string };
 
-function openItems(projects: AnchoredDir, project: string): AnchoredDir | null {
-  const dir = projects.openDir(project);
-  if (!dir) return null;
-  try {
-    return dir.openDir('items');
-  } finally {
-    dir.close();
-  }
-}
-
 /** Every `projects/<project>/items/<id>.md`, read; the caller takes exactly one or refuses. */
 export function findItem(workbench: string, id: string): Found[] {
   const projects = AnchoredDir.open(workbench, ['projects']);
@@ -30,7 +20,7 @@ export function findItem(workbench: string, id: string): Found[] {
     for (const project of projects.entries()) {
       let items: AnchoredDir | null;
       try {
-        items = openItems(projects, project);
+        items = AnchoredDir.open(workbench, ['projects', project, 'items']);
       } catch {
         // A project, or its items folder, that is a link or a file holds no item the board reads.
         continue;
@@ -62,7 +52,7 @@ export const SITE_CAP = 2 * 1024 * 1024;
  */
 export function readSiteFile(root: string, segments: string[]): Buffer {
   const dir = AnchoredDir.open(root, segments.slice(0, -1));
-  if (!dir) throw new Error('no such folder');
+  if (!dir) throw new Error(`no folder ${segments.slice(0, -1).join('/')}`);
   try {
     const fd = dir.openReadFd(segments[segments.length - 1]);
     try {

@@ -186,15 +186,24 @@ function policyFor(url: string): Record<string, string> {
   return SECURITY_HEADERS;
 }
 
-/** A POST's body, at most `cap` bytes of it kept; `over` says the rest was dropped. */
+/**
+ * A POST's body. Past `cap` bytes it answers at once with the first `cap` and
+ * keeps nothing more in memory, however much is still being sent.
+ */
 function readBody(req: http.IncomingMessage, cap: number, done: (body: Buffer, over: boolean) => void): void {
   const chunks: Buffer[] = [];
   let length = 0;
-  req.on('data', (chunk: Buffer) => {
-    if (length <= cap) chunks.push(chunk);
+  const onEnd = () => done(Buffer.concat(chunks), false);
+  const onData = (chunk: Buffer) => {
+    chunks.push(chunk);
     length += chunk.length;
-  });
-  req.on('end', () => done(Buffer.concat(chunks).subarray(0, cap), length > cap));
+    if (length > cap) {
+      // The stream keeps flowing with no listener, so the rest is read and dropped.
+      req.off('data', onData).off('end', onEnd);
+      done(Buffer.concat(chunks).subarray(0, cap), true);
+    }
+  };
+  req.on('data', onData).on('end', onEnd);
 }
 
 export function createBoardServer(config: BoardConfig): http.Server {
@@ -291,7 +300,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
         }
         return respond(200, HTML, renderConfirm(plan, tokens.issue(plan, now())));
       }
-      if (req.method !== 'POST' || url !== '/move') return respond(405, TEXT, 'GET or POST only\n');
+      if (req.method !== 'POST') return respond(405, TEXT, 'GET or POST only\n');
       readBody(req, MOVE_BODY_CAP, (body, over) => {
         let answer: ReturnType<typeof postMove>;
         try {

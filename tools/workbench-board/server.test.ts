@@ -43,8 +43,21 @@ describe('workbench board server', () => {
     fs.rmSync(path.join(workbench, 'board-site'), { recursive: true });
     expect((await board.send('GET', '/')).status).toBe(200);
     expect((await board.send('GET', '/site/index.html')).status).toBe(404);
+    expect(JSON.parse(board.log.at(-1)!).error).toBe('no folder board-site');
     fs.mkdirSync(path.join(workbench, 'board-site'));
     expect((await board.send('GET', '/site/index.html')).status).toBe(404);
+  });
+
+  it('runs on the wall clock when no clock is given', async () => {
+    const wall = await startBoard({ workbench, exports, now: undefined });
+    try {
+      const confirm = await wall.send('GET', '/move?item=alpha-1&to=Done');
+      expect(confirm.status).toBe(200);
+      const token = /name="token" value="([^"]+)"/.exec(confirm.body)![1];
+      expect((await wall.send('POST', '/move', TAP, `token=${token}`)).status).toBe(425);
+    } finally {
+      await wall.close();
+    }
   });
 
   it('refuses to start without each of its settings', () => {
