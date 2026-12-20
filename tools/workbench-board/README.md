@@ -1,15 +1,98 @@
 # Workbench board
 
-A read-only board of the Project Manager's workbench, for the owner's phone and desk, at `/`:
-six columns (Ideas; Waiting on the owner; Building; In review; Waiting on the owner's hands; Done) with
-a card per item, and a "Doesn't fit" strip above them for any item the grid in `board.ts` does not
-place, and any item file or project folder that fails to read (a folder's name ends in `/`). A parent
-item has no card: its title and "n of m done" sit on each child's card.
+The Project Manager's board for the owner's phone and desk. The PM writes the board itself, as a static
+site; this server shows it and records the card moves the owner confirms. It listens on `127.0.0.1:8792`
+only and is reached through Tailscale Serve on Windows, tailnet only.
 
-It reads `projects/*/items/*.md` under the workbench on every request and never writes there. Below the
-workbench root it never follows a symlink: a linked project or item file, or anything that is not a real folder or file, is
-skipped and not shown; a project whose `items` is a link or a file fails to read. It
-listens on `127.0.0.1:8792` only and is reached through Tailscale Serve on Windows, tailnet only.
+| Route | What it does |
+|-------|--------------|
+| `GET /` | A shell page with no script and one frame: `<iframe sandbox="allow-top-navigation-by-user-activation" src="/site/index.html">`. Its policy allows frames from this origin only, and nothing may frame it. |
+| `GET /site/<path>` | The bytes of `board-site/<path>` in the workbench, the PM's generated site. |
+| `GET /move?item=<id>&to=<state>` | The confirm page, rendered by the host from the item file. |
+| `POST /move` | Records the move that page showed. |
+| `GET /plants`, `GET /plant-taps.js`, `POST /plants/tap` | The plant page, its script and its tap (below). |
+| `GET /board.css` | The stylesheet of the shell, the confirm pages and the plant page. |
+
+Any other path is 404. `/site/<path>` serves files and answers 405 to anything but GET. `/move` answers 405
+to anything but GET and POST. A POST to any other path meets the plant tap's checks first, so it can get
+403, 415, 411 or 413 before the 404. OPTIONS is 405 everywhere. Every request is answered for the one Host
+`BOARD_HOST` only (421 otherwise). Every answer the board writes, its 400 to a request Node cannot parse
+included, carries `nosniff` and `no-store`. The few answers Node writes by itself, such as a 417 to an
+unknown `Expect` header, carry neither. No response sets a cookie, and each request logs one JSON line from
+its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an `error` when the
+confirm page or a move is refused, a `/site/` file cannot be read, or the board cannot read or write what it
+needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong Host or method, and an
+unknown path log none. It holds `request aborted` when the client leaves before the answer.
+
+## The PM's site
+
+`/site/` serves files under `board-site/` in the workbench as bytes, GET only. Names are letters, digits,
+`.`, `_` and `-`, none starting with `.`; a path with `%`, `..` or an empty segment is 404. Only `.html`,
+`.css`, `.png` and `.webp` are served, each with its fixed type; a file over 2 MiB is refused. No name
+below the workbench root is followed as a symlink: `board-site` itself, a folder in it, or a file that is
+a link is 404, as is anything that is not a regular file. Every response carries
+
+```
+default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'
+```
+
+set by the server, so nothing in a file can loosen it: the PM's pages run no script, post no form and
+load nothing from elsewhere. The shell and these files are also sent with `Referrer-Policy: no-referrer`,
+so a link tapped out of the site does not tell the other site the board's name. With `board-site` or its
+`index.html` missing, `/` still shows the shell.
+
+## Moving a card
+
+A card's link in the PM's site, `/move?item=<id>&to=<state>` with `target="_top"`, opens the confirm page
+in place of the board. The page shows the state the item moves to (and, for Agreed or ToDo, that the move
+is an approval), its current state, its id and its title, all read by the host from
+`projects/<project>/items/<id>.md`. The id must match `^[a-z0-9-]+-[0-9]+$` and name exactly one item file
+of at most 256 KiB; the target must be one of the workbench states and not the current one. The title has
+control and bidirectional characters stripped and is cut at 120 characters. Otherwise the page says what
+is wrong and has no button. A request that is not a page load (its `Sec-Fetch-Dest` present and not
+`document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
+out of the store.
+
+The page's button fades in over a second, takes no tap until it has (the server times a tap when it arrives,
+and one held up on its way would pass that check), and posts a form holding only a token. The token is bound
+to the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
+forgets them. Once its body has ended or passed 4 KiB, a POST spends the token named by the first `token`
+field in its first 4 KiB, if the server holds it, whatever happens after. A POST whose first 4 KiB has no
+token, or whose first token is one the server does not hold, spends nothing: a client other than the confirm
+page could put the real token later in the body, and that token stays good for its own page. A POST is
+refused when:
+
+- its token is missing, unknown, already used, expired, dropped from the store, or from before a restart;
+- its body is over 4 KiB;
+- it comes less than 1 s after the page was rendered;
+- `Sec-Fetch-Site` is present and not `same-origin`, or `Sec-Fetch-User` is not `?1`;
+- `Origin` is not exactly `https://<BOARD_HOST>`;
+- `Tailscale-User-Login` is not `BOARD_LOGIN`;
+- the item file changed by a byte since the page, is gone, or cannot be read (the read error is logged);
+- 20 moves are already recorded today, by the host's local clock.
+
+The confirm page is sent with `Referrer-Policy: same-origin`, so the form's `Origin` is the board's own
+rather than `null`, and with `frame-ancestors 'none'` and `Cross-Origin-Opener-Policy: same-origin`.
+
+A move that passes is recorded in `board/` under `BOARD_EXPORTS`: first a copy of the item file as
+shown, `confirmed/<n>.md`, then one line in `moves.jsonl`:
+
+```
+{"n":1,"time":"2026-12-20T09:30:01-08:00","item":"nanoclaw-1","from":"ToDo","to":"In progress","login":"<login>","sha256":"<hex>"}
+```
+
+Numbers start at 1 and follow the file's last line, across restarts. A step that fails leaves no line
+without its copy (a copy with no line is a move that failed, replaced by the next move, which takes its
+number), and the page says the move was not recorded. A copy counts only once a line names its number.
+A line that does not parse stops every later move with a 500 until it is taken out of the file. The server never edits an item file: the PM reads
+`moves.jsonl` and `confirmed/` through its read-only exports mount, applies each move to its own records,
+and regenerates the site.
+
+`Serve` replaces any `Tailscale-User-Login` a client sends with the sender's tailnet login, so through
+Serve only a device signed in as the owner can move a card. A program that connects to
+`127.0.0.1:8792` directly can send any header: the loopback bind and the seats' network keep it out.
+
+## The plant page
 
 The same server has the plant page at `/plants`: a card per plant in `agent-share/plants/status.json`
 (name, last watered, due date, confidence) with Watered, Still wet and Dry buttons, plus Photos sent and
@@ -20,23 +103,25 @@ already exists (it never creates it), and touches nothing else in `agent-share`,
 descriptor below an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only
 grows, so a tap reads just its last 64 KiB.
 
-A tap is the server's one write. Every POST must carry the exact Origin `https://<BOARD_HOST>`,
-`Content-Type: application/json`, a Content-Length of at most 256 bytes, and the owner's
-`Tailscale-User-Login`. Serve replaces that header with the sender's tailnet login, so through Serve
-only a device signed in as the owner can tap; that includes the PC's own browser through the tailnet
-name (Serve sent the PC's login on 2026-12-19). A program that connects to `127.0.0.1:8792` directly can
-send any header: the loopback bind and the seats' network keep it out, not the login. A tap is one of the
-shapes the plant model's fold takes, for a plant in today's `status.json` (each card's three buttons are
-three of them). The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
+A tap must carry the exact Origin `https://<BOARD_HOST>`, `Content-Type: application/json`, a
+Content-Length of at most 256 bytes, and the owner's `Tailscale-User-Login` (the PC's own browser through
+the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes the plant
+model's fold takes, for a plant in today's `status.json` (each card's three buttons are three of them).
+The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
+
+The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
+`inbox.jsonl`. It never writes in the workbench, sends no message and makes no outbound call.
 
 | File | What it holds |
-|------|---------------|
-| `board.ts` | The decisions: parsing an item, the grid of kind by state, the Done window, the page. Pure. |
-| `workbench.ts` | Reads the item files through `src/anchored-dir.ts`: no symlink is followed below the workbench root. |
+|-------|--------------|
+| `board.ts` | The workbench states, and an item file's state and title. Pure. |
+| `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks on the request, the line. Pure but for the hash and the token's random bytes. |
+| `move-record.ts` | Writes the copy and the line in `board/` under the exports folder, through `src/anchored-dir.ts`. |
+| `workbench.ts` | Reads one item file by id and the site's files through `src/anchored-dir.ts`: no symlink is followed below the workbench root. |
 | `plants.ts` | The plant page's decisions: its cards, and whether a tap becomes a line. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
-| `plant-taps.js` | The page's script: posts a button's tap and shows whether it was recorded. |
-| `server.ts` | HTTP: the exact-Host check, the routes, the write guard, the security headers, one log line per request. |
+| `plant-taps.js` | The plant page's script: posts a button's tap and shows whether it was recorded. |
+| `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |
 | `main.ts` | Reads the settings, logs the commit it runs, listens. |
 | `deploy.sh` | Restarts the unit and checks the logged commit against `main`. |
 
@@ -47,13 +132,14 @@ three of them). The server counts the day's page taps in the inbox's last 64 KiB
 ```
 BOARD_HOST=<tailnet name>:<Serve's HTTPS port>
 BOARD_WORKBENCH=/home/<user>/workbench
-BOARD_OWNER=<the owner's first name, for the two "Waiting on" columns>
-BOARD_LOGIN=<the owner's Tailscale login, the only one a tap is taken from>
+BOARD_LOGIN=<the owner's Tailscale login, the only one a move or a tap is taken from>
 BOARD_PLANTS_ANCHOR=/home/<user>
+BOARD_EXPORTS=/home/<user>/exports
 ```
 
 `BOARD_PLANTS_ANCHOR` is a folder no seat can write that holds `agent-share/`; the plant page opens
-`agent-share/plants/` below it. The server does not start without every setting.
+`agent-share/plants/` below it. `BOARD_EXPORTS` is an existing folder no seat can write; the server creates
+`board/` and `board/confirmed/` in it on the first move, and refuses a move if the folder is missing. The server does not start without every setting.
 
 `BOARD_HOST` is the one Host header the server answers; every other gets 421. Browsers drop the port
 from Host only for 443, so write it with the port.
@@ -78,12 +164,19 @@ tailscale serve status
 
 ## Deploy
 
+If the merge adds a setting, add it to `.env` before `deploy-live`: the server does not start without
+it, and the unit may restart on its own at any time once the checkout has moved. The running server
+ignores a key it does not read.
+
 After `deploy-live` has moved `~/nanoclaw` to the merge, restart the board by hand and check it runs
 `main`:
 
 ```bash
 bash ~/nanoclaw/tools/workbench-board/deploy.sh
 ```
+
+If the merge changed `workbench-board.service`, copy it again and run `systemctl --user daemon-reload`
+first (the install steps above).
 
 ## Tests
 

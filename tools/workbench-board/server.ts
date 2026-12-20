@@ -1,28 +1,46 @@
 /**
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
- * Tailscale Serve. The board is read-only; the plant page's tap is the one
- * write, and every POST passes the write guard before its route.
+ * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
+ * `/site/...` serves as bytes. Two routes write: `/move`, which records a card
+ * move the owner confirmed on a page the host renders, and the plant page's
+ * tap, which passes the shared write guard.
  */
 import fs from 'node:fs';
 import http from 'node:http';
 
-import { placeItems, renderBoard } from './board.js';
+import {
+  MOVE_BODY_CAP,
+  type Refusal,
+  Tokens,
+  isPageLoad,
+  nextMove,
+  planMove,
+  renderConfirm,
+  renderProblem,
+  renderRecorded,
+  renderRefused,
+  requestRefusal,
+  sha256,
+} from './move.js';
+import { recordMove } from './move-record.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
-import { renderPlants } from './plants.js';
-import { readItemFiles } from './workbench.js';
+import { localIsoTime, renderPlants } from './plants.js';
+import { findItem, readSiteFile } from './workbench.js';
 
 export interface BoardConfig {
   /** The one Host header served: the tailnet name with Serve's port, `<name>:<port>`. */
   host: string;
-  /** The workbench folder the item files are read from. */
+  /** The workbench folder: the item files, and the PM's site in `board-site/`. */
   workbench: string;
-  /** The owner's name, for the two "Waiting on" columns. */
-  ownerName: string;
   /** The owner's Tailscale login: the only `Tailscale-User-Login` a write is taken from. */
   login: string;
   /** A folder no seat can write, holding `agent-share/plants/`. */
   plantsAnchor: string;
+  /** A folder no seat can write, where `board/` records the moves. */
+  exports: string;
   log?: (line: string) => void;
+  /** The clock, in milliseconds; tests set it. */
+  now?: () => number;
 }
 
 /**
@@ -38,27 +56,75 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
   return {
     host: setting('BOARD_HOST'),
     workbench: setting('BOARD_WORKBENCH'),
-    ownerName: setting('BOARD_OWNER'),
     login: setting('BOARD_LOGIN'),
     plantsAnchor: setting('BOARD_PLANTS_ANCHOR'),
+    exports: setting('BOARD_EXPORTS'),
   };
 }
 
-/** On every response, whatever its status. No route sets a cookie. */
+/** On every response, whatever its route or status. No route sets a cookie. */
+const ALWAYS = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
+
+/** The plant page, its script and stylesheet, and anything not routed. */
 const SECURITY_HEADERS = {
+  ...ALWAYS,
   'Content-Security-Policy':
     "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
     "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-  'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
-  'Cache-Control': 'no-store',
 };
+
+/** The shell: no script, one frame from this origin, never framed itself. */
+const SHELL_HEADERS = {
+  ...ALWAYS,
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; frame-src 'self'; frame-ancestors 'none'",
+  'Referrer-Policy': 'no-referrer',
+};
+
+/** The PM's files: set here, so nothing the PM writes can loosen it. */
+const SITE_HEADERS = {
+  ...ALWAYS,
+  'Content-Security-Policy':
+    "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; " +
+    "base-uri 'none'; frame-ancestors 'self'",
+  // A tapped link out of the PM's site does not tell the other site the board's tailnet name.
+  'Referrer-Policy': 'no-referrer',
+};
+
+/**
+ * The confirm page and its POST: top-level only, no script. `same-origin`
+ * referrers keep the form POST's Origin the board's own instead of `null`.
+ */
+const MOVE_HEADERS = {
+  ...ALWAYS,
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Referrer-Policy': 'same-origin',
+};
+
+const SHELL =
+  '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1">' +
+  '<title>Workbench board</title><link rel="stylesheet" href="/board.css"></head><body class="shell">' +
+  '<iframe sandbox="allow-top-navigation-by-user-activation" src="/site/index.html" title="Workbench board"></iframe>' +
+  '</body></html>';
+
+/** The PM's site files by extension; any other is not served. */
+const SITE_TYPES = new Map([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.webp', 'image/webp'],
+]);
+
+/** `/site/` and one or more names of letters, digits, `.`, `_` and `-`, none starting with `.`; no `%`, no empty name. */
+const SITE_PATH = /^\/site((?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+)$/;
 
 /** A write's body is one small JSON object. */
 export const BODY_CAP = 256;
 
 /**
- * Whether a POST may reach its route. Serve replaces any identity header a
+ * Whether a POST may reach the plant tap. Serve replaces any identity header a
  * client sends with the sender's tailnet login, so through Serve the login
  * refuses everyone but the owner. A program that connects to the loopback
  * port directly can send any header; the bind and the seats' network keep it
@@ -84,13 +150,7 @@ type Route = (config: BoardConfig) => { type: string; body: string | Buffer };
 
 /** This listener's read routes, matched on the raw request path. Anything else is 404. */
 const ROUTES = new Map<string, Route>([
-  [
-    '/',
-    (config) => ({
-      type: 'text/html; charset=utf-8',
-      body: renderBoard(placeItems(readItemFiles(config.workbench), new Date()), config.ownerName),
-    }),
-  ],
+  ['/', () => ({ type: 'text/html; charset=utf-8', body: SHELL })],
   ['/board.css', () => ({ type: 'text/css; charset=utf-8', body: css })],
   [
     '/plants',
@@ -101,7 +161,7 @@ const ROUTES = new Map<string, Route>([
 
 type WriteRoute = (config: BoardConfig, body: string) => { status: number; reply: object };
 
-/** This listener's write routes. Each is reached only past writeRefusal. */
+/** The plant tap: reached only past writeRefusal. `/move` has its own checks. */
 const WRITE_ROUTES = new Map<string, WriteRoute>([
   ['/plants/tap', (config, body) => recordTap(config.plantsAnchor, body, new Date())],
 ]);
@@ -111,64 +171,197 @@ export function startLine(port: number, host: string, commit: string): string {
   return `workbench-board: listening on 127.0.0.1:${port} for ${host}, commit ${commit}`;
 }
 
-function respond(res: http.ServerResponse, status: number, type: string, body: string | Buffer): void {
-  res.writeHead(status, { ...SECURITY_HEADERS, 'Content-Type': type });
-  res.end(body);
+/** Node's own answer to a request it cannot parse, with the headers every answer carries. */
+const CLIENT_ERROR =
+  'HTTP/1.1 400 Bad Request\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n' +
+  'Content-Type: text/plain; charset=utf-8\r\nContent-Length: 12\r\nConnection: close\r\n\r\nbad request\n';
+
+const HTML = 'text/html; charset=utf-8';
+const TEXT = 'text/plain; charset=utf-8';
+
+/** The headers for a raw request path. */
+function policyFor(url: string): Record<string, string> {
+  if (url === '/') return SHELL_HEADERS;
+  if (url.startsWith('/site/')) return SITE_HEADERS;
+  if (url === '/move' || url.startsWith('/move?')) return MOVE_HEADERS;
+  return SECURITY_HEADERS;
 }
 
-function respondJson(res: http.ServerResponse, status: number, reply: object): void {
-  respond(res, status, 'application/json', JSON.stringify(reply));
+/**
+ * A POST's body. Past `cap` bytes it answers at once with the first `cap` and
+ * keeps nothing more in memory, however much is still being sent.
+ */
+function readBody(req: http.IncomingMessage, cap: number, done: (body: Buffer, over: boolean) => void): void {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  const onEnd = () => done(Buffer.concat(chunks), false);
+  const onData = (chunk: Buffer) => {
+    chunks.push(chunk);
+    length += chunk.length;
+    if (length > cap) {
+      // The stream keeps flowing with no listener, so the rest is read and dropped.
+      req.off('data', onData).off('end', onEnd);
+      done(Buffer.concat(chunks).subarray(0, cap), true);
+    }
+  };
+  req.on('data', onData).on('end', onEnd);
 }
 
 export function createBoardServer(config: BoardConfig): http.Server {
   const log = config.log ?? ((line: string) => console.log(line));
-  return http.createServer((req, res) => {
+  const now = config.now ?? Date.now;
+  const tokens = new Tokens();
+
+  /** A POST to `/move`, past its token: every check, then the copy and the line. */
+  function postMove(
+    req: http.IncomingMessage,
+    body: Buffer,
+    over: boolean,
+  ): { status: number; page: string; error?: string } {
+    const refused = (refusal: Refusal) => ({
+      status: refusal.status,
+      page: renderRefused(refusal),
+      error: refusal.reason,
+    });
+    const at = now();
+    const token = new URLSearchParams(body.toString('utf8')).get('token');
+    if (!token) return refused({ status: 400, reason: 'no token', page: 'The tap carried no confirm.' });
+    const taken = tokens.take(token, at);
+    if ('refusal' in taken) return refused(taken.refusal);
+    if (over) return refused({ status: 413, reason: 'body too large', page: 'The tap carried too much.' });
+    const fault = requestRefusal(req.headers, config, taken.renderedAt, at);
+    if (fault) return refused(fault);
+    const found = findItem(config.workbench, taken.plan.item);
+    const changed = (reason: string) =>
+      refused({ status: 409, reason, page: 'The item changed since the page was shown.' });
+    if (found.length !== 1) return changed('item file changed');
+    if ('fault' in found[0]) return changed(found[0].fault);
+    const file = found[0].bytes;
+    if (sha256(file) !== taken.plan.sha256) return changed('item file changed');
+    const date = new Date(at);
+    const time = localIsoTime(date, -date.getTimezoneOffset());
+    const login = config.login;
+    const result = recordMove(config.exports, file, (moves) => nextMove(moves, taken.plan, login, time));
+    if ('refusal' in result) return refused(result.refusal);
+    return { status: 200, page: renderRecorded(result.line) };
+  }
+
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? '';
+    const policy = policyFor(url);
+    const respond = (status: number, type: string, body: string | Buffer): void => {
+      res.writeHead(status, { ...policy, 'Content-Type': type });
+      res.end(body);
+    };
     // One line per request, from the headers only; JSON keeps a header's newline from forging a line.
+    // On close rather than finish, so a request the client abandons is logged too.
     let error: string | undefined;
-    res.on('finish', () =>
+    res.on('close', () =>
       log(
         JSON.stringify({
           method: req.method,
-          url: req.url,
-          status: res.statusCode,
+          url,
+          status: res.writableFinished ? res.statusCode : undefined,
           host: req.headers.host,
           origin: req.headers.origin,
           login: req.headers['tailscale-user-login'],
           forwardedFor: req.headers['x-forwarded-for'],
-          error,
+          secFetchSite: req.headers['sec-fetch-site'],
+          secFetchUser: req.headers['sec-fetch-user'],
+          error: res.writableFinished ? error : 'request aborted',
         }),
       ),
     );
-    if (req.headers.host !== config.host) return respond(res, 421, 'text/plain; charset=utf-8', 'wrong host\n');
+    if (req.headers.host !== config.host) return respond(421, TEXT, 'wrong host\n');
+
+    if (policy === SITE_HEADERS) {
+      if (req.method !== 'GET') return respond(405, TEXT, 'GET only\n');
+      const names = SITE_PATH.exec(url)?.[1].slice(1).split('/') ?? [];
+      const type = SITE_TYPES.get(/\.[^.]*$/.exec(names.at(-1) ?? '')?.[0] ?? '');
+      if (!type) return respond(404, TEXT, 'not found\n');
+      let bytes: Buffer;
+      try {
+        bytes = readSiteFile(config.workbench, ['board-site', ...names]);
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+        return respond(404, TEXT, 'not found\n');
+      }
+      return respond(200, type, bytes);
+    }
+
+    if (policy === MOVE_HEADERS) {
+      if (req.method === 'GET') {
+        if (!isPageLoad(req.headers)) {
+          error = 'not a page load';
+          return respond(400, HTML, renderProblem('Open this page from the board.'));
+        }
+        let plan: ReturnType<typeof planMove>;
+        try {
+          plan = planMove(new URLSearchParams(url.slice('/move'.length)), (id) => findItem(config.workbench, id));
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+          return respond(500, HTML, renderProblem('The board could not read the workbench.'));
+        }
+        if ('problem' in plan) {
+          error = plan.problem;
+          return respond(400, HTML, renderProblem(plan.problem));
+        }
+        return respond(200, HTML, renderConfirm(plan, tokens.issue(plan, now())));
+      }
+      if (req.method !== 'POST') return respond(405, TEXT, 'GET or POST only\n');
+      readBody(req, MOVE_BODY_CAP, (body, over) => {
+        let answer: ReturnType<typeof postMove>;
+        try {
+          answer = postMove(req, body, over);
+        } catch (err) {
+          answer = {
+            status: 500,
+            page: renderRefused({ status: 500, reason: '', page: 'The board hit an error.' }),
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+        error = answer.error;
+        respond(answer.status, HTML, answer.page);
+      });
+      return;
+    }
+
     // No cross-origin request is ever answered, so no preflight either.
-    if (req.method === 'OPTIONS') return respond(res, 405, 'text/plain; charset=utf-8', 'no OPTIONS\n');
+    if (req.method === 'OPTIONS') return respond(405, TEXT, 'no OPTIONS\n');
     if (req.method === 'POST') {
       const refusal = writeRefusal(req.headers, config);
-      if (refusal) return respondJson(res, refusal.status, { error: refusal.error });
-      const write = WRITE_ROUTES.get(req.url ?? '');
-      if (!write) return respondJson(res, 404, { error: 'not found' });
+      if (refusal) return respond(refusal.status, 'application/json', JSON.stringify({ error: refusal.error }));
+      const write = WRITE_ROUTES.get(url);
+      if (!write) return respond(404, 'application/json', JSON.stringify({ error: 'not found' }));
       const chunks: Buffer[] = [];
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
       req.on('end', () => {
         try {
           const { status, reply } = write(config, Buffer.concat(chunks).toString('utf8'));
-          respondJson(res, status, reply);
+          respond(status, 'application/json', JSON.stringify(reply));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
-          respondJson(res, 500, { error: 'not recorded' });
+          respond(500, 'application/json', JSON.stringify({ error: 'not recorded' }));
         }
       });
       return;
     }
-    const route = ROUTES.get(req.url ?? '');
-    if (!route) return respond(res, 404, 'text/plain; charset=utf-8', 'not found\n');
+    const route = ROUTES.get(url);
+    if (!route) return respond(404, TEXT, 'not found\n');
     let page: ReturnType<Route>;
     try {
       page = route(config);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
-      return respond(res, 500, 'text/plain; charset=utf-8', 'board unavailable\n');
+      return respond(500, TEXT, 'board unavailable\n');
     }
-    respond(res, 200, page.type, page.body);
+    respond(200, page.type, page.body);
   });
+
+  // Node answers a request it cannot parse before the handler sees it; this logs it and answers with the usual headers.
+  server.on('clientError', (err: NodeJS.ErrnoException, socket) => {
+    log(JSON.stringify({ clientError: err.code, time: new Date(now()).toISOString() }));
+    socket.end(CLIENT_ERROR);
+  });
+  return server;
 }

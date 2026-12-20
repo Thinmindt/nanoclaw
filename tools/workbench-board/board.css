@@ -5,40 +5,70 @@ body {
   color: #1d1d1b;
 }
 
-h2 {
-  margin: 0 0 8px;
-  font-size: 15px;
+/* The shell: the PM's page fills the screen. */
+.shell iframe {
+  display: block;
+  width: 100%;
+  height: 100vh;
+  border: 0;
 }
 
-.count {
+/* The confirm page, its answers and refusals. */
+.move {
+  max-width: 32rem;
+  margin: 0 auto;
+  padding: 16px;
+}
+
+.move h1 {
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+
+.move .target {
+  font-size: 20px;
+}
+
+.move .approval {
+  display: block;
+  color: #b45309;
+  font-weight: 600;
+}
+
+.move .id {
   color: #6b6b66;
-  font-weight: normal;
 }
 
-.strip {
-  margin: 8px;
-  padding: 8px 12px;
-  border-left: 4px solid #c2410c;
-  background: #fff7ed;
+/*
+ * The button fades in over the second the server refuses a tap in, and takes no tap until it has: the
+ * server times a tap when it arrives, and one held up on its way would pass that check.
+ */
+.confirm {
+  padding: 12px 20px;
+  border: 1px solid #a8a29e;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+  animation:
+    fade-in 1s,
+    arm 1s;
 }
 
-.strip ul {
-  margin: 0;
-  padding-left: 18px;
+@keyframes arm {
+  from,
+  to {
+    pointer-events: none;
+  }
 }
 
-/* Six columns side by side; the row scrolls sideways on a phone. */
-.board {
-  display: flex;
-  gap: 8px;
-  padding: 8px;
-  overflow-x: auto;
-  scroll-snap-type: x proximity;
-}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
 
-.column {
-  flex: 0 0 min(280px, 85vw);
-  scroll-snap-align: start;
+  to {
+    opacity: 1;
+  }
 }
 
 .card {
@@ -55,36 +85,8 @@ h2 {
   overflow-wrap: anywhere;
 }
 
-.label {
-  margin: 0 0 4px;
-  color: #4b5563;
-  font-size: 13px;
-}
-
 .tags {
   margin: 0;
-  font-size: 13px;
-}
-
-.tags span {
-  display: inline-block;
-  padding: 0 6px;
-  border-radius: 4px;
-  background: #e7e5e4;
-}
-
-.tags .id {
-  background: none;
-  padding: 0;
-  color: #6b6b66;
-}
-
-.tags .queued {
-  background: #fde68a;
-}
-
-.older {
-  color: #6b6b66;
   font-size: 13px;
 }
 

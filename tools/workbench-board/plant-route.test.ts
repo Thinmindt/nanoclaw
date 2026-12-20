@@ -84,7 +84,7 @@ async function request(
   const server = createBoardServer({
     host: HOST,
     workbench: anchor,
-    ownerName: 'the owner',
+    exports: anchor,
     login: LOGIN,
     plantsAnchor: anchor,
     log: (line) => logged.push(line),
@@ -173,6 +173,7 @@ describe('plant route', () => {
     expect(reply.status).toBe(409);
     expect(JSON.parse(reply.body).error).toBe('plants/inbox.jsonl does not exist, and this server never creates it');
     expect(fs.existsSync(path.join(plants, 'inbox.jsonl'))).toBe(false);
+    expect(JSON.parse(logged.at(-1)!).error).toBeUndefined();
   });
 
   // Each case plants what a seat that can write agent-share could; none may lead the route out of plants/.
@@ -244,6 +245,7 @@ describe('plant route', () => {
   it('refuses a status.json over 4 MiB', async () => {
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
     expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    expect(JSON.parse(logged.at(-1)!).error).toContain('over');
   });
 
   it('refuses the page with status.json as a link', async () => {
