@@ -19,8 +19,9 @@ and OPTIONS is 405 everywhere. Every request is answered for the one Host `BOARD
 otherwise). Every response carries `nosniff` and `no-store`, none sets a cookie, and each request logs one
 JSON line from its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an
 `error` when the confirm page or a move is refused, a `/site/` file cannot be read, or the board cannot
-read or write what it needs; a refused plant tap, a wrong Host or method, and an unknown path log none. It
-holds `request aborted` when the client leaves before the answer.
+read or write what it needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong
+Host or method, and an unknown path log none. It holds `request aborted` when the client leaves before the
+answer.
 
 ## The PM's site
 
