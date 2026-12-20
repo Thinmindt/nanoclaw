@@ -51,13 +51,14 @@ is wrong and has no button. A request that is not a page load (its `Sec-Fetch-De
 `document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
 out of the store.
 
-The page's button fades in over a second, takes no tap until it has (the server times a tap when it
-arrives, and one held up on its way would pass that check), and posts a form holding only a token. The
-token is bound to the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10
-minutes, and a restart forgets them. A POST whose body holds a token the server holds spends that token,
-whatever happens after. A POST with no token in its first 4 KiB is refused as carrying none and spends
-nothing: a client other than the confirm page could put the token past 4 KiB, and that token stays good
-for its own page. A POST is refused when:
+The page's button fades in over a second, takes no tap until it has (the server times a tap when it arrives,
+and one held up on its way would pass that check), and posts a form holding only a token. The token is bound
+to the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
+forgets them. Once its body has ended or passed 4 KiB, a POST spends the token named by the first `token`
+field in its first 4 KiB, if the server holds it, whatever happens after. A POST whose first 4 KiB has no
+token, or whose first token is one the server does not hold, spends nothing: a client other than the confirm
+page could put the real token later in the body, and that token stays good for its own page. A POST is
+refused when:
 
 - its token is missing, unknown, already used, expired, dropped from the store, or from before a restart;
 - its body is over 4 KiB;
