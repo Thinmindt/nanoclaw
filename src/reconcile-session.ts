@@ -193,19 +193,18 @@ async function reconcileActiveSession(session: Session): Promise<void> {
   }
 }
 
-/** Adds the messages it gives up on whose senders are owed a line to `givenUp`, before any later step can throw. */
+/** Adds each message it gives up on whose sender is owed a line to `givenUp` as it is marked failed. */
 async function maintainSessionMailbox(
   mailbox: InboundMailbox & OutboundMailbox,
   session: Session,
   agentGroupId: string,
   givenUp: MessageRetry[],
 ): Promise<void> {
-  const alive = isContainerRunning(session.id);
-  givenUp.push(
-    ...(alive
-      ? await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId)
-      : await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running')),
-  );
+  if (isContainerRunning(session.id)) {
+    await enforceRunningContainerSla(mailbox, mailbox, session, agentGroupId, givenUp);
+  } else {
+    await resetStuckProcessingRows(mailbox, mailbox, session, 'container not running', givenUp);
+  }
 
   // MODULE-HOOK:scheduling-recurrence:start
   const { handleRecurrence } = await import('./modules/scheduling/recurrence.js');
@@ -263,7 +262,8 @@ async function enforceRunningContainerSla(
   outDb: OutboundMailbox,
   session: Session,
   agentGroupId: string,
-): Promise<MessageRetry[]> {
+  givenUp: MessageRetry[],
+): Promise<void> {
   let incarnationStartMs = 0;
   const claimRow = await getSessionClaim(session.id);
   if (claimRow?.claimed_at) {
@@ -287,7 +287,7 @@ async function enforceRunningContainerSla(
     claims: gatedClaims,
   });
 
-  if (decision.action === 'ok') return [];
+  if (decision.action === 'ok') return;
 
   if (decision.action === 'kill-ceiling') {
     // Most ceiling kills reap an idle container; warn only when one cuts off a claimed message.
@@ -298,7 +298,7 @@ async function enforceRunningContainerSla(
       log.warn('Killing container past absolute ceiling', { ...fields, claimsInFlight: gatedClaims.length });
     }
     killContainer(session.id, 'absolute-ceiling');
-    return resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling');
+    return resetStuckProcessingRows(inDb, outDb, session, 'absolute-ceiling', givenUp);
   }
 
   log.warn('Killing container — message claimed then silent', {
@@ -308,7 +308,7 @@ async function enforceRunningContainerSla(
     toleranceMs: decision.toleranceMs,
   });
   killContainer(session.id, 'claim-stuck');
-  return resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck');
+  return resetStuckProcessingRows(inDb, outDb, session, 'claim-stuck', givenUp);
 }
 
 export function _resetStuckProcessingRowsForTesting(
@@ -316,18 +316,21 @@ export function _resetStuckProcessingRowsForTesting(
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): Promise<MessageRetry[]> {
-  return resetStuckProcessingRows(inDb, outDb, session, reason);
+): Promise<void> {
+  return resetStuckProcessingRows(inDb, outDb, session, reason, []);
 }
 
-/** Returns the messages it gave up on that asked for a turn and are not failure notices: their senders are owed a line. */
+/**
+ * Adds each message it gives up on whose sender is owed a line to `givenUp` as soon as it is marked failed, so a
+ * throw on a later claim leaves the caller holding it: a failed message is never read again.
+ */
 async function resetStuckProcessingRows(
   inDb: InboundMailbox,
   outDb: OutboundMailbox,
   session: Session,
   reason: string,
-): Promise<MessageRetry[]> {
-  const givenUp: MessageRetry[] = [];
+  givenUp: MessageRetry[],
+): Promise<void> {
   const claims = outDb.getProcessingClaims();
   const now = Date.now();
   for (const { messageId } of claims) {
@@ -375,7 +378,6 @@ async function resetStuckProcessingRows(
   } catch (err) {
     log.warn('Failed to clear orphan processing claims', { sessionId: session.id, err });
   }
-  return givenUp;
 }
 
 /**

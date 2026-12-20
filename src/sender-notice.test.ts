@@ -23,6 +23,10 @@ vi.mock('./modules/scheduling/recurrence.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./modules/scheduling/recurrence.js')>();
   return { ...actual, handleRecurrence: vi.fn(actual.handleRecurrence) };
 });
+vi.mock('./mailbox/sqlite/session-db.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./mailbox/sqlite/session-db.js')>();
+  return { ...actual, retryWithBackoff: vi.fn(actual.retryWithBackoff) };
+});
 
 import { getContainerStartedAtMs, isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
@@ -31,6 +35,7 @@ import { createSession, updateSession } from './db/sessions.js';
 import { _resetDeliveryStateForTesting, setDeliveryAdapter } from './delivery.js';
 import { log } from './log.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
+import { retryWithBackoff } from './mailbox/sqlite/session-db.js';
 import { handleRecurrence } from './modules/scheduling/recurrence.js';
 import { owedGiveUpLine, reconcileSession } from './reconcile-session.js';
 import { destroySessionMailbox, initSessionFolder, withExistingMailboxSession } from './session-manager.js';
@@ -47,6 +52,8 @@ const NOT_SENT = 'Sender not told: no delivery adapter, or no attached chat';
 const deliver = vi.fn();
 
 interface KilledRow {
+  id?: string;
+  seq?: number;
   kind?: string;
   tries?: number;
   trigger?: number;
@@ -65,9 +72,11 @@ function claimed(row: KilledRow): void {
     .prepare(
       `INSERT INTO messages_in (id, seq, kind, timestamp, status, tries, trigger, channel_type, platform_id, thread_id,
                                 content, source_session_id)
-       VALUES ('m-1', 101, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
+      row.id ?? 'm-1',
+      row.seq ?? 101,
       row.kind ?? 'chat',
       SENT_AT,
       row.tries ?? 5,
@@ -80,7 +89,7 @@ function claimed(row: KilledRow): void {
     );
   inbound.close();
   const outbound = new Database(outboundDbPath(AG, SESS));
-  outbound.prepare("INSERT INTO processing_ack VALUES ('m-1', 'processing', ?)").run(claimedAt);
+  outbound.prepare("INSERT INTO processing_ack VALUES (?, 'processing', ?)").run(row.id ?? 'm-1', claimedAt);
   outbound.close();
 }
 
@@ -237,6 +246,22 @@ describe('a person whose message the sweep kills', () => {
 
     expect(rows(AG, SESS)[0].status).toBe('failed');
     expect(deliver).toHaveBeenCalledTimes(1);
+  });
+
+  it('is told when a later row of the same reset throws', async () => {
+    claimed({ content: { sender: 'Pat', text: 'hello' } });
+    claimed({ id: 'm-2', seq: 102, tries: 0, content: { sender: 'Pat', text: 'later' } });
+    vi.mocked(retryWithBackoff).mockImplementationOnce(() => {
+      throw new Error('database is locked');
+    });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await reconcileSession(SESS);
+
+    expect(rows(AG, SESS)[0]).toMatchObject({ id: 'm-1', status: 'failed' });
+    expect(deliver.mock.calls.map((call) => JSON.parse(call[4]).text)).toEqual([
+      "Your message at 04:05 ('hello') was not processed. Please send it again.",
+    ]);
   });
 
   it('a send that throws is logged once; the row stays failed, the session line stands, and nothing is resent', async () => {
