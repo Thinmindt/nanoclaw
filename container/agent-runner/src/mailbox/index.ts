@@ -22,9 +22,10 @@ export function resetAgentMailboxForTesting(): AgentMailboxFactory | undefined {
   return previous;
 }
 
-export async function readMailboxContext(
-  contextPath = SESSION_CONTEXT,
-): Promise<import('./types.js').MailboxSessionKey | null> {
+/** The host's session context: the mailbox key, and a scheduled task's own effort when it has one. */
+export type SessionContext = import('./types.js').MailboxSessionKey & { effort?: string };
+
+export async function readMailboxContext(contextPath = SESSION_CONTEXT): Promise<SessionContext | null> {
   // A host that predates the mailbox seam spawns containers without the
   // context file (agent-runner source is a shared read-only mount, so the
   // runner updates before the host process restarts). The SQLite fallback
@@ -56,7 +57,7 @@ export async function readMailboxContext(
   ) {
     throw new Error('Invalid NanoClaw session context');
   }
-  return value as import('./types.js').MailboxSessionKey;
+  return value as SessionContext;
 }
 
 export type {

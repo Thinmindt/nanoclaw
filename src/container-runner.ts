@@ -62,6 +62,7 @@ import { inboundMailboxDir } from './mailbox/sqlite/paths.js';
 import { stopTypingRefresh } from './modules/typing/index.js';
 import { log } from './log.js';
 import { validateAdditionalMounts } from './modules/mount-security/index.js';
+import { taskRunEffort } from './modules/scheduling/task-effort.js';
 // Provider contracts use a separate barrel so update-skills identity detection
 // remains tied to src/providers/index.ts.
 import './provider-contracts/index.js';
@@ -466,7 +467,7 @@ async function spawnContainer(session: Session): Promise<void> {
   await writeSessionRouting(agentGroup.id, session.id);
   const mailboxKey = { agentGroupId: agentGroup.id, sessionId: session.id };
   const mailbox = getAgentMailbox();
-  writeSessionContext(agentGroup.id, session.id, await mailbox.runnerContext(mailboxKey));
+  writeSessionContext(agentGroup.id, session.id, await mailbox.runnerContext(mailboxKey), await taskRunEffort(session));
 
   // Materialize container.json from DB — writes fresh file and returns
   // the config object, threaded through provider resolution, buildMounts,

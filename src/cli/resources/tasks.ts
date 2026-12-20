@@ -12,7 +12,9 @@ import {
   TASKS_SYSTEM_THREAD_ID,
 } from '../../db/sessions.js';
 import type { TaskUpdate } from '../../mailbox/index.js';
-import { parseTaskContent, type TaskScope } from '../../modules/scheduling/task-content.js';
+import { parseTaskContent, TASK_EFFORTS, type TaskScope } from '../../modules/scheduling/task-content.js';
+import { parseTaskEffort, seatCeiling } from '../../modules/scheduling/task-effort.js';
+import { getContainerConfig } from '../../db/container-configs.js';
 import {
   createScheduledTask,
   enforceRecurrenceLimit,
@@ -118,6 +120,7 @@ function toOutput(session: ScopedSession, row: TaskRow) {
     prompt: content.prompt.length > 120 ? content.prompt.slice(0, 117) + '...' : content.prompt,
     has_script: content.script ? 1 : 0,
     scope: content.scope,
+    effort: content.effort, // null: runs at the seat's configured effort
     origin_session_id: content.originSessionId, // which session created the task (null for CLI-created)
     created_at: row.timestamp,
     tries: row.tries,
@@ -130,6 +133,12 @@ function selectLiveTasks(mailbox: InboundMailbox, status?: TaskStatus): TaskRow[
 
 function selectTask(mailbox: InboundMailbox, id: string): TaskRow | undefined {
   return mailbox.getTask(id);
+}
+
+/** `--effort` checked against the group's ceiling; null (from "null"/"none"/"") clears it. */
+async function effortArg(value: string | null, group: string) {
+  if (value === null) return null;
+  return parseTaskEffort(value, seatCeiling((await getContainerConfig(group))?.task_effort_ceiling));
 }
 
 function taskId(args: Record<string, unknown>): string {
@@ -145,6 +154,7 @@ async function createTask(args: Record<string, unknown>, ctx: CallerContext) {
   if (!prompt) throw new Error('--prompt is required');
   const recurrence = normalizeNullableString(args.recurrence) ?? null;
   const script = normalizeNullableString(args.script) ?? null;
+  const effort = await effortArg(normalizeNullableString(args.effort) ?? null, group);
   const prepared = prepareScheduledTask({
     name: str(args.name),
     prompt,
@@ -157,6 +167,7 @@ async function createTask(args: Record<string, unknown>, ctx: CallerContext) {
   const { session, row } = await createScheduledTask(group, prepared, {
     originSessionId: ctx.caller === 'agent' ? ctx.sessionId : null,
     scope: args.scope as TaskScope | undefined,
+    effort,
   });
   return toOutput(session, row);
 }
@@ -324,14 +335,15 @@ async function updateTaskCommand(args: Record<string, unknown>, ctx: CallerConte
   }
   const recurrence = normalizeNullableString(args.recurrence);
   const script = normalizeNullableString(args.script);
+  const effort = normalizeNullableString(args.effort);
 
   // Wall-clock fields (--process-after, cron grid) are interpreted in the
-  // owning group's timezone, so the task's group must be resolved before
-  // parsing. The same lookup yields the task's current script for the
-  // recurrence-limit check.
+  // owning group's timezone, and --effort is held to its ceiling, so the
+  // task's group must be resolved before parsing. The same lookup yields the
+  // task's current script for the recurrence-limit check.
   let ownerGroup: string | undefined;
   let currentScript: string | null = null;
-  if (args.process_after !== undefined || recurrence !== undefined) {
+  if (args.process_after !== undefined || recurrence !== undefined || effort !== undefined) {
     for (const session of await selectedSessions(args, ctx)) {
       const row = await withInbound(session, (db) => selectTask(db, id));
       if (row) {
@@ -353,6 +365,10 @@ async function updateTaskCommand(args: Record<string, unknown>, ctx: CallerConte
     update.recurrence = recurrence;
   }
   if (script !== undefined) update.script = script;
+  if (effort !== undefined) {
+    if (!ownerGroup) throw new Error(`no live task matched: ${id}`);
+    update.effort = await effortArg(effort, ownerGroup);
+  }
   if (args.scope !== undefined) update.scope = args.scope as TaskScope;
   if (update.scope === 'read-only') {
     // A read-only run is recognised by its own series' session; the legacy shared thread has none.
@@ -428,6 +444,12 @@ const SCOPE_ARG = {
   enum: ['read-only', 'full'],
   description:
     'read-only: the host refuses every message, file, reaction, card, question and system request the run sends, and every ncl command but list, get and history reads and tasks append-log on its own series; each refusal is a line in the run log. It does not stop shell commands, local file writes, or requests through the credential gateway. full (the default): no limit.',
+};
+
+const EFFORT_ARG = {
+  name: 'effort',
+  type: 'string' as const,
+  description: `Reasoning effort for this task's runs: ${TASK_EFFORTS.join(', ')}, up to the seat's task effort ceiling (xhigh unless the operator set a lower one). Without it the task runs at the seat's configured effort. Applies from the next run.`,
 };
 
 registerResource({
@@ -546,6 +568,7 @@ registerResource({
           description: 'Pre-task gate script (bash) — see the --script contract above.',
         },
         SCOPE_ARG,
+        EFFORT_ARG,
         {
           name: 'group',
           type: 'string',
@@ -606,6 +629,7 @@ registerResource({
           ...SCOPE_ARG,
           description: `${SCOPE_ARG.description} From an agent, --scope full needs admin approval; recreating the task is not held. Refused for a task on the legacy shared task thread.`,
         },
+        { ...EFFORT_ARG, description: `${EFFORT_ARG.description} "null"/"none" clears it.` },
         {
           name: 'group',
           type: 'string',

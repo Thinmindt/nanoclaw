@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'bun:test';
 
-import { runnerConfigFromRaw } from './config.js';
+import { runnerConfigFromRaw, sessionEffort } from './config.js';
+
+describe('runner effort', () => {
+  it("a task session's own effort wins over the group's; any other session keeps the group's", () => {
+    const config = runnerConfigFromRaw({ effort: 'medium' });
+    expect(sessionEffort(config, { effort: 'high' })).toBe('high');
+    expect(sessionEffort(config, {})).toBe('medium');
+    expect(sessionEffort(config, null)).toBe('medium');
+  });
+});
 
 describe('runner config speed', () => {
   it('reads speed from a host that writes it', () => {

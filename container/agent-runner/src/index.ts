@@ -23,7 +23,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 import { trustGatewayCaForChromium } from './browser-trust.js';
-import { loadConfig } from './config.js';
+import { loadConfig, sessionEffort } from './config.js';
 import { buildSystemPromptAddendum } from './destinations.js';
 import { getTaskSeriesId } from './db/session-routing.js';
 import { ensureMemoryScaffold } from './memory/scaffold.js';
@@ -55,7 +55,8 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const providerName = requireProviderName(config.provider);
   const mailbox = getAgentMailbox();
-  await mailbox.start(await readMailboxContext());
+  const context = await readMailboxContext();
+  await mailbox.start(context);
 
   log(`Starting v2 agent-runner (provider: ${providerName})`);
 
@@ -110,7 +111,7 @@ async function main(): Promise<void> {
     mcpServers,
     env: { ...process.env },
     model: config.model,
-    effort: config.effort,
+    effort: sessionEffort(config, context),
     speed: config.speed,
     disallowedTools: config.disallowedTools,
   });

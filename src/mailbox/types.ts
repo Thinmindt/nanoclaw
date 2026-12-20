@@ -69,6 +69,8 @@ export interface TaskUpdate {
   recurrence?: string | null;
   processAfter?: string;
   scope?: 'read-only' | 'full';
+  /** null clears the task's own effort. */
+  effort?: string | null;
 }
 
 export type TaskRecord = CanonicalTaskRecord;
