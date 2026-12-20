@@ -21,7 +21,8 @@ for (const button of document.querySelectorAll('button[data-type]')) {
         ? `Recorded: ${what}, ${answer.ts.slice(11, 16)}`
         : `Not recorded: ${what} (${answer.error})`;
     } catch {
-      tapStatus.textContent = `Not recorded: ${what}`;
+      // The line may be in the inbox and only the answer lost; a second tap would log the care twice.
+      tapStatus.textContent = `No answer: ${what} may have been recorded; check before tapping again`;
     }
   });
 }

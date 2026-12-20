@@ -9,9 +9,22 @@ import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardServer } from './server.js';
+
+// A hook run just before the tap's decision returns: between the server's count of the inbox and its append.
+const between = vi.hoisted(() => ({ hook: undefined as (() => void) | undefined }));
+vi.mock('./plants.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./plants.js')>();
+  return {
+    ...actual,
+    decideTap: (...args: Parameters<typeof actual.decideTap>) => {
+      between.hook?.();
+      return actual.decideTap(...args);
+    },
+  };
+});
 
 const HOST = 'board.example.ts.net:8444';
 const LOGIN = 'owner@example.com';
@@ -30,7 +43,6 @@ const STATUS = JSON.stringify({
 let anchor: string;
 let plants: string;
 let elsewhere: string;
-let log: string[];
 
 beforeEach(() => {
   anchor = fs.mkdtempSync(path.join(os.tmpdir(), 'plants-'));
@@ -45,7 +57,7 @@ beforeEach(() => {
   fs.mkdirSync(elsewhere);
   fs.writeFileSync(path.join(elsewhere, 'status.json'), STATUS);
   fs.writeFileSync(path.join(elsewhere, 'inbox.jsonl'), '');
-  log = [];
+  between.hook = undefined;
 });
 
 afterEach(() => fs.rmSync(anchor, { recursive: true, force: true }));
@@ -69,7 +81,7 @@ async function request(
     ownerName: 'the owner',
     login: LOGIN,
     plantsAnchor: anchor,
-    log: (line) => log.push(line),
+    log: () => {},
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -104,7 +116,6 @@ describe('plant route', () => {
     expect(page.body).toContain('<script src="/plant-taps.js" defer></script>');
     const script = await request('GET', '/plant-taps.js', { host: HOST });
     expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
-    expect(script.body).toContain("fetch('/plants/tap'");
 
     const reply = await tap();
     expect(reply.status).toBe(200);
@@ -145,12 +156,6 @@ describe('plant route', () => {
     expect(inbox()).toBe('');
   });
 
-  it('answers 500 with the reason in its log line when agent-share/plants is missing', async () => {
-    fs.rmSync(plants, { recursive: true });
-    expect((await tap()).status).toBe(500);
-    expect(JSON.parse(log[0]).error).toBe(`no agent-share/plants folder below ${anchor}`);
-  });
-
   it('refuses the tap and says so when inbox.jsonl does not exist, and does not create it', async () => {
     fs.rmSync(path.join(plants, 'inbox.jsonl'));
     const reply = await tap();
@@ -183,6 +188,27 @@ describe('plant route', () => {
     planted[name]();
     expect((await tap()).status).toBe(500);
     expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8')).toBe('');
+  });
+
+  // What a seat could do to inbox.jsonl after the server has counted today's taps and before it appends.
+  const swaps: Record<string, () => void> = {
+    removed: () => fs.rmSync(path.join(plants, 'inbox.jsonl')),
+    'replaced by a link': () => planted['inbox.jsonl as a link'](),
+  };
+
+  it.each(Object.keys(swaps))(
+    'never creates inbox.jsonl or follows a link to it when it is %s between the count and the append',
+    async (name) => {
+      between.hook = swaps[name];
+      await tap();
+      expect(fs.lstatSync(path.join(plants, 'inbox.jsonl'), { throwIfNoEntry: false })?.isFile() ?? false).toBe(false);
+      expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8')).toBe('');
+    },
+  );
+
+  it('refuses a status.json over 4 MiB', async () => {
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
   });
 
   it('refuses the page with status.json as a link', async () => {

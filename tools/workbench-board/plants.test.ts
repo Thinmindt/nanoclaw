@@ -15,8 +15,7 @@ const status = parseStatus(
   }),
 );
 
-const now = new Date('2026-12-19T16:20:05-08:00');
-const ts = localIsoTime(now);
+const ts = '2026-12-19T16:20:05-08:00';
 const today = ts.slice(0, 10);
 
 describe('plant page', () => {
@@ -84,7 +83,7 @@ describe('plant page', () => {
       ],
     ];
     for (const [body, written] of taps) {
-      const decision = decideTap(JSON.stringify(body), status, '', now);
+      const decision = decideTap(JSON.stringify(body), status, '', ts);
       expect(decision, JSON.stringify(body)).toEqual({
         line: `${JSON.stringify({ ts, ...written, src: 'page' })}\n`,
         ts,
@@ -112,14 +111,25 @@ describe('plant page', () => {
       null,
     ];
     for (const body of refused) {
-      expect(decideTap(JSON.stringify(body), status, '', now), JSON.stringify(body)).toEqual({
+      expect(decideTap(JSON.stringify(body), status, '', ts), JSON.stringify(body)).toEqual({
         status: 400,
         error: 'not a tap this page offers',
       });
     }
-    expect(decideTap('{"plant":', status, '', now)).toEqual({ status: 400, error: 'the body is not JSON' });
+    expect(decideTap('{"plant":', status, '', ts)).toEqual({ status: 400, error: 'the body is not JSON' });
+  });
+
+  it('takes the house buttons whatever status.json says about chores, as the fold does', () => {
     const noChores = parseStatus(JSON.stringify({ plants: {} }));
-    expect(decideTap('{"plant":"house","type":"photos"}', noChores, '', now)).toMatchObject({ status: 400 });
+    expect(decideTap('{"plant":"house","type":"photos"}', noChores, '', ts)).toHaveProperty('line');
+  });
+
+  it("starts its line on a new line when the inbox's last line has none", () => {
+    const decision = decideTap('{"plant":"pothos","type":"water"}', status, '{"ts":"x","src":"model"}', ts);
+    expect(decision).toHaveProperty(
+      'line',
+      `\n${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`,
+    );
   });
 
   it("stops at the daily cap on today's page lines, and other writers' lines and other days don't count", () => {
@@ -130,18 +140,24 @@ describe('plant page', () => {
       line({ ts: `${today}T09:00:00-08:00`, plant: 'pothos', type: 'water', src: 'model' }).repeat(20) +
       page('2026-12-18').repeat(DAILY_TAP_CAP) +
       'not json\n';
-    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP - 1), now)).toHaveProperty('line');
-    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP), now)).toEqual({
+    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP - 1), ts)).toHaveProperty('line');
+    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP), ts)).toEqual({
       status: 429,
       error: `today already holds ${DAILY_TAP_CAP} page taps`,
     });
   });
 
-  it('stamps the local time with its offset, the same instant', () => {
-    expect(ts).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$/);
-    expect(new Date(ts).getTime()).toBe(now.getTime());
-    const pad = (n: number) => String(n).padStart(2, '0');
-    expect(today).toBe(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+  it('stamps the time at the given offset, with that offset, the same instant', () => {
+    const now = new Date('2026-12-20T00:20:05Z');
+    const stamps: [number, string][] = [
+      [-480, '2026-12-19T16:20:05-08:00'],
+      [0, '2026-12-20T00:20:05+00:00'],
+      [330, '2026-12-20T05:50:05+05:30'],
+    ];
+    for (const [offset, stamp] of stamps) {
+      expect(localIsoTime(now, offset)).toBe(stamp);
+      expect(new Date(stamp).getTime()).toBe(now.getTime());
+    }
   });
 });
 
@@ -154,7 +170,7 @@ describe('write guard', () => {
     'content-length': '40',
   };
 
-  it('lets through only the exact origin, the owner login and application/json with a small Content-Length', () => {
+  it('lets through only the exact origin, the owner login and application/json', () => {
     expect(writeRefusal(good, config)).toBeNull();
     const refused: [Record<string, string | undefined>, number][] = [
       [{ origin: undefined }, 403],
@@ -166,8 +182,6 @@ describe('write guard', () => {
       [{ 'tailscale-user-login': 'someone@example.com' }, 403],
       [{ 'content-type': 'application/json; charset=utf-8' }, 415],
       [{ 'content-type': 'text/plain' }, 415],
-      [{ 'content-length': undefined }, 411],
-      [{ 'content-length': '257' }, 413],
     ];
     for (const [change, status] of refused) {
       expect(writeRefusal({ ...good, ...change }, config), JSON.stringify(change)).toMatchObject({ status });

@@ -58,11 +58,12 @@ const SECURITY_HEADERS = {
 export const BODY_CAP = 256;
 
 /**
- * Whether a POST may reach its route. Serve deletes any identity header a
- * client sends and sets its own, and sends none for the machine's own
- * traffic, so the login is what stops a seat or a local program; the Origin
- * and the content type stop a page elsewhere from posting through the owner's
- * browser.
+ * Whether a POST may reach its route. Serve replaces any identity header a
+ * client sends with the sender's tailnet login, so through Serve the login
+ * refuses everyone but the owner. A program that connects to the loopback
+ * port directly can send any header; the bind and the seats' network keep it
+ * out. The Origin and the content type stop a page elsewhere from posting
+ * through the owner's browser.
  */
 export function writeRefusal(
   headers: http.IncomingHttpHeaders,

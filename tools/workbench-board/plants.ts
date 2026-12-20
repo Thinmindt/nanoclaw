@@ -5,7 +5,8 @@
  * `status.json` and `inbox.jsonl` sit in `agent-share/plants/`, written by the
  * plant model's side (its page.py). Its fold accepts only the
  * tap shapes below, so they are fixed here, and `status.json` never widens
- * them: it only says which plant ids exist today.
+ * them: it only says which plant ids exist today. The house buttons need
+ * nothing from it, as in the fold.
  */
 import { escapeHtml } from './board.js';
 
@@ -30,7 +31,6 @@ export const DAILY_TAP_CAP = 50;
 
 export interface PlantStatus {
   plants: Record<string, Record<string, unknown>>;
-  chores: Record<string, unknown>;
 }
 
 function record(value: unknown): Record<string, unknown> {
@@ -40,12 +40,14 @@ function record(value: unknown): Record<string, unknown> {
 export function parseStatus(text: string): PlantStatus {
   const data = record(JSON.parse(text));
   const plants = Object.fromEntries(Object.entries(record(data.plants)).map(([id, plant]) => [id, record(plant)]));
-  return { plants, chores: record(data.chores) };
+  return { plants };
 }
 
-/** The server's own time, local, with its offset: page.py files a tap under `ts[:10]` and shows `ts[11:16]`. */
-export function localIsoTime(date: Date): string {
-  const offset = -date.getTimezoneOffset();
+/**
+ * The server's own time at `offset` minutes east of UTC, with that offset:
+ * page.py files a tap under `ts[:10]` and shows `ts[11:16]`.
+ */
+export function localIsoTime(date: Date, offset: number): string {
   const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 19);
   const abs = Math.abs(offset);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -56,18 +58,16 @@ function isOffered(plant: unknown, type: unknown, obs: unknown, status: PlantSta
   if (typeof plant !== 'string') return false;
   if (type === 'water') return obs === null && Object.hasOwn(status.plants, plant);
   if (type === 'check') return CHECK_OBS.includes(obs) && Object.hasOwn(status.plants, plant);
-  return (
-    Object.hasOwn(CHORES, plant) && CHORES[plant].type === type && obs === null && Object.hasOwn(status.chores, plant)
-  );
+  return Object.hasOwn(CHORES, plant) && CHORES[plant].type === type && obs === null;
 }
 
 export type TapDecision = { line: string; ts: string } | { status: number; error: string };
 
 /**
  * One tap: the body the page sent, read against today's `status.json` and the
- * inbox as it stands. Returns the line to append, or why not.
+ * inbox as it stands, stamped `ts`. Returns the line to append, or why not.
  */
-export function decideTap(body: string, status: PlantStatus, inbox: string, now: Date): TapDecision {
+export function decideTap(body: string, status: PlantStatus, inbox: string, ts: string): TapDecision {
   let tap: Record<string, unknown>;
   try {
     tap = record(JSON.parse(body));
@@ -78,7 +78,6 @@ export function decideTap(body: string, status: PlantStatus, inbox: string, now:
   if (Object.keys(rest).length > 0 || !isOffered(plant, type, obs, status)) {
     return { status: 400, error: 'not a tap this page offers' };
   }
-  const ts = localIsoTime(now);
   const today = ts.slice(0, 10);
   const tapsToday = inbox.split('\n').filter((line) => {
     try {
@@ -89,7 +88,9 @@ export function decideTap(body: string, status: PlantStatus, inbox: string, now:
     }
   }).length;
   if (tapsToday >= DAILY_TAP_CAP) return { status: 429, error: `today already holds ${DAILY_TAP_CAP} page taps` };
-  return { line: `${JSON.stringify({ ts, plant, type, obs, src: 'page' })}\n`, ts };
+  // Another writer's last line may lack its newline; the tap must not join it.
+  const lead = inbox === '' || inbox.endsWith('\n') ? '' : '\n';
+  return { line: `${lead}${JSON.stringify({ ts, plant, type, obs, src: 'page' })}\n`, ts };
 }
 
 /** A field from status.json as text; the model writes null for a date it does not have. */
