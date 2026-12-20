@@ -144,17 +144,27 @@ describe('operations stay on the opened directory', () => {
     // Run in a child with a timeout: a blocking open would hang this worker
     // instead of failing the test.
     const source = `
-      const fs = await import('node:fs');
+      const fs = (await import('node:fs')).default;
       const { AnchoredDir } = await import('./src/anchored-dir.ts');
       const dir = AnchoredDir.open(process.argv[1], []);
-      const before = fs.readdirSync('/dev/fd').length;
+      const open = new Set();
+      const { openSync, closeSync } = fs;
+      fs.openSync = (...args) => {
+        const fd = openSync(...args);
+        open.add(fd);
+        return fd;
+      };
+      fs.closeSync = (fd) => {
+        open.delete(fd);
+        closeSync(fd);
+      };
       try {
         dir.openAppendFd('pipe');
         console.log('opened');
       } catch (err) {
         console.log(err.message);
       }
-      console.log('left open: ' + (fs.readdirSync('/dev/fd').length - before));
+      console.log('left open: ' + open.size);
     `;
     const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', source, root], {
       cwd: path.resolve(import.meta.dirname, '..'),
