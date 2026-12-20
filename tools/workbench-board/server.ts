@@ -272,9 +272,9 @@ export function createBoardServer(config: BoardConfig): http.Server {
 
     if (policy === SITE_HEADERS) {
       if (req.method !== 'GET') return respond(405, TEXT, 'GET only\n');
-      const names = SITE_PATH.exec(url)?.[1].slice(1).split('/');
-      const type = names && SITE_TYPES.get(/\.[^.]*$/.exec(names[names.length - 1])?.[0] ?? '');
-      if (!names || !type) return respond(404, TEXT, 'not found\n');
+      const names = SITE_PATH.exec(url)?.[1].slice(1).split('/') ?? [];
+      const type = SITE_TYPES.get(/\.[^.]*$/.exec(names.at(-1) ?? '')?.[0] ?? '');
+      if (!type) return respond(404, TEXT, 'not found\n');
       let bytes: Buffer;
       try {
         bytes = readSiteFile(config.workbench, ['board-site', ...names]);

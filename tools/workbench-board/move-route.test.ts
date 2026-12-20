@@ -227,6 +227,22 @@ describe('a recorded move', () => {
     await move(board, 'alpha-1', 'Gap');
     expect(lines().map((line) => line.n)).toEqual([1, 2, 3]);
   });
+
+  it("numbers a move after the file's last line, whatever came before it", async () => {
+    write(movesFile(), `${JSON.stringify({ n: 41, time: '2026-01-01T00:00:00-08:00', item: 'alpha-1' })}\n`);
+    await move(board, 'alpha-1', 'Done');
+    expect(lines().map((line) => line.n)).toEqual([41, 42]);
+  });
+
+  it('takes no method but GET and POST, a token that would be good included', async () => {
+    const token = tokenOf((await confirm()).body);
+    board.clock.now += 1000;
+    for (const method of ['PUT', 'PATCH', 'DELETE']) {
+      const reply = await board.send(method, '/move', TAP, `token=${token}`);
+      expect(reply.status, method).toBe(405);
+    }
+    expect(recorded()).toBe('nothing');
+  });
 });
 
 describe('a refused move', () => {
@@ -333,7 +349,7 @@ describe('a refused move', () => {
     await expectRefused(() => move(board, 'alpha-1', 'Gap'), 'daily cap');
   });
 
-  it('refuses a body over 4 KB as soon as it passes the cap, without waiting for the rest', async () => {
+  it('refuses a body over 4 KB as soon as it passes the cap, once, without waiting for the rest', async () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
     const before = recorded();
@@ -349,8 +365,9 @@ describe('a refused move', () => {
       );
       // The server may close the socket on the rest of the body; the answer is what this test reads.
       req.on('error', () => {});
-      // Written, never ended: the answer must not wait for the end.
-      req.write(`token=${token}&pad=${'x'.repeat(4096)}`);
+      // Written, never ended: the answer must not wait for the end. Large enough to arrive in several
+      // chunks, so the reader must also stop at the first one past the cap or it answers twice.
+      req.write(`token=${token}&pad=${'x'.repeat(256 * 1024)}`);
     });
     expect(reply.status).toBe(413);
     expect(reply.body).toContain('The move was not recorded');
