@@ -5,7 +5,7 @@ const tapStatus = document.getElementById('tap-status');
 for (const button of document.querySelectorAll('button[data-type]')) {
   button.addEventListener('click', async () => {
     const { plant, type, obs } = button.dataset;
-    const what = `${button.textContent}, ${button.closest('article')?.querySelector('h3')?.textContent ?? 'house'}`;
+    const what = `${button.textContent}, ${button.closest('article')?.querySelector('h3').textContent ?? 'house'}`;
     tapStatus.textContent = `Sending: ${what}`;
     try {
       const reply = await fetch('/plants/tap', {
