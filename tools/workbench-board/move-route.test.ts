@@ -221,6 +221,7 @@ describe('the confirm page', () => {
     const form = /<form method="post" action="\/move">(.*?)<\/form>/.exec(page)![1];
     expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token']);
     expect(form).toContain('<button class="confirm" type="submit">');
+    expect(page).toContain('<link rel="stylesheet" href="/board.css">');
     const css = fs.readFileSync(path.join(import.meta.dirname, 'board.css'), 'utf8');
     expect(css).toMatch(/\.confirm \{[^}]*animation:\s*fade-in 1s,\s*arm 1s;/);
     expect(css).toMatch(/@keyframes arm \{\s*from,\s*to \{\s*pointer-events: none;\s*\}\s*\}/);
