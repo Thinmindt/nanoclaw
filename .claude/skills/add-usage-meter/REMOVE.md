@@ -9,7 +9,16 @@ In the owner's Claude Code settings (`~/.claude/settings.json`, or the source it
 from), put back the `statusLine` command that the one running `dist/usage-meter/main.js` replaced,
 or delete the entry if there was none.
 
-## 2. Remove the mounts
+## 2. Remove the hourly task
+
+On the Windows machine, as the owner:
+
+```bat
+schtasks /Delete /TN "NanoClaw usage meter" /F
+rmdir /s /q %USERPROFILE%\usage-meter
+```
+
+## 3. Remove the mounts
 
 For each agent given a row for the folder:
 
@@ -18,7 +27,7 @@ ncl groups config remove-mount --id <group-id> --host <exports path>/usage-meter
 ncl groups restart --id <group-id>
 ```
 
-## 3. Remove the copied files and rebuild
+## 4. Remove the copied files and rebuild
 
 ```bash
 rm -rf src/usage-meter dist/usage-meter
