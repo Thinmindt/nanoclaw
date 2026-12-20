@@ -27,14 +27,15 @@ Nothing in an agent calls out for the numbers and no agent holds the owner's log
 treat an old file as unknown.
 
 - **The file,** `<out dir>/usage.json`, JSON with these fields only:
-  - `status`: `ok`, or `unavailable` when there is no current seven-day window or a row is not in
-    its documented shape. For the status line: no `rate_limits` before a session's first prompt (an
-    expired login is assumed to look the same), a reset time that has passed, or a window without
-    finite numbers. For the task: a reply with no `usage_report` or no all-models weekly row (a
-    reply it does not recognize, Claude Code's own error text, an empty reply), an all-models reset
-    that has passed or is more than 7 days out, a percent that is not a number, a reset time that is
-    not a date, or a session row resetting more than 5 hours out. An unavailable reading carries no
-    number, even if the last one was good.
+  - `status`: `ok`, or `unavailable` when there is no current seven-day window or the numbers it
+    needs are not in their documented shape. For the status line: no `rate_limits` before a
+    session's first prompt (an expired login is assumed to look the same), a reset time that has
+    passed, or a window without finite numbers. For the task: a reply with no `usage_report` or no
+    all-models weekly row (a reply it does not recognize, Claude Code's own error text, an empty
+    reply); an all-models or session row whose percent is not a number or whose reset is not a
+    date; an all-models reset that has passed or is more than 7 days out; a session reset more than
+    5 hours out; or a reply of any shape the reader does not expect. An unavailable reading carries
+    no number, even if the last one was good.
   - `read_at`: when the script ran, from its own clock in the distro, never from the payload, the
     reply or a model.
   - `numbers_as_of` (ok only): when the numbers were read; the same as `read_at` on both routes.
@@ -42,12 +43,13 @@ treat an old file as unknown.
     unavailable file keeps that file's time; over an ok file, a missing one or one that does not
     parse, it is this run's.
   - `seven_day` (ok only): `{ "used_percent": <number>, "resets_at": "<ISO time>" }`.
-  - `five_hour` (ok only): the same shape, or `"absent"` when there is no such window, its reset is
-    null, or its reset time has passed. A missing window is never written as zero.
+  - `five_hour` (ok only): the same shape, or `"absent"` when there is no such window, the status
+    line payload sets it to null, the task's session row has a null reset, or its reset time has
+    passed. A missing window is never written as zero.
   - `fable_used_percent`: Fable's weekly percent on an ok reading from the task, with
     `fable_resets_at` (an ISO time) beside it; otherwise `"unavailable"`: always from the status
-    line, and from the task when the reply has no current Fable row or one resetting more than 7
-    days out.
+    line, and from the task when the reply has no Fable weekly row, or that row's percent is not a
+    number, or its reset is not a date, has passed or is more than 7 days out.
   - `claude_code_version`: the status line payload's `version`, or the version in the reply's init
     event, or `unknown`.
 - **The write:** a temp file with a unique name in the same folder, renamed into place, so a
@@ -91,10 +93,8 @@ pnpm run build
   row, and a failed write.
 - `usage-report.test.ts` runs the task's reader on a real `/usage` reply
   (`usage-report.fixture.jsonl`; what was replaced in it is listed in
-  `resources/usage-report.fixture.md`) and on that reply with its rows changed: a session row, no
-  Fable row, Fable or Opus alone, resets past or beyond their window for each row, a percent that
-  is not a number, a reset that is not a date, null rows, no `usage_report`, an empty reply, error
-  text, and `unavailable_since` across two writes.
+  `resources/usage-report.fixture.md`) and on that reply changed to meet each rule in the field
+  list above, on replies of shapes it does not expect, and on `unavailable_since` across writes.
 - `skill-sync.test.ts` fails if a file in `src/usage-meter/` and its copy in `resources/` differ.
   `resources/` is the canonical copy.
 
@@ -164,7 +164,8 @@ the account that imports it):
 2. In that copy, set `DISTRO`, `LINUX_USER`, `CHECKOUT` (the install's root in the distro) and
    `OUT_DIR` (the folder from step 2). `claude` must be on the owner's `PATH`, and `node` on the
    distro's default `PATH`, as in step 3.
-3. Run it once by hand from that folder, and check the file:
+3. Run it once by hand from that folder, and read the file before opening a Claude Code session:
+   a new session runs the status line, if step 3 set one, and that rewrites the file.
 
    ```bat
    cd /d %USERPROFILE%\usage-meter
@@ -172,8 +173,9 @@ the account that imports it):
    wsl.exe -d <distro> -u <user> -e cat <out dir>/usage.json
    ```
 
-   `status` is `ok`, `read_at` is this minute, and `seven_day.used_percent` and
-   `fable_used_percent` match `/usage` typed in a session.
+   `status` is `ok`, `read_at` is this minute, and `fable_used_percent` holds a number (only the
+   task writes one). Then `seven_day.used_percent` and `fable_used_percent` match `/usage` typed in
+   a session.
 4. Import the task from `resources/windows/usage-meter-task.xml`:
 
    ```bat
@@ -200,8 +202,9 @@ Optionally, tell the agents that read it, for example in their memory:
 
 > The owner's weekly usage is `usage-meter/usage.json`. It is unknown when `read_at` is older than
 > 6 hours, when `status` is `unavailable`, when the file is missing or does not parse, or when the
-> window you need is `absent`. Fable's own number, `fable_used_percent`, is unknown on the same
-> rules and when it is `unavailable`.
+> window you need is `absent` or its `resets_at` has passed. Fable's own number,
+> `fable_used_percent`, is unknown on the same rules (its reset is `fable_resets_at`) and when it
+> is `unavailable`.
 
 ## Troubleshooting
 
@@ -212,13 +215,15 @@ Optionally, tell the agents that read it, for example in their memory:
   may have expired, or the payload's `rate_limits` changed shape. Log the payload's key names
   (never its values) to see.
 - **The task's `read_at` does not move:** `schtasks /Query /TN "NanoClaw usage meter" /V /FO LIST`
-  shows its status, last run time and last result. `0` is a good run. A non-zero result is the
-  script's: run `usage-meter.cmd` by hand from its folder (step 4.3) to see the error (`claude` not
-  on `PATH`, a wrong distro or path, a missing out dir). No last run at all: the owner was not
-  logged on, or the task is disabled (`schtasks /Change /TN "NanoClaw usage meter" /Enable`).
-- **Always `unavailable` from the task:** the login may have expired (run `claude -p "/usage"` in
-  a terminal and read what it prints), or the reply changed shape. Log the reply's key names, never
-  its values: run
+  shows its status, last run time and last result. The last result is the WSL side's, the pipe's
+  last command: `0` means the file was written, not that numbers were read (see the next entry). A
+  non-zero result: run `usage-meter.cmd` by hand from its folder (step 4.3) to see the error (a
+  wrong distro, a wrong path, a missing out dir). No last run at all: the owner was not logged on,
+  or the task is disabled (`schtasks /Change /TN "NanoClaw usage meter" /Enable`).
+- **Always `unavailable` from the task:** `claude` failed before the meter got a reply, and its
+  error went to the console the task hides: run `usage-meter.cmd` by hand (step 4.3) to see it,
+  for example `claude` not on `PATH` or an expired login. Otherwise the reply changed shape. Log
+  the reply's key names, never its values: run
   `claude -p "/usage" --output-format stream-json --verbose --no-session-persistence` and list
   each line's keys.
 - **`skill-sync.test.ts` fails:** make the same edit on both sides; `resources/` is the canonical

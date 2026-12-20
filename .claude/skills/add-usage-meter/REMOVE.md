@@ -11,12 +11,21 @@ or delete the entry if there was none.
 
 ## 2. Remove the hourly task
 
-On the Windows machine, as the owner:
+On the Windows machine, as the owner, delete the task, then list its folder:
 
 ```bat
 schtasks /Delete /TN "NanoClaw usage meter" /F
-rmdir /s /q %USERPROFILE%\usage-meter
+dir "%USERPROFILE%\usage-meter"
 ```
+
+If the folder holds only `usage-meter.cmd`, delete it (a quiet, recursive delete, so check first):
+
+```bat
+rmdir /s /q "%USERPROFILE%\usage-meter"
+```
+
+Untried: these commands were not run on the machine the task was written on, since that would
+undo its install.
 
 ## 3. Remove the mounts
 

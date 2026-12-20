@@ -94,8 +94,20 @@ describe('usage meter, /usage reply', () => {
   });
 
   it('passes over weekly rows scoped to no model or to a surface', () => {
-    const surface = { ...FABLE, scope: { model: null, surface: { display_name: 'Claude Code' } } };
-    expect(run(withRows([ALL, { ...FABLE, scope: null }, surface, FABLE]))).toStrictEqual(OK);
+    const surface = { ...FABLE, percent: 13, scope: { model: null, surface: { display_name: 'Claude Code' } } };
+    expect(run(withRows([ALL, { ...FABLE, percent: 12, scope: null }, surface, FABLE]))).toStrictEqual(OK);
+  });
+
+  it('reads a week that resets exactly 7 days out and a session exactly 5 hours out', () => {
+    const week = '2026-12-27T01:00:00.000Z';
+    const reading = run(
+      withRows([
+        { ...ALL, resets_at: week },
+        { ...SESSION, resets_at: '2026-12-20T06:00:00Z' },
+      ]),
+    );
+    expect(reading.seven_day).toStrictEqual({ used_percent: 44, resets_at: week });
+    expect(reading.five_hour).toStrictEqual({ used_percent: 7, resets_at: '2026-12-20T06:00:00.000Z' });
   });
 
   it.each([
@@ -107,6 +119,7 @@ describe('usage meter, /usage reply', () => {
 
   it.each([
     ['there is no Fable row', [ALL]],
+    ['another model has the only scoped row', [ALL, OPUS]],
     ["Fable's week has reset", [ALL, { ...FABLE, resets_at: PAST }]],
     ["Fable's week resets more than 7 days out", [ALL, { ...FABLE, resets_at: '2026-12-27T01:00:01Z' }]],
     ["Fable's only row is not a weekly one", [ALL, { ...FABLE, kind: 'session_scoped' }]],
@@ -133,8 +146,16 @@ describe('usage meter, /usage reply', () => {
   it.each([
     ['an empty reply', ''],
     ["Claude Code's own error text", 'Error: Invalid API key · Please run /login\n'],
+    ['a line that is JSON null', 'null\n' + FIXTURE],
+    ['usage rows that are not a list', withRows({} as never)],
+    ['a usage row that is null', withRows([null, ALL])],
   ])('reads %s as unavailable, never as zero', (_name, reply) => {
     expect(run(reply)).toStrictEqual({ ...UNAVAILABLE, claude_code_version: 'unknown' });
+  });
+
+  it('writes the version as unknown when it is not a string', () => {
+    const reply = FIXTURE.replace('"claude_code_version":"2.1.353"', '"claude_code_version":{"x":1}');
+    expect(run(reply)).toStrictEqual({ ...OK, claude_code_version: 'unknown' });
   });
 
   it('writes an ok reading over an unavailable file with no unavailable_since', () => {
