@@ -147,6 +147,55 @@ describe('the confirm page', () => {
     expect((await confirm('beta-4', 'Done')).body).toContain('<form');
   });
 
+  it('names the error when an item file cannot be read, and answers 500 when its folder cannot be opened', async () => {
+    const real = fs.openSync;
+    const deny = (end: string) =>
+      vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+        if (String(args[0]).endsWith(end)) {
+          throw Object.assign(new Error(`EACCES: permission denied, open '${end}'`), { code: 'EACCES' });
+        }
+        return real(...args);
+      });
+    deny('/alpha-1.md');
+    const file = await confirm();
+    expect(file.status).toBe(400);
+    expect(file.body).toContain('permission denied');
+    expect(file.body).not.toContain('<form');
+    vi.restoreAllMocks();
+    deny('/items');
+    const folder = await confirm();
+    expect(folder.status).toBe(500);
+    expect(folder.body).not.toContain('<form');
+    expect(JSON.parse(board.log.at(-1)!).error).toContain('EACCES');
+  });
+
+  it('refuses an item file over the size cap, and reads one at the cap', async () => {
+    const cap = 256 * 1024;
+    const big = item('Gap', 'Big') + 'x'.repeat(cap);
+    fs.writeFileSync(itemFile, big);
+    const over = await confirm();
+    expect(over.status).toBe(400);
+    expect(over.body).toContain(`over ${cap} bytes`);
+    expect(over.body).not.toContain('<form');
+    fs.writeFileSync(itemFile, big.slice(0, cap));
+    expect((await confirm()).body).toContain('<form');
+  });
+
+  it("gives no token to a load that is not a page, so a page in the frame cannot push the owner's out", async () => {
+    const token = tokenOf((await confirm()).body);
+    for (let i = 0; i < TOKEN_STORE; i++) {
+      const reply = await board.send('GET', '/move?item=alpha-1&to=Done', { host: HOST, 'sec-fetch-dest': 'image' });
+      expect(reply.status).toBe(400);
+      expect(reply.body).not.toContain('<form');
+    }
+    expect(JSON.parse(board.log.at(-1)!).error).toBe('not a page load');
+    board.clock.now += 1000;
+    expect((await post(token)).status).toBe(200);
+    // Control: a page load says so.
+    const page = await board.send('GET', '/move?item=alpha-1&to=Gap', { host: HOST, 'sec-fetch-dest': 'document' });
+    expect(page.body).toContain('<form');
+  });
+
   it('answers 500 with no button when the workbench has no projects folder', async () => {
     fs.rmSync(path.join(workbench, 'projects'), { recursive: true });
     const reply = await confirm();
@@ -203,8 +252,8 @@ describe('a recorded move', () => {
         sha256,
       },
     ]);
-    expect(fs.readdirSync(confirmedDir())).toEqual(['1-alpha-1.md']);
-    expect(fs.readFileSync(path.join(confirmedDir(), '1-alpha-1.md'))).toEqual(bytes);
+    expect(fs.readdirSync(confirmedDir())).toEqual(['1.md']);
+    expect(fs.readFileSync(path.join(confirmedDir(), '1.md'))).toEqual(bytes);
   });
 
   it('records the move the page showed, whatever else the POST carries', async () => {
@@ -352,6 +401,27 @@ describe('a refused move', () => {
     await expectRefused(() => move(board, 'alpha-1', 'Gap'), 'daily cap');
   });
 
+  it("counts the cap by the host's local day", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'America/Los_Angeles';
+    try {
+      let text = '';
+      for (let n = 1; n <= DAILY_MOVE_CAP; n++) {
+        text += `${JSON.stringify({ n, time: '2026-12-20T09:00:00-08:00', item: 'alpha-1' })}\n`;
+      }
+      write(movesFile(), text);
+      // 21:00 on the 20th in Los Angeles, already the 21st in UTC.
+      board.clock.now = Date.parse('2026-12-21T05:00:00Z');
+      await expectRefused(() => move(board, 'alpha-1', 'Done'), 'daily cap');
+      // 00:30 on the 21st in Los Angeles.
+      board.clock.now = Date.parse('2026-12-21T08:30:00Z');
+      expect((await move(board, 'alpha-1', 'Done')).status).toBe(200);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it('refuses a body over 4 KB as soon as it passes the cap, once, without waiting for the rest', async () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
@@ -387,6 +457,17 @@ describe('a refused move', () => {
 });
 
 describe('failing closed', () => {
+  it('refuses and creates nothing when the exports folder is missing', async () => {
+    const missing = path.join(root, 'no-such-exports');
+    await board.close();
+    board = await startBoard({ workbench, exports: missing });
+    const reply = await move(board, 'alpha-1', 'Done');
+    expect(reply.status).toBe(500);
+    expect(reply.body).toContain('The move was not recorded');
+    expect(fs.existsSync(missing)).toBe(false);
+    expect(JSON.parse(board.log.at(-1)!).error).toBe(`no exports folder at ${missing}`);
+  });
+
   it('answers the refusal page and records nothing when a check throws', async () => {
     const token = tokenOf((await confirm()).body);
     fs.rmSync(path.join(workbench, 'projects'), { recursive: true });
@@ -443,10 +524,16 @@ describe('failing closed', () => {
       expect(reply.body, step).toContain('The move was not recorded');
       expect(fs.readFileSync(movesFile(), 'utf8'), step).toBe(moves);
     }
-    expect((await move(board, 'alpha-1', 'Done')).status).toBe(200);
-    expect(lines().map((line) => line.n)).toEqual([1, 2]);
+    // Another item takes the number the failed moves would have had, and its copy is the only one under it.
+    write(path.join(workbench, 'projects', 'beta', 'items', 'beta-2.md'), item('ToDo', 'Another'));
+    expect((await move(board, 'beta-2', 'Done')).status).toBe(200);
+    expect(lines().map((line) => [line.n, line.item])).toEqual([
+      [1, 'alpha-1'],
+      [2, 'beta-2'],
+    ]);
+    expect(fs.readdirSync(confirmedDir()).sort()).toEqual(['1.md', '2.md']);
     for (const line of lines()) {
-      const copy = fs.readFileSync(path.join(confirmedDir(), `${line.n}-${line.item}.md`));
+      const copy = fs.readFileSync(path.join(confirmedDir(), `${line.n}.md`));
       expect(crypto.createHash('sha256').update(copy).digest('hex')).toBe(line.sha256);
     }
   });

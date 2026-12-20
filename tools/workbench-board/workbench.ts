@@ -9,7 +9,10 @@ import fs from 'fs';
 import { AnchoredDir } from '../../src/anchored-dir.js';
 
 /** An item file found under one project: its bytes, or why it could not be read. */
-export type Found = { project: string; bytes: Buffer } | { project: string; fault: string };
+export type Found = { bytes: Buffer } | { fault: string };
+
+/** The largest item file read; a larger one is refused before it is read. */
+export const ITEM_CAP = 256 * 1024;
 
 /** Every `projects/<project>/items/<id>.md`, read; the caller takes exactly one or refuses. */
 export function findItem(workbench: string, id: string): Found[] {
@@ -21,17 +24,17 @@ export function findItem(workbench: string, id: string): Found[] {
       let items: AnchoredDir | null;
       try {
         items = AnchoredDir.open(workbench, ['projects', project, 'items']);
-      } catch {
+      } catch (err) {
         // A project, or its items folder, that is a link or a file holds no item the board reads.
-        continue;
+        if (String((err as Error).message).startsWith('refusing ')) continue;
+        throw err;
       }
       if (!items) continue;
       try {
-        found.push({ project, bytes: items.readFile(`${id}.md`) });
+        found.push({ bytes: readCapped(items, `${id}.md`, ITEM_CAP) });
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-          found.push({ project, fault: 'it is a link, or not a regular file' });
-        }
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT') found.push({ fault: code === 'ELOOP' ? 'it is a link' : (err as Error).message });
       } finally {
         items.close();
       }
@@ -54,17 +57,24 @@ export function readSiteFile(root: string, segments: string[]): Buffer {
   const dir = AnchoredDir.open(root, segments.slice(0, -1));
   if (!dir) throw new Error(`no folder ${segments.slice(0, -1).join('/')}`);
   try {
-    const fd = dir.openReadFd(segments[segments.length - 1]);
-    try {
-      const { size } = fs.fstatSync(fd);
-      if (size > SITE_CAP) throw new Error(`over ${SITE_CAP} bytes`);
-      const bytes = Buffer.alloc(size);
-      fs.readSync(fd, bytes, 0, size, 0);
-      return bytes;
-    } finally {
-      fs.closeSync(fd);
-    }
+    return readCapped(dir, segments[segments.length - 1], SITE_CAP);
   } finally {
     dir.close();
+  }
+}
+
+/**
+ * The regular file `name` in `dir`, refused over `cap` bytes before it is read.
+ * A seat may rewrite it meanwhile, so only the bytes the read returned are kept.
+ */
+function readCapped(dir: AnchoredDir, name: string, cap: number): Buffer {
+  const fd = dir.openReadFd(name);
+  try {
+    const { size } = fs.fstatSync(fd);
+    if (size > cap) throw new Error(`over ${cap} bytes`);
+    const bytes = Buffer.alloc(size);
+    return bytes.subarray(0, fs.readSync(fd, bytes, 0, size, 0));
+  } finally {
+    fs.closeSync(fd);
   }
 }

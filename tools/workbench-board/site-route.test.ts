@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { type Board, HOST, fixture, startBoard, write } from './harness.js';
 import { SITE_CAP } from './workbench.js';
@@ -31,6 +31,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   await board.close();
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -116,6 +117,17 @@ describe('site route', () => {
     ]) {
       expect((await get(rawPath)).status, rawPath).toBe(404);
     }
+  });
+
+  it('sends only the bytes a read returned, with no padding', async () => {
+    const page = `<p>${'x'.repeat(1000)}</p>`;
+    write(path.join(site, 'index.html'), page);
+    // A file rewritten by the PM between the size check and the read comes up short.
+    const real = fs.readSync;
+    const short = (fd: number, buffer: Buffer, offset: number, length: number, position: number) =>
+      real(fd, buffer, offset, length / 2, position);
+    vi.spyOn(fs, 'readSync').mockImplementationOnce(short as typeof fs.readSync);
+    expect((await get('/site/index.html')).body).toBe(page.slice(0, page.length / 2));
   });
 
   it('serves a file at the size cap and refuses one a byte over', async () => {

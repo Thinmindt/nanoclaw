@@ -1,7 +1,9 @@
 /**
  * Where a move is recorded: `board/` under the exports folder, a folder no
- * seat can write (the PM reads it through a read-only mount). The copy of the
- * item file goes into `board/confirmed/` first, then the line is appended to
+ * seat can write (the PM reads it through a read-only mount). The exports
+ * folder must exist: a missing one refuses the move rather than recording it
+ * where the PM never looks. The copy of the item file goes into
+ * `board/confirmed/<n>.md` first, then the line is appended to
  * `board/moves.jsonl`, so no line exists without its copy. No name below the
  * exports folder is followed as a symlink.
  */
@@ -16,7 +18,14 @@ export function recordMove(
   bytes: Buffer,
   decide: (moves: string) => { line: MoveLine } | { refusal: Refusal },
 ): { line: MoveLine } | { refusal: Refusal } {
-  const board = AnchoredDir.open(exportsDir, ['board'], true)!;
+  const root = AnchoredDir.open(exportsDir, []);
+  if (!root) throw new Error(`no exports folder at ${exportsDir}`);
+  let board: AnchoredDir;
+  try {
+    board = root.openDir('board', true)!;
+  } finally {
+    root.close();
+  }
   try {
     // Creates the file on the first move; appends nothing.
     board.appendFile('moves.jsonl', '');
@@ -30,8 +39,8 @@ export function recordMove(
       const { line } = decision;
       const confirmed = board.openDir('confirmed', true)!;
       try {
-        // A copy left by a move whose line failed is replaced by the next move that takes its number.
-        confirmed.replaceFile(`${line.n}-${line.item}.md`, bytes);
+        // Named by number alone: a copy left by a move whose line failed is replaced by the next move.
+        confirmed.replaceFile(`${line.n}.md`, bytes);
       } finally {
         confirmed.close();
       }

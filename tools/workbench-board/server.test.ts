@@ -2,9 +2,9 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, write } from './harness.js';
+import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, tokenOf, write } from './harness.js';
 import { readSettings } from './server.js';
 
 let root: string;
@@ -49,13 +49,17 @@ describe('workbench board server', () => {
   });
 
   it('runs on the wall clock when no clock is given', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.parse('2026-12-20T17:00:00Z'));
     const wall = await startBoard({ workbench, exports, now: undefined });
     try {
-      const confirm = await wall.send('GET', '/move?item=alpha-1&to=Done');
-      expect(confirm.status).toBe(200);
-      const token = /name="token" value="([^"]+)"/.exec(confirm.body)![1];
-      expect((await wall.send('POST', '/move', TAP, `token=${token}`)).status).toBe(425);
+      const early = tokenOf((await wall.send('GET', '/move?item=alpha-1&to=Done')).body);
+      expect((await wall.send('POST', '/move', TAP, `token=${early}`)).status).toBe(425);
+      const late = tokenOf((await wall.send('GET', '/move?item=alpha-1&to=Done')).body);
+      vi.setSystemTime(Date.now() + 1000);
+      expect((await wall.send('POST', '/move', TAP, `token=${late}`)).status).toBe(200);
     } finally {
+      vi.useRealTimers();
       await wall.close();
     }
   });
@@ -154,6 +158,22 @@ describe('workbench board server', () => {
     });
   });
 
+  it('logs a POST the client abandons before its body ends', async () => {
+    await new Promise<void>((resolve) => {
+      const socket = net.connect(board.port, '127.0.0.1', () => {
+        socket.write(`POST /move HTTP/1.1\r\nHost: ${HOST}\r\nContent-Length: 100\r\n\r\ntoken=abc`);
+        setTimeout(() => {
+          socket.destroy();
+          resolve();
+        }, 50);
+      });
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const line = JSON.parse(board.log.at(-1)!);
+    expect(line).toMatchObject({ method: 'POST', url: '/move', error: 'request aborted' });
+    expect(line.status).toBeUndefined();
+  });
+
   it('answers a request Node cannot parse with a fixed 400 and logs its code and time only', async () => {
     const reply = await new Promise<string>((resolve, reject) => {
       const socket = net.connect(board.port, '127.0.0.1', () => socket.write('NOT HTTP\r\n\r\n'));
@@ -170,8 +190,14 @@ describe('workbench board server', () => {
     expect(line.clientError).toBe('HPE_INVALID_METHOD');
   });
 
-  it('writes nothing in the workbench and only board/ in the exports, a recorded move included', async () => {
+  it('writes nothing in the workbench, only board/ in the exports and the plant inbox, over every route', async () => {
     write(path.join(workbench, 'projects', 'beta', 'items', 'beta-2.md'), item('ToDo', 'Another'));
+    const anchor = path.join(root, 'anchor');
+    const plants = path.join(anchor, 'agent-share', 'plants');
+    write(path.join(plants, 'status.json'), JSON.stringify({ plants: { pothos: { name: 'Pothos' } }, chores: {} }));
+    write(path.join(plants, 'inbox.jsonl'), '');
+    await board.close();
+    board = await startBoard({ workbench, exports, plantsAnchor: anchor });
     const snapshot = (dir: string) =>
       fs
         .readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -186,7 +212,16 @@ describe('workbench board server', () => {
       await board.send('GET', rawPath);
     }
     expect((await move(board, 'alpha-1', 'In review')).status).toBe(200);
+    const plantTap = await board.send(
+      'POST',
+      '/plants/tap',
+      { host: HOST, origin: `https://${HOST}`, 'tailscale-user-login': LOGIN, 'content-type': 'application/json' },
+      '{"plant":"pothos","type":"water"}',
+    );
+    expect(plantTap.status).toBe(200);
     expect(snapshot(workbench)).toEqual(before);
     expect(fs.readdirSync(exports)).toEqual(['board']);
+    expect(fs.readdirSync(plants).sort()).toEqual(['inbox.jsonl', 'status.json']);
+    expect(fs.readFileSync(path.join(plants, 'inbox.jsonl'), 'utf8').split('\n').filter(Boolean)).toHaveLength(1);
   });
 });

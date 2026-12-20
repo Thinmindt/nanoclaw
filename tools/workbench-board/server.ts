@@ -12,6 +12,7 @@ import {
   MOVE_BODY_CAP,
   type Refusal,
   Tokens,
+  isPageLoad,
   nextMove,
   planMove,
   renderConfirm,
@@ -251,20 +252,21 @@ export function createBoardServer(config: BoardConfig): http.Server {
       res.end(body);
     };
     // One line per request, from the headers only; JSON keeps a header's newline from forging a line.
+    // On close rather than finish, so a request the client abandons is logged too.
     let error: string | undefined;
-    res.on('finish', () =>
+    res.on('close', () =>
       log(
         JSON.stringify({
           method: req.method,
           url,
-          status: res.statusCode,
+          status: res.writableFinished ? res.statusCode : undefined,
           host: req.headers.host,
           origin: req.headers.origin,
           login: req.headers['tailscale-user-login'],
           forwardedFor: req.headers['x-forwarded-for'],
           secFetchSite: req.headers['sec-fetch-site'],
           secFetchUser: req.headers['sec-fetch-user'],
-          error,
+          error: res.writableFinished ? error : 'request aborted',
         }),
       ),
     );
@@ -287,6 +289,10 @@ export function createBoardServer(config: BoardConfig): http.Server {
 
     if (policy === MOVE_HEADERS) {
       if (req.method === 'GET') {
+        if (!isPageLoad(req.headers)) {
+          error = 'not a page load';
+          return respond(400, HTML, renderProblem('Open this page from the board.'));
+        }
         let plan: ReturnType<typeof planMove>;
         try {
           plan = planMove(new URLSearchParams(url.slice('/move'.length)), (id) => findItem(config.workbench, id));

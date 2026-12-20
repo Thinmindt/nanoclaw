@@ -114,6 +114,17 @@ export interface Refusal {
 const refusal = (status: number, reason: string, page: string): Refusal => ({ status, reason, page });
 
 /**
+ * Whether a GET of the confirm page is a page load. A page in the frame can
+ * load `/move` as an image or a stylesheet with no tap, and each load would
+ * push one of the owner's tokens out of the store; a browser says what it is
+ * loading in `Sec-Fetch-Dest`. A client that sends none is taken.
+ */
+export function isPageLoad(headers: http.IncomingHttpHeaders): boolean {
+  const dest = headers['sec-fetch-dest'];
+  return dest === undefined || dest === 'document';
+}
+
+/**
  * The checks on the request itself. Serve replaces `Tailscale-User-Login`
  * with the sender's tailnet login, so the login refuses everyone but the
  * owner; the fetch metadata and the Origin refuse a tap that did not come from
