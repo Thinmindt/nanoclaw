@@ -206,6 +206,31 @@ describe('plant route', () => {
     },
   );
 
+  it('takes a tap when the inbox is over 4 MiB', async () => {
+    const inboxPath = path.join(plants, 'inbox.jsonl');
+    const old = `${JSON.stringify({ ts: '2020-01-01T09:00:00-08:00', plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
+    fs.writeFileSync(inboxPath, old.repeat(Math.ceil((4 * 1024 * 1024) / old.length) + 1));
+    const before = fs.statSync(inboxPath).size;
+    const reply = await tap();
+    expect(reply.status).toBe(200);
+    const { ts } = JSON.parse(reply.body);
+    const line = `${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
+    expect(fs.statSync(inboxPath).size).toBe(before + Buffer.byteLength(line));
+  });
+
+  it("stamps a tap with the server's own zone offset", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'Asia/Kolkata';
+    try {
+      const { ts } = JSON.parse((await tap()).body);
+      expect(ts).toMatch(/\+05:30$/);
+      expect(Math.abs(new Date(ts).getTime() - Date.now())).toBeLessThan(60_000);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
   it('refuses a status.json over 4 MiB', async () => {
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
     expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);

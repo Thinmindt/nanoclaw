@@ -17,7 +17,8 @@ Jars refreshed for the house. Each tap appends one line to `agent-share/plants/i
 the server's local time, for the plant model's side to fold in. Both files belong to that side: the
 server reads `status.json` and `inbox.jsonl` (to count the day's taps), appends to an `inbox.jsonl` that
 already exists (it never creates it), and touches nothing else in `agent-share`, opening `plants/` by
-descriptor below an anchor no seat can write. Either file over 4 MiB is refused.
+descriptor below an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only
+grows, so a tap reads just its last 64 KiB.
 
 A tap is the server's one write. Every POST must carry the exact Origin `https://<BOARD_HOST>`,
 `Content-Type: application/json`, a Content-Length of at most 256 bytes, and the owner's

@@ -122,8 +122,8 @@ export class AnchoredDir {
    * renamed in between.
    */
   openAppendFd(name: string): number {
-    // O_NONBLOCK: as in openReadFd, a FIFO planted under this name must not stall the host.
-    const fd = fs.openSync(this.entryPath(name), O_RDWR | O_APPEND | O_NOFOLLOW | O_NONBLOCK);
+    // O_RDWR opens a FIFO planted under this name without waiting for a peer; the check below refuses it.
+    const fd = fs.openSync(this.entryPath(name), O_RDWR | O_APPEND | O_NOFOLLOW);
     try {
       if (!fs.fstatSync(fd).isFile()) throw new Error(`refusing '${name}': not a regular file`);
     } catch (err) {

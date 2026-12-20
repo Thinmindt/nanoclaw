@@ -13,8 +13,14 @@ import { AnchoredDir } from '../../src/anchored-dir.js';
 
 import { decideTap, localIsoTime, parseStatus, type PlantStatus } from './plants.js';
 
-/** Both files are a seat's to write; a larger one is refused rather than read into memory. */
-const FILE_CAP = 4 * 1024 * 1024;
+/** status.json is a seat's to write; a larger one is refused rather than read into memory. */
+const STATUS_CAP = 4 * 1024 * 1024;
+
+/**
+ * The inbox only grows (the fold never trims it), so a tap reads its end: far
+ * more than a day's page taps (50 lines of at most 300 bytes), and its last byte.
+ */
+const INBOX_TAIL = 64 * 1024;
 
 function withPlants<T>(anchor: string, use: (plants: AnchoredDir) => T): T {
   const plants = AnchoredDir.open(anchor, ['agent-share', 'plants']);
@@ -26,18 +32,18 @@ function withPlants<T>(anchor: string, use: (plants: AnchoredDir) => T): T {
   }
 }
 
-function readCapped(fd: number, name: string): string {
-  const { size } = fs.fstatSync(fd);
-  if (size > FILE_CAP) throw new Error(`plants/${name} is over ${FILE_CAP} bytes`);
-  const buffer = Buffer.alloc(size);
-  fs.readSync(fd, buffer, 0, size, 0);
+function readAt(fd: number, start: number, length: number): string {
+  const buffer = Buffer.alloc(length);
+  fs.readSync(fd, buffer, 0, length, start);
   return buffer.toString('utf8');
 }
 
 function readStatus(plants: AnchoredDir): PlantStatus {
   const fd = plants.openReadFd('status.json');
   try {
-    return parseStatus(readCapped(fd, 'status.json'));
+    const { size } = fs.fstatSync(fd);
+    if (size > STATUS_CAP) throw new Error(`plants/status.json is over ${STATUS_CAP} bytes`);
+    return parseStatus(readAt(fd, 0, size));
   } finally {
     fs.closeSync(fd);
   }
@@ -60,7 +66,9 @@ export function recordTap(anchor: string, body: string, now: Date): { status: nu
     }
     try {
       const ts = localIsoTime(now, -now.getTimezoneOffset());
-      const decision = decideTap(body, status, readCapped(fd, 'inbox.jsonl'), ts);
+      const { size } = fs.fstatSync(fd);
+      const tail = readAt(fd, Math.max(0, size - INBOX_TAIL), Math.min(size, INBOX_TAIL));
+      const decision = decideTap(body, status, tail, ts);
       if ('error' in decision) return { status: decision.status, reply: { error: decision.error } };
       fs.writeFileSync(fd, decision.line);
       return { status: 200, reply: { ts: decision.ts } };

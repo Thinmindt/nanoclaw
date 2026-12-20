@@ -65,7 +65,8 @@ export type TapDecision = { line: string; ts: string } | { status: number; error
 
 /**
  * One tap: the body the page sent, read against today's `status.json` and the
- * inbox as it stands, stamped `ts`. Returns the line to append, or why not.
+ * end of the inbox as it stands, stamped `ts`. Returns the line to append, or
+ * why not. A line cut by the start of that end does not parse and is not counted.
  */
 export function decideTap(body: string, status: PlantStatus, inbox: string, ts: string): TapDecision {
   let tap: Record<string, unknown>;
