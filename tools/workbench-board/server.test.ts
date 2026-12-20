@@ -66,6 +66,8 @@ async function request(
     host: HOST,
     workbench,
     ownerName: 'the owner',
+    login: 'owner@example.com',
+    plantsAnchor: root,
     log: (line) => log.push(line),
     ...config,
   });
@@ -110,9 +112,21 @@ describe('workbench board server', () => {
     expect(reply.body).toContain('<li>gamma/: could not be read: refusing &#39;items&#39;: not a real directory</li>');
   });
 
-  it('refuses to start without each of its three settings', () => {
-    const env = { BOARD_HOST: HOST, BOARD_WORKBENCH: '/wb', BOARD_OWNER: 'the owner' };
-    expect(readSettings(env)).toEqual({ host: HOST, workbench: '/wb', ownerName: 'the owner' });
+  it('refuses to start without each of its five settings', () => {
+    const env = {
+      BOARD_HOST: HOST,
+      BOARD_WORKBENCH: '/wb',
+      BOARD_OWNER: 'the owner',
+      BOARD_LOGIN: 'owner@example.com',
+      BOARD_PLANTS_ANCHOR: '/home/user',
+    };
+    expect(readSettings(env)).toEqual({
+      host: HOST,
+      workbench: '/wb',
+      ownerName: 'the owner',
+      login: 'owner@example.com',
+      plantsAnchor: '/home/user',
+    });
     for (const name of Object.keys(env)) {
       expect(() => readSettings({ ...env, [name]: '' }), name).toThrow(`${name} is not set`);
     }
@@ -148,6 +162,7 @@ describe('workbench board server', () => {
       request({}, '/nothing'),
       request({}, '/', { host: 'other:1' }),
       request({ workbench: path.join(root, 'missing') }, '/'),
+      request({}, '/plants/tap', { host: HOST }, 'POST', '{}'),
     ]);
     for (const { reply } of replies) {
       // The values as the criterion writes them, not the module's constant.
@@ -181,7 +196,7 @@ describe('workbench board server', () => {
     expect(JSON.parse(log[0])).toEqual({
       method: 'POST',
       url: '/',
-      status: 200,
+      status: 403,
       host: HOST,
       origin: 'https://board.example.ts.net:8443',
       login: 'someone@example.com',

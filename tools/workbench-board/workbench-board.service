@@ -1,9 +1,9 @@
 [Unit]
-Description=Workbench board on 127.0.0.1:8792, read-only, behind tailscale serve on Windows
+Description=Workbench board and plant page on 127.0.0.1:8792, behind tailscale serve on Windows
 
 [Service]
 WorkingDirectory=%h/nanoclaw
-# BOARD_HOST, BOARD_WORKBENCH and BOARD_OWNER; git-ignored (README.md).
+# The BOARD_* settings; git-ignored (README.md).
 EnvironmentFile=%h/nanoclaw/tools/workbench-board/.env
 ExecStart=%h/nanoclaw/node_modules/.bin/tsx tools/workbench-board/main.ts
 Restart=on-failure

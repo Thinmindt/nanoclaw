@@ -8,7 +8,8 @@
     "strict": true,
     "skipLibCheck": true,
     "forceConsistentCasingInFileNames": true,
-    "noEmit": true
+    "noEmit": true,
+    "allowJs": true
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "plant-taps.js"]
 }
