@@ -2,7 +2,6 @@
  * The plant page through the real server: the guard in front of its tap, and
  * its confinement to `agent-share/plants/` below the anchor.
  */
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -61,7 +60,10 @@ beforeEach(() => {
   between.hook = undefined;
 });
 
-afterEach(() => fs.rmSync(anchor, { recursive: true, force: true }));
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(anchor, { recursive: true, force: true });
+});
 
 interface Reply {
   status: number;
@@ -120,10 +122,8 @@ describe('plant route', () => {
 
     const reply = await tap();
     expect(reply.status).toBe(200);
-    const lines = inbox().split('\n').filter(Boolean);
-    expect(lines).toHaveLength(1);
-    expect(Object.keys(JSON.parse(lines[0]))).toEqual(['ts', 'plant', 'type', 'obs', 'src']);
-    expect(JSON.parse(reply.body)).toEqual({ ts: JSON.parse(lines[0]).ts });
+    const { ts } = JSON.parse(reply.body);
+    expect(inbox()).toBe(`${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`);
   });
 
   it('refuses a bad Origin with 403', async () => {
@@ -178,10 +178,6 @@ describe('plant route', () => {
     'plants/ as a link': () => {
       fs.rmSync(plants, { recursive: true });
       fs.symlinkSync(elsewhere, plants);
-    },
-    'a FIFO named inbox.jsonl': () => {
-      fs.rmSync(path.join(plants, 'inbox.jsonl'));
-      execFileSync('mkfifo', [path.join(plants, 'inbox.jsonl')]);
     },
   };
 
@@ -243,6 +239,30 @@ describe('plant route', () => {
   it('refuses the page with status.json as a link', async () => {
     planted['status.json as a link']();
     expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+  });
+
+  it('closes every descriptor it opens, for the page, a tap, a refusal, an oversized file and a missing inbox', async () => {
+    const open = new Set<number>();
+    const openSync = fs.openSync;
+    const closeSync = fs.closeSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      const fd = openSync(file, flags, mode);
+      open.add(fd);
+      return fd;
+    });
+    vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+      open.delete(fd);
+      closeSync(fd);
+    });
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(200);
+    expect((await tap()).status).toBe(200);
+    expect((await tap(WRITE, '{"plant":"fern","type":"water"}')).status).toBe(400);
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS);
+    fs.rmSync(path.join(plants, 'inbox.jsonl'));
+    expect((await tap()).status).toBe(409);
+    expect(open).toEqual(new Set());
   });
 
   it('changes nothing in agent-share but plants/inbox.jsonl', async () => {

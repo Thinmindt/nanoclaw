@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -138,6 +138,32 @@ describe('operations stay on the opened directory', () => {
       dir.close();
     }
   });
+
+  it('openAppendFd refuses a FIFO without blocking, and closes what it opened', () => {
+    execFileSync('mkfifo', [path.join(root, 'pipe')]);
+    // Run in a child with a timeout: a blocking open would hang this worker
+    // instead of failing the test.
+    const source = `
+      const fs = await import('node:fs');
+      const { AnchoredDir } = await import('./src/anchored-dir.ts');
+      const dir = AnchoredDir.open(process.argv[1], []);
+      const before = fs.readdirSync('/dev/fd').length;
+      try {
+        dir.openAppendFd('pipe');
+        console.log('opened');
+      } catch (err) {
+        console.log(err.message);
+      }
+      console.log('left open: ' + (fs.readdirSync('/dev/fd').length - before));
+    `;
+    const result = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', source, root], {
+      cwd: path.resolve(import.meta.dirname, '..'),
+      encoding: 'utf8',
+      timeout: 15_000,
+    });
+    expect(result.signal, 'openAppendFd blocked on a FIFO').toBeNull();
+    expect(result.stdout, result.stderr).toBe("refusing 'pipe': not a regular file\nleft open: 0\n");
+  }, 30_000);
 
   it('replaceFile swaps a symlinked leaf for the new content and leaves the target alone', () => {
     const target = path.join(outside, 'host.json');
