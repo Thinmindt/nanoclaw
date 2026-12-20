@@ -139,7 +139,7 @@ describe('workbench board server', () => {
     }
   });
 
-  it('answers 404 to every path but its own two, raw traversal paths included', async () => {
+  it('answers 404 to every path but its own, raw traversal paths included', async () => {
     for (const rawPath of ['/..', '/%2e%2e/', '/projects%2falpha', '//etc/passwd']) {
       const { reply } = await request({}, rawPath);
       expect(reply.status, rawPath).toBe(404);

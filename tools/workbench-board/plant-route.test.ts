@@ -190,7 +190,7 @@ describe('plant route', () => {
     expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
   });
 
-  it('reads and writes nothing in agent-share but plants/status.json and plants/inbox.jsonl', async () => {
+  it('changes nothing in agent-share but plants/inbox.jsonl', async () => {
     const snapshot = () =>
       fs
         .readdirSync(anchor, { recursive: true, withFileTypes: true })
