@@ -84,7 +84,7 @@ async function request(
   const server = createBoardServer({
     host: HOST,
     workbench: anchor,
-    ownerName: 'the owner',
+    exports: anchor,
     login: LOGIN,
     plantsAnchor: anchor,
     log: (line) => logged.push(line),

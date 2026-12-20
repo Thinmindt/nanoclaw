@@ -1,222 +1,179 @@
 import fs from 'node:fs';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
-import os from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { type BoardConfig, createBoardServer, readSettings } from './server.js';
-
-const HOST = 'board.example.ts.net:8443';
+import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, write } from './harness.js';
+import { readSettings } from './server.js';
 
 let root: string;
 let workbench: string;
-let outside: string;
+let exports: string;
+let board: Board;
 
-function write(file: string, text: string): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, text);
-}
-
-beforeAll(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'board-'));
-  workbench = path.join(root, 'workbench');
-  outside = path.join(root, 'outside');
-  const items = path.join(workbench, 'projects', 'alpha', 'items');
-  write(path.join(items, 'alpha-1.md'), '---\nstate: Gap\npriority: P1\nsize: S\n---\n\n# Inside item\n');
-  write(path.join(items, 'notes.txt'), 'not an item');
-  write(path.join(outside, 'items', 'secret.md'), '---\nstate: Gap\npriority: P1\nsize: S\n---\n\n# Outside item\n');
-  // A seat could plant links in the workbench; none may lead the reader out of it.
-  fs.symlinkSync(path.join(outside, 'items', 'secret.md'), path.join(items, 'linked.md'));
-  fs.symlinkSync(outside, path.join(workbench, 'projects', 'linked-project'));
-  write(path.join(workbench, 'projects', 'README.md'), 'a file among the projects');
-  fs.mkdirSync(path.join(workbench, 'projects', 'no-items-yet'));
-  // Entries the reader refuses: each goes to the strip, and the rest of the board still shows.
-  fs.mkdirSync(path.join(workbench, 'projects', 'gamma'));
-  fs.symlinkSync(path.join(outside, 'items'), path.join(workbench, 'projects', 'gamma', 'items'));
-  write(path.join(workbench, 'projects', 'delta', 'items'), 'a file where the items folder should be');
-  fs.mkdirSync(path.join(workbench, 'projects', 'back\\slash'));
-  write(path.join(items, 'odd\\name.md'), '---\nstate: Gap\npriority: P1\nsize: S\n---\n\n# Odd name\n');
-  // A parent named like the unreadable project folder: no listed item has that name.
-  write(
-    path.join(items, 'child-of-folder.md'),
-    '---\nstate: Gap\npriority: P1\nsize: S\nparent: back\\slash\n---\n\n# Child of a folder\n',
-  );
+beforeEach(async () => {
+  ({ root, workbench, exports } = fixture());
+  write(path.join(workbench, 'board-site', 'index.html'), '<!doctype html><p>The PM page</p>');
+  board = await startBoard({ workbench, exports });
 });
 
-afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
-
-interface Reply {
-  status: number;
-  headers: http.IncomingHttpHeaders;
-  body: string;
-}
-
-/** Sends the path exactly as given, with no URL normalization. */
-async function request(
-  config: Partial<BoardConfig>,
-  rawPath: string,
-  headers: Record<string, string> = { host: HOST },
-  method = 'GET',
-  body?: string,
-): Promise<{ reply: Reply; log: string[] }> {
-  const log: string[] = [];
-  const server = createBoardServer({
-    host: HOST,
-    workbench,
-    ownerName: 'the owner',
-    login: 'owner@example.com',
-    plantsAnchor: root,
-    log: (line) => log.push(line),
-    ...config,
-  });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  try {
-    const reply = await new Promise<Reply>((resolve, reject) => {
-      const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
-        let text = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk: string) => (text += chunk));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
-      });
-      req.on('error', reject);
-      req.end(body);
-    });
-    return { reply, log };
-  } finally {
-    await new Promise((resolve) => server.close(resolve));
-  }
-}
+afterEach(async () => {
+  await board.close();
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 describe('workbench board server', () => {
-  it('serves the board for the exact tailnet Host, read from real item files inside the workbench only', async () => {
-    const { reply } = await request({}, '/');
+  it("serves a shell at / with no script and one sandboxed frame of the PM's page", async () => {
+    const reply = await board.send('GET', '/');
     expect(reply.status).toBe(200);
     expect(reply.headers['content-type']).toBe('text/html; charset=utf-8');
-    expect(reply.body).toContain('Inside item');
-    expect(reply.body).not.toContain('Outside item');
-    expect(reply.body).not.toContain('linked');
-    expect(reply.body).not.toContain('notes.txt');
+    expect(reply.body.match(/<iframe /g)).toHaveLength(1);
+    expect(reply.body).toContain(
+      '<iframe sandbox="allow-top-navigation-by-user-activation" src="/site/index.html" title="Workbench board">',
+    );
+    expect(reply.body).not.toMatch(/<script|column/);
+    const csp = reply.headers['content-security-policy'];
+    expect(csp).toContain("frame-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('script-src');
   });
 
-  // The test above reads the same fixtures, so the rest of the board still shows beside these.
-  it('sends an entry it cannot read to the strip', async () => {
-    const { reply } = await request({}, '/');
-    // A parent named like an unreadable folder finds no listed item.
-    expect(reply.body).toContain('<li>child-of-folder.md: parent matches no listed item</li>');
-    const strip = [...reply.body.matchAll(/<li>(.*?):/g)].map((match) => match[1]);
-    expect(strip.sort()).toEqual(['back\\slash/', 'child-of-folder.md', 'delta/', 'gamma/', 'odd\\name.md']);
-    // The strip says why, so the operator knows what to fix.
-    expect(reply.body).toContain('<li>gamma/: could not be read: refusing &#39;items&#39;: not a real directory</li>');
+  it('still serves the shell with no board-site, and 404 for its page', async () => {
+    fs.rmSync(path.join(workbench, 'board-site'), { recursive: true });
+    expect((await board.send('GET', '/')).status).toBe(200);
+    expect((await board.send('GET', '/site/index.html')).status).toBe(404);
+    fs.mkdirSync(path.join(workbench, 'board-site'));
+    expect((await board.send('GET', '/site/index.html')).status).toBe(404);
   });
 
-  it('refuses to start without each of its five settings', () => {
+  it('refuses to start without each of its settings', () => {
     const env = {
       BOARD_HOST: HOST,
       BOARD_WORKBENCH: '/wb',
-      BOARD_OWNER: 'the owner',
-      BOARD_LOGIN: 'owner@example.com',
+      BOARD_LOGIN: LOGIN,
       BOARD_PLANTS_ANCHOR: '/home/user',
+      BOARD_EXPORTS: '/home/user/exports',
     };
     expect(readSettings(env)).toEqual({
       host: HOST,
       workbench: '/wb',
-      ownerName: 'the owner',
-      login: 'owner@example.com',
+      login: LOGIN,
       plantsAnchor: '/home/user',
+      exports: '/home/user/exports',
     });
     for (const name of Object.keys(env)) {
       expect(() => readSettings({ ...env, [name]: '' }), name).toThrow(`${name} is not set`);
     }
   });
 
-  it('refuses any other Host, the bare name without the port included', async () => {
-    for (const host of ['board.example.ts.net', '127.0.0.1:8792', 'evil.example:8443']) {
-      const { reply } = await request({}, '/', { host });
-      expect(reply.status, host).toBe(421);
+  it('refuses any other Host on every route, the bare name without the port included', async () => {
+    for (const rawPath of ['/', '/site/index.html', '/move?item=alpha-1&to=Done']) {
+      for (const host of ['board.example.ts.net', '127.0.0.1:8792', 'evil.example:8444']) {
+        expect((await board.send('GET', rawPath, { host })).status, `${host} ${rawPath}`).toBe(421);
+      }
     }
+    expect((await move(board, 'alpha-1', 'Done', { ...TAP, host: 'board.example.ts.net' })).status).toBe(421);
   });
 
   it('answers 404 to every path but its own, raw traversal paths included', async () => {
-    for (const rawPath of ['/..', '/%2e%2e/', '/projects%2falpha', '//etc/passwd']) {
-      const { reply } = await request({}, rawPath);
-      expect(reply.status, rawPath).toBe(404);
+    for (const rawPath of ['/..', '/%2e%2e/', '/projects%2falpha', '//etc/passwd', '/api/moves']) {
+      expect((await board.send('GET', rawPath)).status, rawPath).toBe(404);
     }
-    const { reply } = await request({}, '/board.css');
-    expect(reply.status).toBe(200);
-    expect(reply.headers['content-type']).toBe('text/css; charset=utf-8');
+    const css = await board.send('GET', '/board.css');
+    expect(css.status).toBe(200);
+    expect(css.headers['content-type']).toBe('text/css; charset=utf-8');
   });
 
-  it("answers 500 when the workbench cannot be read, with the reason in the request's one log line", async () => {
-    const { reply, log } = await request({ workbench: path.join(root, 'missing') }, '/');
-    expect(reply.status).toBe(500);
-    expect(log).toHaveLength(1);
-    expect(JSON.parse(log[0]).error).toContain('no projects folder');
+  it('takes a POST on /move and /plants/tap only', async () => {
+    const json = { ...TAP, 'content-type': 'application/json', 'content-length': '2' };
+    for (const rawPath of ['/', '/site/index.html', '/board.css', '/nothing']) {
+      const reply = await board.send('POST', rawPath, json, '{}');
+      expect([403, 404, 405], rawPath).toContain(reply.status);
+    }
   });
 
-  it('puts the security headers on every response and never sets a cookie', async () => {
-    const replies = await Promise.all([
-      request({}, '/'),
-      request({}, '/nothing'),
-      request({}, '/', { host: 'other:1' }),
-      request({ workbench: path.join(root, 'missing') }, '/'),
-      request({}, '/plants/tap', { host: HOST }, 'POST', '{}'),
-    ]);
-    for (const { reply } of replies) {
-      // The values as the criterion writes them, not the module's constant.
-      expect(reply.headers).toMatchObject({
-        'content-security-policy':
-          "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; " +
-          "form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
-        'x-content-type-options': 'nosniff',
-        'referrer-policy': 'no-referrer',
-        'cache-control': 'no-store',
-      });
+  it('puts nosniff and no-store on every response and never sets a cookie', async () => {
+    const replies = [
+      await board.send('GET', '/'),
+      await board.send('GET', '/site/index.html'),
+      await board.send('GET', '/site/missing.html'),
+      await board.send('GET', '/move?item=alpha-1&to=Done'),
+      await board.send('GET', '/move?item=nope'),
+      await move(board, 'alpha-1', 'Done'),
+      await board.send('POST', '/move', TAP, 'token=unknown'),
+      await board.send('GET', '/nothing'),
+      await board.send('GET', '/', { host: 'other:1' }),
+      await board.send('POST', '/plants/tap', { host: HOST }, '{}'),
+    ];
+    for (const reply of replies) {
+      expect(reply.headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
       expect(reply.headers['set-cookie']).toBeUndefined();
     }
   });
 
-  it('logs one line per request with the method, URL, status, Host, Origin, login and forwarded-for, and nothing from the body', async () => {
-    const { log } = await request(
-      {},
+  it('logs one line per request from its headers, with the fetch metadata, and nothing from the body', async () => {
+    await board.send(
+      'POST',
       '/',
       {
         host: HOST,
-        origin: 'https://board.example.ts.net:8443',
+        origin: `https://${HOST}`,
         'tailscale-user-login': 'someone@example.com',
         'x-forwarded-for': '100.64.0.7',
+        'sec-fetch-site': 'same-origin',
+        'sec-fetch-user': '?1',
         'content-type': 'text/plain',
       },
-      'POST',
       'body-text-never-logged',
     );
-    expect(log).toHaveLength(1);
-    expect(JSON.parse(log[0])).toEqual({
+    expect(board.log).toHaveLength(1);
+    expect(JSON.parse(board.log[0])).toEqual({
       method: 'POST',
       url: '/',
       status: 403,
       host: HOST,
-      origin: 'https://board.example.ts.net:8443',
+      origin: `https://${HOST}`,
       login: 'someone@example.com',
       forwardedFor: '100.64.0.7',
+      secFetchSite: 'same-origin',
+      secFetchUser: '?1',
     });
   });
 
-  it('leaves the workbench exactly as it found it', async () => {
-    const snapshot = () =>
+  it('answers a request Node cannot parse with a fixed 400 and logs its code and time only', async () => {
+    const reply = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(board.port, '127.0.0.1', () => socket.write('NOT HTTP\r\n\r\n'));
+      let text = '';
+      socket.on('data', (chunk) => (text += chunk.toString('utf8')));
+      socket.on('end', () => resolve(text));
+      socket.on('error', reject);
+    });
+    expect(reply).toMatch(/^HTTP\/1\.1 400 Bad Request\r\n/);
+    expect(reply).toContain('X-Content-Type-Options: nosniff\r\n');
+    expect(reply).toContain('Cache-Control: no-store\r\n');
+    const line = JSON.parse(board.log.at(-1)!);
+    expect(Object.keys(line)).toEqual(['clientError', 'time']);
+    expect(line.clientError).toBe('HPE_INVALID_METHOD');
+  });
+
+  it('writes nothing in the workbench and only board/ in the exports, a recorded move included', async () => {
+    write(path.join(workbench, 'projects', 'beta', 'items', 'beta-2.md'), item('ToDo', 'Another'));
+    const snapshot = (dir: string) =>
       fs
-        .readdirSync(workbench, { recursive: true, withFileTypes: true })
+        .readdirSync(dir, { recursive: true, withFileTypes: true })
         .map((entry) => {
           const file = path.join(entry.parentPath, entry.name);
           const stat = fs.lstatSync(file);
           return `${file} ${stat.mode} ${stat.size} ${stat.mtimeMs}`;
         })
         .sort();
-    const before = snapshot();
-    await request({}, '/');
-    await request({}, '/', { host: HOST }, 'POST', 'state: Done');
-    expect(snapshot()).toEqual(before);
+    const before = snapshot(workbench);
+    for (const rawPath of ['/', '/site/index.html', '/board.css', '/plants', '/move?item=beta-2&to=Done']) {
+      await board.send('GET', rawPath);
+    }
+    expect((await move(board, 'alpha-1', 'In review')).status).toBe(200);
+    expect(snapshot(workbench)).toEqual(before);
+    expect(fs.readdirSync(exports)).toEqual(['board']);
   });
 });
