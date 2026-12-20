@@ -1,5 +1,5 @@
 [Unit]
-Description=Workbench board and plant page on 127.0.0.1:8792, behind tailscale serve on Windows
+Description=Workbench board: the PM's site in a shell, card moves and the plant page, on 127.0.0.1:8792 behind tailscale serve on Windows
 
 [Service]
 WorkingDirectory=%h/nanoclaw
