@@ -447,7 +447,7 @@ const SCOPE_ARG = {
 const EFFORT_ARG = {
   name: 'effort',
   type: 'string' as const,
-  description: `Reasoning effort for this task's runs: ${TASK_EFFORTS.join(', ')}, up to the seat's task effort ceiling (xhigh unless the operator set a lower one). Without it the task runs at the seat's configured effort. Applies from the next run.`,
+  description: `Reasoning effort for this task's runs: ${TASK_EFFORTS.join(', ')}, up to the seat's task effort ceiling (xhigh unless the operator set a lower one). Without it the task runs at the seat's configured effort. Applies from the task's next container start.`,
 };
 
 registerResource({

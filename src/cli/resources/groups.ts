@@ -458,7 +458,7 @@ registerResource({
         'Use --id <group-id> and any of: --provider, --model, --effort, --speed, --image-tag, --assistant-name, --max-messages-per-prompt, --cli-scope, ' +
         '--speed must be one of the speed tiers the group\'s provider declares (Claude: "standard", "fast"), or "" to follow the install default; a provider that declares none accepts only "". ' +
         '--timezone (IANA id like "Europe/Lisbon"; "" clears back to the install default; scheduled-task times follow it immediately, message display after restart). ' +
-        '--task-effort-ceiling (low, medium, high or xhigh; "" clears back to xhigh): the highest effort a scheduled task of this group may set or run at; takes effect at the next task run, no restart needed.',
+        '--task-effort-ceiling (low, medium, high or xhigh; "" clears back to xhigh): the highest effort a scheduled task of this group may set or run at; takes effect at the next container start of each task, no restart needed.',
       handler: async (args) => {
         const id = args.id as string;
         if (!id) throw new Error('--id is required');
