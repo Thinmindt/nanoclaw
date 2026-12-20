@@ -24,6 +24,7 @@ import { getSessionDriver } from '../../drivers/index.js';
 import { assertValidGroupFolder, groupFolderExistsOnDisk } from '../../group-folder.js';
 import { initGroupFilesystem } from '../../group-init.js';
 import { reservedMountClass } from '../../modules/mount-security/index.js';
+import { parseEffortLevel } from '../../modules/scheduling/task-effort.js';
 import { getProviderHostContract } from '../../provider-contracts/registry.js';
 import { resolveProviderName } from '../../providers/provider-name.js';
 import { createAgentFromTemplate } from '../../templates/create-agent.js';
@@ -103,6 +104,7 @@ function presentConfig(row: ContainerConfigRow): Record<string, unknown> {
     additional_mounts: JSON.parse(row.additional_mounts),
     cli_scope: row.cli_scope,
     timezone: row.timezone,
+    task_effort_ceiling: row.task_effort_ceiling,
     updated_at: row.updated_at,
   };
 }
@@ -455,7 +457,8 @@ registerResource({
         'Update container config scalar fields. Changes are saved but do NOT take effect until you run `ncl groups restart`. ' +
         'Use --id <group-id> and any of: --provider, --model, --effort, --speed, --image-tag, --assistant-name, --max-messages-per-prompt, --cli-scope, ' +
         '--speed must be one of the speed tiers the group\'s provider declares (Claude: "standard", "fast"), or "" to follow the install default; a provider that declares none accepts only "". ' +
-        '--timezone (IANA id like "Europe/Lisbon"; "" clears back to the install default; scheduled-task times follow it immediately, message display after restart).',
+        '--timezone (IANA id like "Europe/Lisbon"; "" clears back to the install default; scheduled-task times follow it immediately, message display after restart). ' +
+        '--task-effort-ceiling (low, medium, high or xhigh; "" clears back to xhigh): the highest effort a scheduled task of this group may set or run at; takes effect at the next container start of each task, no restart needed.',
       handler: async (args) => {
         const id = args.id as string;
         if (!id) throw new Error('--id is required');
@@ -474,6 +477,7 @@ registerResource({
             | 'max_messages_per_prompt'
             | 'cli_scope'
             | 'timezone'
+            | 'task_effort_ceiling'
           >
         > = {};
         if (args.provider !== undefined) updates.provider = args.provider as string;
@@ -481,6 +485,10 @@ registerResource({
         if (timezone !== undefined) updates.timezone = timezone;
         if (args.model !== undefined) updates.model = args.model as string;
         if (args.effort !== undefined) updates.effort = args.effort as string;
+        if (args.task_effort_ceiling !== undefined) {
+          const ceiling = String(args.task_effort_ceiling);
+          updates.task_effort_ceiling = ceiling ? parseEffortLevel(ceiling, '--task-effort-ceiling') : null;
+        }
         if (args.speed !== undefined) {
           const speed = args.speed as string;
           // Validate against the provider the group will actually run on —
@@ -503,7 +511,7 @@ registerResource({
 
         if (Object.keys(updates).length === 0) {
           throw new Error(
-            'Nothing to update — provide at least one of: --provider, --model, --effort, --speed, --image-tag, --assistant-name, --max-messages-per-prompt, --cli-scope, --timezone',
+            'Nothing to update — provide at least one of: --provider, --model, --effort, --speed, --image-tag, --assistant-name, --max-messages-per-prompt, --cli-scope, --timezone, --task-effort-ceiling',
           );
         }
 

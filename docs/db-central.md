@@ -330,6 +330,7 @@ CREATE TABLE container_configs (
   additional_mounts      TEXT NOT NULL DEFAULT '[]',
   cli_scope              TEXT NOT NULL DEFAULT 'group',   -- disabled | group | global
   timezone               TEXT,                            -- IANA id; NULL = install-global TZ (added by migration 20)
+  task_effort_ceiling    TEXT,                            -- highest effort a scheduled task may run at; NULL = xhigh (migration 28)
   updated_at             TEXT NOT NULL
 );
 ```

@@ -22,12 +22,17 @@ vi.mock('../log.js', () => ({
 import { closeDb, initTestDb, runMigrations } from '../db/index.js';
 import { AnchoredDir } from '../anchored-dir.js';
 import { createAgentGroup } from '../db/agent-groups.js';
-import { ensureContainerConfig, getContainerConfig, updateContainerConfigJson } from '../db/container-configs.js';
+import {
+  ensureContainerConfig,
+  getContainerConfig,
+  updateContainerConfigJson,
+  updateContainerConfigScalars,
+} from '../db/container-configs.js';
 import { configFromDb, type McpServerConfig } from '../container-config.js';
 import { findTaskSessions } from '../db/sessions.js';
 import { PERSONA_PREPEND_FILE } from '../group-persona.js';
 import { createScheduledTask, prepareScheduledTask } from '../modules/scheduling/create.js';
-import { resumeTask } from '../mailbox/sqlite/tasks.js';
+import { resumeTask, updateTask } from '../mailbox/sqlite/tasks.js';
 import { inboundDbPath } from '../mailbox/sqlite/paths.js';
 import type { AgentGroup } from '../types.js';
 import { NANOCLAW_EXTENSION_NS } from './extension.js';
@@ -599,6 +604,31 @@ describe('restampAgentFromTemplate', () => {
     const tasks = await liveTasks(g.id);
     expect(tasks.find((t) => t.series_id === mine)!.prompt).toBe('My own briefing.');
     expect(tasks.find((t) => t.series_id === stamped)!.prompt).toBe('Send the improved weekday briefing.');
+  });
+
+  it("keeps the seat's effort and task ceiling, and a task's own effort, across a restamp that rewrites the task", async () => {
+    const g = await stamp();
+    const series = (await liveTasks(g.id))[0].series_id;
+    await updateContainerConfigScalars(g.id, { effort: 'medium', task_effort_ceiling: 'high' });
+    for (const session of await findTaskSessions(g.id)) {
+      withInboundDb(g.id, session.id, (db) => updateTask(db, series, { effort: 'low' }));
+    }
+    writeTemplateV2();
+
+    await restampAgentFromTemplate('sales/sdr', g.id, { apply: true });
+
+    expect(await getContainerConfig(g.id)).toMatchObject({ effort: 'medium', task_effort_ceiling: 'high' });
+    const contents = (await findTaskSessions(g.id)).flatMap((session) =>
+      withInboundDb(g.id, session.id, (db) =>
+        db
+          .prepare("SELECT content FROM messages_in WHERE series_id = ? AND status IN ('pending', 'paused')")
+          .all(series)
+          .map((row) => JSON.parse((row as { content: string }).content)),
+      ),
+    );
+    expect(contents).toEqual([
+      expect.objectContaining({ prompt: 'Send the improved weekday briefing.', effort: 'low' }),
+    ]);
   });
 
   it('treats a rename that preserves the slug as an update, never remove+create', async () => {

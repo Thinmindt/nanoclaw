@@ -48,11 +48,14 @@ export function projectDocDir(agentGroupId: string, sessionId: string): string {
   return path.join(DATA_DIR, 'v2-sessions', agentGroupId, '.project-doc', sessionId);
 }
 
-/** Materialize the immutable context the runner receives at startup. */
-export function writeSessionContext(agentGroupId: string, sessionId: string, mailbox: unknown): void {
+/**
+ * Materialize the immutable context the runner receives at startup. `effort`,
+ * a scheduled task's own, overrides the group's for this session's container.
+ */
+export function writeSessionContext(agentGroupId: string, sessionId: string, mailbox: unknown, effort?: string): void {
   const contextPath = sessionContextPath(agentGroupId, sessionId);
   fs.mkdirSync(path.dirname(contextPath), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(contextPath, JSON.stringify({ agentGroupId, sessionId, mailbox }), { mode: 0o600 });
+  fs.writeFileSync(contextPath, JSON.stringify({ agentGroupId, sessionId, mailbox, effort }), { mode: 0o600 });
   fs.chmodSync(contextPath, 0o600);
 }
 

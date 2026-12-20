@@ -77,6 +77,11 @@ function readSpeed(raw: Record<string, unknown>): ProviderSpeed | undefined {
   return raw.fastMode === true ? 'fast' : undefined;
 }
 
+/** A scheduled task's own effort, which the host puts in that session's context only, wins over the group's. */
+export function sessionEffort(config: RunnerConfig, context: { effort?: string } | null): string | undefined {
+  return context?.effort ?? config.effort;
+}
+
 /** Get the loaded config. Throws if loadConfig() hasn't been called. */
 export function getConfig(): RunnerConfig {
   if (!_config) throw new Error('Config not loaded — call loadConfig() first');
