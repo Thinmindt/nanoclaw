@@ -29,7 +29,6 @@ import { isContainerRunning, killContainer, wakeContainer } from './container-ru
 import { ensureContainerConfig } from './db/container-configs.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
 import { getSession } from './db/sessions.js';
-import { deniedByPolicy } from './drivers/types.js';
 import { resetGatewayProvider } from './gateway-providers/index.js';
 import { createScheduledTask, prepareScheduledTask } from './modules/scheduling/create.js';
 import type { Session } from './types.js';
@@ -39,13 +38,13 @@ let session: Session;
 let runLogPath: string;
 const runLog = () => (fs.existsSync(runLogPath) ? fs.readFileSync(runLogPath, 'utf8') : '');
 
-function startsCleanly(): void {
+function startsWith(start: () => Promise<void>): void {
   prepare.mockImplementation(
     async (spec: SessionSpec) =>
       ({
         key: spec.key,
         name: 'nanoclaw-v2-task',
-        async start() {},
+        start,
         async stop() {},
         async status() {
           return { phase: 'running' };
@@ -98,7 +97,7 @@ afterEach(async () => {
 
 describe("a task's own effort at spawn", () => {
   it('reaches the container in its session context, and the run log says so once it has started', async () => {
-    startsCleanly();
+    startsWith(async () => {});
     expect(await wakeContainer(session)).toBe(true);
 
     const context = JSON.parse(fs.readFileSync(`${ROOT}/data/v2-sessions/ag-1/.context/${session.id}.json`, 'utf8'));
@@ -107,14 +106,17 @@ describe("a task's own effort at spawn", () => {
   });
 
   it('a start that fails writes no started line, however often it is retried', async () => {
-    prepare.mockRejectedValue(deniedByPolicy('fixture refusal'));
+    // The last step that can fail: everything before the container's own start has run.
+    startsWith(async () => {
+      throw new Error('fixture: the container did not start');
+    });
     expect(await wakeContainer(session)).toBe(false);
     expect(await wakeContainer(session)).toBe(false);
     expect(runLog()).not.toContain('Container started');
   });
 
   it('a run log the host cannot write does not stop the start', async () => {
-    startsCleanly();
+    startsWith(async () => {});
     fs.mkdirSync(runLogPath, { recursive: true }); // a directory where the log file goes
     expect(await wakeContainer(session)).toBe(true);
   });

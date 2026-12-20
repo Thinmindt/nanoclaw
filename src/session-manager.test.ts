@@ -114,12 +114,6 @@ describe('writeSessionContext', () => {
     });
     expect(fs.statSync(contextPath).mode & 0o777).toBe(0o600);
   });
-
-  it("carries a task's own effort for the runner", () => {
-    writeSessionContext(AG, SESS, null, 'high');
-
-    expect(JSON.parse(fs.readFileSync(sessionContextPath(AG, SESS), 'utf8')).effort).toBe('high');
-  });
 });
 
 describe('writeOutboundDirect', () => {

@@ -78,15 +78,9 @@ describe('a task with its own effort', () => {
     fs.rmSync(TEST_DIR, { recursive: true, force: true });
   });
 
-  it('shows in tasks get, and its session starts at that effort', async () => {
+  it('shows in tasks get', async () => {
     const task = await createTask('high');
-
     expect((await run('tasks-get', { id: task.series_id })).effort).toBe('high');
-    expect(await startedEffort(task.session_id)).toEqual({
-      series: task.series_id,
-      effort: 'high',
-      line: "Container started at effort high, the task's own.",
-    });
   });
 
   it('without one, or cleared, runs at the seat effort: no override reaches the container', async () => {
