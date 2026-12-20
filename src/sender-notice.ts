@@ -30,8 +30,8 @@ export function senderOf(msg: MessageRetry): Sender {
 }
 
 /**
- * "Your message at HH:MM ('first words…') was not processed. Please send it again.", the time in the host's zone. A
- * peer's line names the agent it was sent to. A message with no text (an attachment alone) is named by its time.
+ * "Your message at HH:MM ('first words…') was not processed.", the time in the host's zone. A peer's line names the
+ * agent it was sent to. A message with no text (an attachment alone) is named by its time.
  */
 export function notProcessedLine(msg: MessageRetry, timeZone: string, to?: string): string {
   const time = new Intl.DateTimeFormat('en-GB', {
@@ -45,7 +45,7 @@ export function notProcessedLine(msg: MessageRetry, timeZone: string, to?: strin
   const words =
     chars.length > FIRST_WORDS_CHARS ? `${chars.slice(0, FIRST_WORDS_CHARS).join('').trimEnd()}…` : chars.join('');
   const quoted = words ? ` ('${words}')` : '';
-  return `Your message${to ? ` to ${to}` : ''} at ${time}${quoted} was not processed. Please send it again.`;
+  return `Your message${to ? ` to ${to}` : ''} at ${time}${quoted} was not processed.`;
 }
 
 /** Never throws. Tells the sender of each message the sweep gave up on in `session` (of agent `agentName`). */
@@ -79,7 +79,7 @@ async function tellPerson(session: Session, msg: MessageRetry, channelType: stri
     });
     return;
   }
-  const text = notProcessedLine(msg, TIMEZONE);
+  const text = `${notProcessedLine(msg, TIMEZONE)} Please send it again.`;
   await adapter.deliver(
     channelType,
     platformId,
@@ -94,6 +94,7 @@ async function tellPerson(session: Session, msg: MessageRetry, channelType: stri
 /**
  * The line goes to the session that sent the message, when it is live: active, of the agent group the row names as
  * its sender, and with its mailbox still there. A self-send's source is the dying session, which has its own line.
+ * It asks for nothing: an agent told to resend would resend a message the target may die on again.
  */
 async function tellPeer(
   session: Session,

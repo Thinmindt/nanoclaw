@@ -335,7 +335,7 @@ describe('a peer seat whose message the sweep kills', () => {
     expect(JSON.parse(notice.content)).toMatchObject({
       sender: 'system',
       failureNotice: true,
-      text: "Your message to Worker at 04:05 ('Please review PR 12') was not processed. Please send it again.",
+      text: "Your message to Worker at 04:05 ('Please review PR 12') was not processed.",
     });
     expect(vi.mocked(wakeContainer).mock.calls.map(([session]) => session.id)).not.toContain(PEER_SESS);
     expect(deliver).not.toHaveBeenCalled();
