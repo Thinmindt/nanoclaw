@@ -13,14 +13,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardServer } from './server.js';
 
-// A hook run just before the tap's decision returns: between the server's count of the inbox and its append.
-const between = vi.hoisted(() => ({ hook: undefined as (() => void) | undefined }));
+// A hook run with the tap's decision inputs, just before it returns: between the server's count of the inbox and its append.
+type DecideArgs = Parameters<typeof import('./plants.js').decideTap>;
+const between = vi.hoisted(() => ({ hook: undefined as ((...args: DecideArgs) => void) | undefined }));
 vi.mock('./plants.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./plants.js')>();
   return {
     ...actual,
     decideTap: (...args: Parameters<typeof actual.decideTap>) => {
-      between.hook?.();
+      between.hook?.(...args);
       return actual.decideTap(...args);
     },
   };
@@ -206,12 +207,15 @@ describe('plant route', () => {
     },
   );
 
-  it('takes a tap when the inbox is over 4 MiB', async () => {
+  it("takes a tap when the inbox is over 4 MiB, reading only the inbox's last 64 KiB", async () => {
     const inboxPath = path.join(plants, 'inbox.jsonl');
     const old = `${JSON.stringify({ ts: '2020-01-01T09:00:00-08:00', plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
     fs.writeFileSync(inboxPath, old.repeat(Math.ceil((4 * 1024 * 1024) / old.length) + 1));
     const before = fs.statSync(inboxPath).size;
+    let read = 0;
+    between.hook = (_body, _status, inbox) => (read = Buffer.byteLength(inbox));
     const reply = await tap();
+    expect(read).toBe(64 * 1024);
     expect(reply.status).toBe(200);
     const { ts } = JSON.parse(reply.body);
     const line = `${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
