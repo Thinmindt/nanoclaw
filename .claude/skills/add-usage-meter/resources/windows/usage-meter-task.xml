@@ -1,10 +1,11 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0"?>
 <!--
   The usage meter's hourly task (add-usage-meter skill). Runs usage-meter.cmd from its own folder,
   %USERPROFILE%\usage-meter, every hour on the hour while its user is logged on, with no stored
   password and no wake timer. A run missed while the user was away or the PC slept starts when it
   can; one still going after 5 minutes is stopped. Import it from the user's own session:
     schtasks /Create /TN "NanoClaw usage meter" /XML usage-meter-task.xml
+  The declaration above names no encoding: schtasks refuses a file that declares UTF-8. Keep it ASCII.
 -->
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>

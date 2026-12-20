@@ -215,15 +215,16 @@ Optionally, tell the agents that read it, for example in their memory:
   may have expired, or the payload's `rate_limits` changed shape. Log the payload's key names
   (never its values) to see.
 - **The task's `read_at` does not move:** `schtasks /Query /TN "NanoClaw usage meter" /V /FO LIST`
-  shows its status, last run time and last result. The last result is the WSL side's, the pipe's
-  last command: `0` means the file was written, not that numbers were read (see the next entry). A
-  non-zero result: run `usage-meter.cmd` by hand from its folder (step 4.3) to see the error (a
-  wrong distro, a wrong path, a missing out dir). No last run at all: the owner was not logged on,
-  or the task is disabled (`schtasks /Change /TN "NanoClaw usage meter" /Enable`).
-- **Always `unavailable` from the task:** `claude` failed before the meter got a reply, and its
-  error went to the console the task hides: run `usage-meter.cmd` by hand (step 4.3) to see it,
-  for example `claude` not on `PATH` or an expired login. Otherwise the reply changed shape. Log
-  the reply's key names, never its values: run
+  shows its status, last run time and last result. The last result is the pipe's last command,
+  `wsl.exe` running the meter: `0` means the file was written, not that numbers were read (see the
+  next entry). A non-zero result: run `usage-meter.cmd` by hand from its folder (step 4.3) to see
+  the error (`claude` not on `PATH`, a wrong distro or path, a missing out dir). No last run at
+  all: the owner was not logged on, or the task is disabled
+  (`schtasks /Change /TN "NanoClaw usage meter" /Enable`).
+- **Always `unavailable` from the task:** `claude` ran but gave no reply the meter reads, for
+  example on an expired login; the task's console is hidden, so run `usage-meter.cmd` by hand (step
+  4.3) to see what it prints. Otherwise the reply changed shape. Log the reply's key names, never
+  its values: run
   `claude -p "/usage" --output-format stream-json --verbose --no-session-persistence` and list
   each line's keys.
 - **`skill-sync.test.ts` fails:** make the same edit on both sides; `resources/` is the canonical
