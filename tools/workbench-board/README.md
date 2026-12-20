@@ -27,7 +27,7 @@ only a device signed in as the owner can tap; that includes the PC's own browser
 name (Serve sent the PC's login on 2026-12-19). A program that connects to `127.0.0.1:8792` directly can
 send any header: the loopback bind and the seats' network keep it out, not the login. A tap is one of the
 shapes the plant model's fold takes, for a plant in today's `status.json` (each card's three buttons are
-three of them), and 50 page taps a day is the most the inbox takes.
+three of them). The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
 
 | File | What it holds |
 |------|---------------|

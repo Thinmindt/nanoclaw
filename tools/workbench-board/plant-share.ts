@@ -18,7 +18,7 @@ const STATUS_CAP = 4 * 1024 * 1024;
 
 /**
  * The inbox only grows (the fold never trims it), so a tap reads its end: far
- * more than a day's page taps (50 lines of at most 300 bytes), and its last byte.
+ * more than a day's page taps (50 lines of a few hundred bytes), and its last byte.
  */
 const INBOX_TAIL = 64 * 1024;
 
@@ -71,8 +71,8 @@ export function recordTap(anchor: string, body: string, now: Date): { status: nu
       const decision = decideTap(body, status, tail, ts);
       if ('error' in decision) return { status: decision.status, reply: { error: decision.error } };
       // A failed write is not taken back. Truncating to the size read above could cut a line another writer
-      // appended in between. A tap line is one write of under 256 bytes to a local file, so only a full disk
-      // or a signal can cut it short; the page then says "not recorded", and page.py folds or skips what landed.
+      // appended in between. A tap line is one small write to a local file, so only a full disk or a signal
+      // can cut it short; the page then says "not recorded", and the fold skips a fragment that does not parse.
       fs.writeFileSync(fd, decision.line);
       return { status: 200, reply: { ts: decision.ts } };
     } finally {
