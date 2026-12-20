@@ -9,7 +9,9 @@ on:
       - container/cli-tools.json
       - container/Dockerfile
       - container/agent-runner/src/providers/codex*
+      - container/agent-runner/src/providers/codex*/**
       - container/agent-runner/src/provider-contracts/codex.ts
+      - .github/workflows/codex-smoke.yml
   workflow_dispatch:
 
 permissions:

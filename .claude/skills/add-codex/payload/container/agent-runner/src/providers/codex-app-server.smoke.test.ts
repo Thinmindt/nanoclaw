@@ -82,7 +82,7 @@ function serveLocalModel(): { stop: () => void } {
   });
 
   writeCodexConfigToml({});
-  const config = path.join(os.homedir(), '.codex', 'config.toml');
+  const config = path.join(process.env.HOME!, '.codex', 'config.toml');
   fs.writeFileSync(
     config,
     `model_provider = "stub"\n${fs.readFileSync(config, 'utf8')}\n` +
@@ -278,6 +278,43 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     } finally {
       killCodexAppServer(server);
       stub.stop();
+    }
+  }, 60_000);
+
+  // Cavendish's restart path: a thread id its Codex home no longer has is stale, so the runner
+  // starts a new thread (STALE_THREAD_RE, through startOrResumeCodexThread), while one its home
+  // has resumes. The id is one Codex issued, for a thread that ran a turn.
+  it('starts a new thread for an id a fresh Codex home does not have, and resumes it in its own', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-resume-'));
+    const home = process.env.HOME;
+    async function inHome<T>(name: string, run: (server: AppServer) => Promise<T>): Promise<T> {
+      process.env.HOME = path.join(root, name);
+      const stub = serveLocalModel();
+      const server = spawnCodexAppServer();
+      try {
+        await initializeCodexAppServer(server);
+        return await run(server);
+      } finally {
+        killCodexAppServer(server);
+        stub.stop();
+      }
+    }
+
+    try {
+      const issued = await inHome('a', async (server) => {
+        const threadId = await startOrResumeCodexThread(server, undefined, { cwd: root });
+        const completed = new Promise<void>((resolve) =>
+          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve()),
+        );
+        await startCodexTurn(server, { threadId, inputText: 'hello', cwd: root });
+        await completed;
+        return threadId;
+      });
+      const resume = (server: AppServer) => startOrResumeCodexThread(server, issued, { cwd: root });
+      expect(await inHome('b', resume)).not.toBe(issued);
+      expect(await inHome('a', resume)).toBe(issued);
+    } finally {
+      process.env.HOME = home;
     }
   }, 60_000);
 
