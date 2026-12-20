@@ -203,6 +203,95 @@ describe('wirings-update — same validation as create', () => {
     await expect(update({ id: row.id, engage_mode: 'mention' })).rejects.toThrow(/mentions: 'never'/);
   });
 
+  it('refuses an engage_pattern that is not a valid regex', async () => {
+    const row = await create({ messaging_group_id: 'mg-group', agent_group_id: 'ag-1', engage_mode: 'mention' });
+    await expect(update({ id: row.id, engage_pattern: '(allseats' })).rejects.toThrow(/not a valid regex/);
+    await expect(
+      create({ messaging_group_id: 'mg-dm', agent_group_id: 'ag-1', engage_mode: 'mention', engage_pattern: '(' }),
+    ).rejects.toThrow(/not a valid regex/);
+  });
+
+  it('clears a leftover pattern when a wiring moves to mention, unless the move gives a broadcast word', async () => {
+    const row = await create({
+      messaging_group_id: 'mg-group',
+      agent_group_id: 'ag-1',
+      engage_mode: 'pattern',
+      engage_pattern: '.',
+    });
+    expect((await update({ id: row.id, engage_mode: 'mention' })).engage_pattern).toBeNull();
+
+    const word = '\\ballseats\\b';
+    const other = await create({ messaging_group_id: 'mg-dm', agent_group_id: 'ag-1' }); // pattern mode
+    expect((await update({ id: other.id, engage_mode: 'mention', engage_pattern: word })).engage_pattern).toBe(word);
+  });
+
+  it('keeps the broadcast word given when a mention-sticky wiring moves to mention', async () => {
+    const row = await create({ messaging_group_id: 'mg-group', agent_group_id: 'ag-1' });
+    expect(row.engage_mode).toBe('mention-sticky');
+    const word = '\\ballseats\\b';
+    expect(await update({ id: row.id, engage_mode: 'mention', engage_pattern: word })).toMatchObject({
+      engage_mode: 'mention',
+      engage_pattern: word,
+    });
+  });
+
+  it('stores no pattern for mention-sticky, so a coercion to mention has no word', async () => {
+    const row = await create({
+      messaging_group_id: 'mg-group',
+      agent_group_id: 'ag-1',
+      engage_mode: 'mention-sticky',
+      engage_pattern: '.',
+      threads: 'false',
+    });
+    expect(row.engage_mode).toBe('mention');
+    expect((await getMessagingGroupAgent(row.id as string))!.engage_pattern).toBeNull();
+  });
+
+  it('stores no pattern when an update asks for mention-sticky, even when it is coerced to mention', async () => {
+    const row = await create({
+      messaging_group_id: 'mg-group',
+      agent_group_id: 'ag-1',
+      engage_mode: 'pattern',
+      engage_pattern: '.',
+      threads: 'false',
+    });
+    const updated = await update({ id: row.id, engage_mode: 'mention-sticky', engage_pattern: '.' });
+    expect(updated).toMatchObject({ engage_mode: 'mention', engage_pattern: null });
+  });
+
+  it('stores no pattern sent to a mention-sticky wiring, even when the same update coerces it to mention', async () => {
+    const row = await create({ messaging_group_id: 'mg-group', agent_group_id: 'ag-1' }); // sticky
+    const updated = await update({ id: row.id, engage_pattern: '.', threads: 'false' });
+    expect(updated).toMatchObject({ engage_mode: 'mention', engage_pattern: null });
+  });
+
+  it('keeps the broadcast word when an update restates mention mode', async () => {
+    const word = '\\ballseats\\b';
+    const row = await create({
+      messaging_group_id: 'mg-group',
+      agent_group_id: 'ag-1',
+      engage_mode: 'mention',
+      engage_pattern: word,
+    });
+    expect((await update({ id: row.id, engage_mode: 'mention', priority: '1' })).engage_pattern).toBe(word);
+  });
+
+  it('allows unrelated updates to a row whose stored pattern does not compile', async () => {
+    await createMessagingGroupAgent({
+      id: 'mga-bad-regex',
+      messaging_group_id: 'mg-stale',
+      agent_group_id: 'ag-1',
+      engage_mode: 'pattern',
+      engage_pattern: '(',
+      sender_scope: 'all',
+      ignored_message_policy: 'drop',
+      session_mode: 'shared',
+      priority: 0,
+      created_at: now(),
+    });
+    expect(await update({ id: 'mga-bad-regex', priority: '2' })).toMatchObject({ priority: 2, engage_pattern: '(' });
+  });
+
   it('coerces an existing sticky wiring to mention when --threads is turned off', async () => {
     const row = await create({ messaging_group_id: 'mg-group', agent_group_id: 'ag-1' }); // mention-sticky
     const updated = (await update({ id: row.id, threads: 'false' })) as { engage_mode: string; threads: number };

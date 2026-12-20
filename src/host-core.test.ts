@@ -661,6 +661,7 @@ describe('router', () => {
     const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
     await updateMessagingGroupAgent('mga-1', {
       engage_mode: 'mention',
+      engage_pattern: null,
       ignored_message_policy: 'accumulate',
     });
 
@@ -696,7 +697,7 @@ describe('router', () => {
     (wakeContainer as unknown as ReturnType<typeof vi.fn>).mockClear();
 
     const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
-    await updateMessagingGroupAgent('mga-1', { engage_mode: 'mention' }); // drop is the default
+    await updateMessagingGroupAgent('mga-1', { engage_mode: 'mention', engage_pattern: null }); // drop is the default
 
     await routeInbound({
       channelType: 'discord',
@@ -708,6 +709,67 @@ describe('router', () => {
     expect(wakeContainer).not.toHaveBeenCalled();
     // No session should have been created for this agent.
     expect(await findSession('mg-1', null)).toBeUndefined();
+  });
+
+  describe('a mention wiring with a broadcast word', () => {
+    beforeEach(async () => {
+      const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
+      await updateMessagingGroupAgent('mga-1', { engage_mode: 'mention', engage_pattern: '\\ballseats\\b' });
+      const { wakeContainer } = await import('./container-runner.js');
+      vi.mocked(wakeContainer).mockClear();
+    });
+
+    async function post(id: string, text: string, isMention = false): Promise<void> {
+      const { routeInbound } = await import('./router.js');
+      await routeInbound({
+        channelType: 'discord',
+        platformId: 'chan-123',
+        threadId: null,
+        message: { id, kind: 'chat', content: JSON.stringify({ text }), timestamp: now(), isMention },
+      });
+    }
+
+    async function wakes(): Promise<number> {
+      const { wakeContainer } = await import('./container-runner.js');
+      return vi.mocked(wakeContainer).mock.calls.length;
+    }
+
+    it('wakes on the word, in any case', async () => {
+      await post('msg-word', 'AllSeats: the 3D world is up');
+      expect(await wakes()).toBe(1);
+    });
+
+    it('still wakes on an @-mention without the word', async () => {
+      await post('msg-mention', 'can you look at this', true);
+      expect(await wakes()).toBe(1);
+    });
+
+    it('wakes on no other post, a plain one right after a broadcast included', async () => {
+      await post('msg-word', 'allseats: read the plan');
+      await post('msg-plain', 'thanks, and one more thing');
+      expect(await wakes()).toBe(1);
+    });
+
+    it('wakes on no plain post once the word is cleared with an empty pattern', async () => {
+      const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
+      await updateMessagingGroupAgent('mga-1', { engage_pattern: '' });
+      await post('msg-plain', 'thanks, and one more thing');
+      expect(await wakes()).toBe(0);
+    });
+
+    it('wakes nothing when the word is not a valid regex', async () => {
+      const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
+      await updateMessagingGroupAgent('mga-1', { engage_pattern: '(' });
+      await post('msg-bad', '( allseats');
+      expect(await wakes()).toBe(0);
+    });
+
+    it('is ignored on a mention-sticky wiring, which would keep the thread awake after it', async () => {
+      const { updateMessagingGroupAgent } = await import('./db/messaging-groups.js');
+      await updateMessagingGroupAgent('mga-1', { engage_mode: 'mention-sticky' });
+      await post('msg-sticky', 'allseats: read the plan');
+      expect(await wakes()).toBe(0);
+    });
   });
 });
 

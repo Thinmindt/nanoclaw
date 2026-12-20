@@ -462,7 +462,9 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
  * Decide whether a given wired agent should engage on this message.
  *
  *   'pattern'        — regex test on text; '.' = always
- *   'mention'        — bot must be mentioned on the platform. Resolved by
+ *   'mention'        — bot must be mentioned on the platform, or the text
+ *                      matches the wiring's broadcast word (engage_pattern,
+ *                      see matchesBroadcastWord). Mention resolved by
  *                      the adapter (SDK-level) and forwarded as
  *                      `event.message.isMention`. Agent display name
  *                      (`agent_group.name`) is irrelevant — users address
@@ -496,7 +498,7 @@ async function evaluateEngage(
       }
     }
     case 'mention':
-      return isMention;
+      return isMention || matchesBroadcastWord(agent, text);
     case 'mention-sticky': {
       if (isMention) return true;
       if (mg.is_group === 0) return false; // DMs never use mention-sticky sensibly
@@ -514,6 +516,23 @@ async function evaluateEngage(
         wiring_id: agent.id,
       });
       return false;
+  }
+}
+
+/**
+ * A 'mention' wiring's engage_pattern is a broadcast word: a post whose text
+ * matches it wakes the agent without an @-mention, matched case-insensitively.
+ * A pattern that does not compile wakes nothing: failing open here would wake
+ * the agent on every post in a shared room.
+ */
+function matchesBroadcastWord(agent: MessagingGroupAgent, text: string): boolean {
+  if (!agent.engage_pattern) return false;
+  try {
+    return new RegExp(agent.engage_pattern, 'i').test(text);
+    // eslint-disable-next-line no-catch-all/no-catch-all -- the RegExp constructor throws only on a bad pattern
+  } catch {
+    log.warn('Broadcast word is not a valid regex, ignoring it', { wiring_id: agent.id });
+    return false;
   }
 }
 

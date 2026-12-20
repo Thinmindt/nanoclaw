@@ -50,7 +50,8 @@ CREATE TABLE messaging_group_agents (
   engage_mode            TEXT NOT NULL DEFAULT 'mention',
                          -- 'pattern' | 'mention' | 'mention-sticky'
   engage_pattern         TEXT,   -- regex; required when engage_mode='pattern';
-                                 -- '.' means "match every message" (the "always" flavor)
+                                 -- '.' means "match every message" (the "always" flavor);
+                                 -- on 'mention', an optional broadcast word (migration 027)
   sender_scope           TEXT NOT NULL DEFAULT 'all',    -- 'all' | 'known'
   ignored_message_policy TEXT NOT NULL DEFAULT 'drop',   -- 'drop' | 'accumulate'
   session_mode           TEXT DEFAULT 'shared',

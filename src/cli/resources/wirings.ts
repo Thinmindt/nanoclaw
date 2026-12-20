@@ -37,6 +37,16 @@ async function requireMessagingGroup(id: unknown): Promise<MessagingGroup> {
   return mg;
 }
 
+/** A pattern being written must compile. Stored ones are not re-checked, so an
+ *  update that leaves the pattern alone still works on an old row. */
+function checkEngagePattern(pattern: unknown): void {
+  try {
+    new RegExp(String(pattern));
+  } catch (err) {
+    throw new Error(`--engage-pattern is not a valid regex: ${pattern}`, { cause: err });
+  }
+}
+
 /** --threads accepts true/false (or 1/0); stored as INTEGER 1/0. Omitted =
  *  column NULL = inherit the channel declaration. */
 function normalizeThreads(v: unknown): number {
@@ -71,7 +81,7 @@ registerResource({
       name: 'engage_mode',
       type: 'string',
       description:
-        'When the agent engages. "mention" — only when @mentioned or in DMs. "mention-sticky" — once mentioned in a thread, the agent subscribes and responds to all subsequent messages in that thread without needing further mentions. "pattern" — matches every message against engage_pattern regex. Default: declared by the channel adapter for the target chat (DM vs group); "mention" when the channel has no declaration.',
+        'When the agent engages. "mention" — only when @mentioned or in DMs, or when the message matches engage_pattern (a broadcast word). "mention-sticky" — once mentioned in a thread, the agent subscribes and responds to all subsequent messages in that thread without needing further mentions. "pattern" — matches every message against engage_pattern regex. Default: declared by the channel adapter for the target chat (DM vs group); "mention" when the channel has no declaration.',
       enum: ['pattern', 'mention', 'mention-sticky'],
       default: 'mention',
       updatable: true,
@@ -80,7 +90,7 @@ registerResource({
       name: 'engage_pattern',
       type: 'string',
       description:
-        'Regex for engage_mode=pattern. Required when mode is pattern. Use "." to match every message (always-on). Ignored for mention modes.',
+        'Regex, refused when it does not compile. For engage_mode=pattern: required; the agent engages on messages it matches ("." matches every message). For engage_mode=mention: optional broadcast word; a message it matches wakes the agent without an @-mention, case-insensitive (e.g. "\\ballseats\\b"); cleared when a wiring is moved to mention without one. Never stored on mention-sticky, which ignores it: an update that leaves a wiring mention-sticky, or asks for it, drops the pattern, even when --threads false then turns the wiring into mention.',
       updatable: true,
     },
     {
@@ -137,6 +147,11 @@ registerResource({
   preUpdate: async (updates, current) => {
     const mg = await requireMessagingGroup(current.messaging_group_id);
     if (updates.threads !== undefined) updates.threads = normalizeThreads(updates.threads);
+    checkEngagePattern(updates.engage_pattern);
+    // As on create, mention-sticky ignores a pattern and none is stored, so a coercion to mention gets no word.
+    if ((updates.engage_mode ?? current.engage_mode) === 'mention-sticky') {
+      updates.engage_pattern = null;
+    }
 
     const merged: EngageValues = { ...current, ...updates };
     // Legacy rows can be engage_mode='pattern' with a NULL pattern (the
@@ -161,6 +176,13 @@ registerResource({
     // Carry the sticky→mention coercion (if any) back into the update set.
     if (merged.engage_mode !== (updates.engage_mode ?? current.engage_mode)) {
       updates.engage_mode = merged.engage_mode;
+    }
+    // On a mention wiring the pattern is a broadcast word. One left from
+    // another mode (often ".") would wake the agent on every post, so a wiring
+    // moved to mention without a new pattern drops it. A coercion from sticky
+    // needs nothing here: the sticky check above already cleared the pattern.
+    if (merged.engage_mode === 'mention' && current.engage_mode !== 'mention' && updates.engage_pattern === undefined) {
+      updates.engage_pattern = null;
     }
   },
   customOperations: {
@@ -217,7 +239,10 @@ registerResource({
           }
           values[name] = v;
         }
-        if (args.engage_pattern !== undefined) values.engage_pattern = args.engage_pattern;
+        if (args.engage_pattern !== undefined) {
+          checkEngagePattern(args.engage_pattern);
+          values.engage_pattern = args.engage_pattern;
+        }
         if (args.threads !== undefined) values.threads = args.threads;
         if (args.priority !== undefined) values.priority = Number(args.priority);
 
@@ -246,6 +271,9 @@ registerResource({
         }
         // May mutate values.engage_mode (mention-sticky→mention coercion) —
         // must run after declaration resolution and threads normalization.
+        // mention-sticky ignores a pattern. Not storing one keeps it from going
+        // live as a broadcast word when the wiring becomes mention later.
+        if (values.engage_mode === 'mention-sticky') delete values.engage_pattern;
         validateEngageAgainstChannel(values, mg);
 
         // Pass-3 parity: static defaults for whatever is still unset. threads
