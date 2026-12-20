@@ -104,9 +104,9 @@ describe('workbench board server', () => {
 
   it('takes a POST on /move and /plants/tap only', async () => {
     const json = { ...TAP, 'content-type': 'application/json', 'content-length': '2' };
-    for (const rawPath of ['/', '/site/index.html', '/board.css', '/nothing']) {
-      const reply = await board.send('POST', rawPath, json, '{}');
-      expect([403, 404, 405], rawPath).toContain(reply.status);
+    const expected = { '/': 404, '/site/index.html': 405, '/board.css': 404, '/nothing': 404 };
+    for (const [rawPath, status] of Object.entries(expected)) {
+      expect((await board.send('POST', rawPath, json, '{}')).status, rawPath).toBe(status);
     }
   });
 
@@ -168,8 +168,10 @@ describe('workbench board server', () => {
         }, 50);
       });
     });
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const line = JSON.parse(board.log.at(-1)!);
+    // Node also logs the cut body as a client error; the request's own line is the one asserted.
+    const posted = () => board.log.map((text) => JSON.parse(text)).find((line) => line.method === 'POST');
+    await vi.waitFor(() => expect(posted()).toBeDefined());
+    const line = posted();
     expect(line).toMatchObject({ method: 'POST', url: '/move', error: 'request aborted' });
     expect(line.status).toBeUndefined();
   });

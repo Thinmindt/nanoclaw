@@ -77,9 +77,7 @@ const SECURITY_HEADERS = {
 /** The shell: no script, one frame from this origin, never framed itself. */
 const SHELL_HEADERS = {
   ...ALWAYS,
-  'Content-Security-Policy':
-    "default-src 'none'; style-src 'self'; frame-src 'self'; form-action 'none'; base-uri 'none'; " +
-    "frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; frame-src 'self'; frame-ancestors 'none'",
 };
 
 /** The PM's files: set here, so nothing the PM writes can loosen it. */
@@ -96,8 +94,7 @@ const SITE_HEADERS = {
  */
 const MOVE_HEADERS = {
   ...ALWAYS,
-  'Content-Security-Policy':
-    "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Referrer-Policy': 'same-origin',
 };
@@ -232,10 +229,12 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const fault = requestRefusal(req.headers, config, taken.renderedAt, at);
     if (fault) return refused(fault);
     const found = findItem(config.workbench, taken.plan.item);
-    const file = found.length === 1 && 'bytes' in found[0] ? found[0].bytes : undefined;
-    if (!file || sha256(file) !== taken.plan.sha256) {
-      return refused({ status: 409, reason: 'item file changed', page: 'The item changed since the page was shown.' });
-    }
+    const changed = (reason: string) =>
+      refused({ status: 409, reason, page: 'The item changed since the page was shown.' });
+    if (found.length !== 1) return changed('item file changed');
+    if ('fault' in found[0]) return changed(found[0].fault);
+    const file = found[0].bytes;
+    if (sha256(file) !== taken.plan.sha256) return changed('item file changed');
     const date = new Date(at);
     const time = localIsoTime(date, -date.getTimezoneOffset());
     const login = config.login;

@@ -169,6 +169,19 @@ describe('the confirm page', () => {
     expect(JSON.parse(board.log.at(-1)!).error).toContain('EACCES');
   });
 
+  it('logs the read error, not an edit, when the item file cannot be read at the tap', async () => {
+    const token = tokenOf((await confirm()).body);
+    const real = fs.openSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((...args: Parameters<typeof fs.openSync>) => {
+      if (String(args[0]).endsWith('/alpha-1.md')) {
+        throw Object.assign(new Error("EACCES: permission denied, open '/alpha-1.md'"), { code: 'EACCES' });
+      }
+      return real(...args);
+    });
+    board.clock.now += 1000;
+    await expectRefused(() => post(token), "EACCES: permission denied, open '/alpha-1.md'");
+  });
+
   it('refuses an item file over the size cap, and reads one at the cap', async () => {
     const cap = 256 * 1024;
     const big = item('Gap', 'Big') + 'x'.repeat(cap);
@@ -222,8 +235,7 @@ describe('the confirm page', () => {
     ];
     for (const reply of replies) {
       expect(reply.headers).toMatchObject({
-        'content-security-policy':
-          "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+        'content-security-policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
         'cross-origin-opener-policy': 'same-origin',
         'referrer-policy': 'same-origin',
       });
