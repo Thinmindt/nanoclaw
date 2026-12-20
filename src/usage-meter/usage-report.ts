@@ -39,59 +39,59 @@ function rowFrom(row: ReportRow | undefined, now: Date, windowMs: number): Row |
  * Builds the reading from named fields only: the session's cost, the extra-usage spend and the reply
  * text never reach it. Both times are `now`, the writer's clock, never a time from the reply. With no
  * current all-models week, or a session row that cannot be read, the reading is unavailable and
- * carries no number; a Fable row that is missing or cannot be read makes only Fable unavailable.
+ * carries no number; a Fable row that is missing or cannot be read makes only Fable unavailable. A
+ * reply of any shape the code does not expect throws inside the `try`, and reads as unavailable.
  */
 export function readingFromUsageReport(replyText: string, now: Date): Reading {
-  let events: ReplyEvent[];
+  const at = now.toISOString();
+  const unavailable = (claude_code_version: string): Reading => ({
+    status: 'unavailable',
+    unavailable_since: at,
+    read_at: at,
+    claude_code_version,
+    fable_used_percent: 'unavailable',
+  });
   try {
-    events = replyText
+    const events: ReplyEvent[] = replyText
       .split('\n')
       .filter(Boolean)
       .map((line) => JSON.parse(line));
-  } catch {
-    events = [];
-  }
-  // The init event is the one that carries the version.
-  const claude_code_version = events.find((event) => event.claude_code_version)?.claude_code_version ?? 'unknown';
-  const report = events.find((event) => event.usage_report)?.usage_report;
-  const rows = report?.rate_limits?.limits ?? [];
-  const at = now.toISOString();
+    // The init event is the one that carries the version.
+    const claude_code_version =
+      events.find((event) => typeof event.claude_code_version === 'string')?.claude_code_version ?? 'unknown';
+    const report = events.find((event) => event.usage_report)?.usage_report;
+    const rows = report?.rate_limits?.limits ?? [];
 
-  const sevenDay = rowFrom(
-    rows.find((row) => row.kind === 'weekly_all'),
-    now,
-    WEEK,
-  );
-  const fiveHour = rowFrom(
-    rows.find((row) => row.kind === 'session'),
-    now,
-    SESSION,
-  );
-  const fable = rowFrom(
-    rows.find((row) => row.kind === 'weekly_scoped' && row.scope?.model?.display_name === 'Fable'),
-    now,
-    WEEK,
-  );
-  if (sevenDay === null || sevenDay === 'absent' || fiveHour === null) {
+    const sevenDay = rowFrom(
+      rows.find((row) => row.kind === 'weekly_all'),
+      now,
+      WEEK,
+    );
+    const fiveHour = rowFrom(
+      rows.find((row) => row.kind === 'session'),
+      now,
+      SESSION,
+    );
+    const fable = rowFrom(
+      rows.find((row) => row.kind === 'weekly_scoped' && row.scope?.model?.display_name === 'Fable'),
+      now,
+      WEEK,
+    );
+    if (sevenDay === null || sevenDay === 'absent' || fiveHour === null) return unavailable(claude_code_version);
+    const fableKeys =
+      fable === null || fable === 'absent'
+        ? { fable_used_percent: 'unavailable' as const }
+        : { fable_used_percent: fable.used_percent, fable_resets_at: fable.resets_at };
     return {
-      status: 'unavailable',
-      unavailable_since: at,
+      status: 'ok',
+      numbers_as_of: at,
+      seven_day: sevenDay,
+      five_hour: fiveHour,
+      ...fableKeys,
       read_at: at,
       claude_code_version,
-      fable_used_percent: 'unavailable',
     };
+  } catch {
+    return unavailable('unknown');
   }
-  const fableKeys =
-    fable === null || fable === 'absent'
-      ? { fable_used_percent: 'unavailable' as const }
-      : { fable_used_percent: fable.used_percent, fable_resets_at: fable.resets_at };
-  return {
-    status: 'ok',
-    numbers_as_of: at,
-    seven_day: sevenDay,
-    five_hour: fiveHour,
-    ...fableKeys,
-    read_at: at,
-    claude_code_version,
-  };
 }
