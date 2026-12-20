@@ -304,14 +304,17 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     try {
       const issued = await inHome('a', async (server) => {
         const threadId = await startOrResumeCodexThread(server, undefined, { cwd: root });
-        // Bounded under the case's timeout: past that Bun skips the finally blocks, and the
-        // cases after this one would run in home A.
-        const completed = new Promise<void>((resolve, reject) => {
-          setTimeout(() => reject(new Error('no turn/completed within 30 s')), 30_000);
-          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve());
-        });
+        const completed = new Promise<void>((resolve) =>
+          server.notificationHandlers.push((n) => n.method === 'turn/completed' && resolve()),
+        );
         await startCodexTurn(server, { threadId, inputText: 'hello', cwd: root });
-        await completed;
+        // Each wait is bounded under the case's timeout (this one at 30 s, a request at 60 s): past
+        // it, or on a rejection nothing awaits yet, Bun moves on without the finally blocks, and
+        // the cases after this one run in another home.
+        await Promise.race([
+          completed,
+          new Promise((_, reject) => setTimeout(() => reject(new Error('no turn/completed within 30 s')), 30_000)),
+        ]);
         return threadId;
       });
       const resume = (server: AppServer) => startOrResumeCodexThread(server, issued, { cwd: root });
@@ -320,7 +323,7 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     } finally {
       process.env.HOME = home;
     }
-  }, 60_000);
+  }, 120_000);
 
   it('reads apps, plugins, browser and computer use and memory as off, image generation as on', () => {
     writeCodexConfigToml({});
