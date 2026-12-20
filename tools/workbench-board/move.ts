@@ -1,5 +1,5 @@
 /**
- * The board's one write, `/move`, as decisions: the confirm page the host
+ * The `/move` write, as decisions: the confirm page the host
  * renders from the item file, the token that binds a tap to the file as
  * shown, the checks a POST must pass, and the line it records. The checks
  * fail closed. No I/O here but the hash and the token's random bytes; the

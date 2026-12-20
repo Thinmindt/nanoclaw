@@ -13,9 +13,13 @@ only and is reached through Tailscale Serve on Windows, tailnet only.
 | `GET /plants`, `POST /plants/tap` | The plant page and its tap (below). |
 | `GET /board.css` | The stylesheet of the shell, the confirm pages and the plant page. |
 
-Every other path is 404, and every request is answered for the one Host `BOARD_HOST` only (421 otherwise).
-Every response carries `nosniff` and `no-store`, none sets a cookie, and each request logs one JSON line
-from its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`, and the reason when refused), never its body.
+Any other path is 404. A POST outside `/move` meets the plant tap's checks first, so it can get 403, 415,
+411 or 413 before the 404; `/site/` answers 405 to anything but GET, `/move` to anything but GET and POST,
+and OPTIONS is 405 everywhere. Every request is answered for the one Host `BOARD_HOST` only (421
+otherwise). Every response carries `nosniff` and `no-store`, none sets a cookie, and each request logs one
+JSON line from its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an
+`error` when the confirm page or a tap is refused, a `/site/` file cannot be read, or a read or write
+fails, and `request aborted` when the client leaves before the answer.
 
 ## The PM's site
 
@@ -37,10 +41,12 @@ load nothing from elsewhere. With `board-site` or its `index.html` missing, `/` 
 A card's link in the PM's site, `/move?item=<id>&to=<state>` with `target="_top"`, opens the confirm page
 in place of the board. The page shows the state the item moves to (and, for Agreed or ToDo, that the move
 is an approval), its current state, its id and its title, all read by the host from
-`projects/<project>/items/<id>.md`. The id must match `^[a-z0-9-]+-[0-9]+$` and name exactly one item
-file; the target must be one of the workbench states and not the current one. The title has control and
-bidirectional characters stripped and is cut at 120 characters. Otherwise the page says what is wrong
-and has no button.
+`projects/<project>/items/<id>.md`. The id must match `^[a-z0-9-]+-[0-9]+$` and name exactly one item file
+of at most 256 KiB; the target must be one of the workbench states and not the current one. The title has
+control and bidirectional characters stripped and is cut at 120 characters. Otherwise the page says what
+is wrong and has no button. A request that is not a page load (its `Sec-Fetch-Dest` present and not
+`document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
+out of the store.
 
 The page's button fades in over a second and posts a form holding only a token. The token is bound to
 the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
@@ -52,7 +58,7 @@ forgets them. A POST is refused, and the token spent whatever the reason, when:
 - `Sec-Fetch-Site` is present and not `same-origin`, or `Sec-Fetch-User` is not `?1`;
 - `Origin` is not exactly `https://<BOARD_HOST>`;
 - `Tailscale-User-Login` is not `BOARD_LOGIN`;
-- the item file changed by a byte since the page, or is gone;
+- the item file changed by a byte since the page, is gone, or cannot be read (the read error is logged);
 - 20 moves are already recorded today, by the host's local clock.
 
 The confirm page is sent with `Referrer-Policy: same-origin`, so the form's `Origin` is the board's own
