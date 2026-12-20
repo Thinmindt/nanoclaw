@@ -281,9 +281,10 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     }
   }, 60_000);
 
-  // Cavendish's restart path: a thread id its Codex home no longer has is stale, so the runner
-  // starts a new thread (STALE_THREAD_RE, through startOrResumeCodexThread), while one its home
-  // has resumes. The id is one Codex issued, for a thread that ran a turn.
+  // A Codex agent's restart path: a thread id its Codex home no longer has is stale, so the
+  // runner starts a new thread (STALE_THREAD_RE, through startOrResumeCodexThread), while one its
+  // home has resumes. The id is one Codex issued, for a thread that ran a turn: a thread with no
+  // turn has nothing in its home to resume.
   it('starts a new thread for an id a fresh Codex home does not have, and resumes it in its own', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-resume-'));
     const home = process.env.HOME;
