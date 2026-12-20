@@ -159,36 +159,34 @@ describe('plant route', () => {
     expect(fs.existsSync(path.join(plants, 'inbox.jsonl'))).toBe(false);
   });
 
-  it('refuses status.json, inbox.jsonl or plants/ as a link, and a FIFO named inbox.jsonl', async () => {
-    const plant = {
-      'status.json as a link': () => {
-        fs.rmSync(path.join(plants, 'status.json'));
-        fs.symlinkSync(path.join(elsewhere, 'status.json'), path.join(plants, 'status.json'));
-      },
-      'inbox.jsonl as a link': () => {
-        fs.rmSync(path.join(plants, 'inbox.jsonl'));
-        fs.symlinkSync(path.join(elsewhere, 'inbox.jsonl'), path.join(plants, 'inbox.jsonl'));
-      },
-      'plants/ as a link': () => {
-        fs.rmSync(plants, { recursive: true });
-        fs.symlinkSync(elsewhere, plants);
-      },
-      'a FIFO named inbox.jsonl': () => {
-        fs.rmSync(path.join(plants, 'inbox.jsonl'));
-        execFileSync('mkfifo', [path.join(plants, 'inbox.jsonl')]);
-      },
-    };
-    for (const [name, setUp] of Object.entries(plant)) {
-      fs.rmSync(path.join(anchor, 'agent-share'), { recursive: true });
-      fs.mkdirSync(plants, { recursive: true });
-      fs.writeFileSync(path.join(plants, 'status.json'), STATUS);
-      fs.writeFileSync(path.join(plants, 'inbox.jsonl'), '');
-      setUp();
-      expect((await tap()).status, name).toBe(500);
-      expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8'), name).toBe('');
-    }
-    // The page reads status.json the same way.
-    plant['status.json as a link']();
+  // Each case plants what a seat that can write agent-share could; none may lead the route out of plants/.
+  const planted: Record<string, () => void> = {
+    'status.json as a link': () => {
+      fs.rmSync(path.join(plants, 'status.json'));
+      fs.symlinkSync(path.join(elsewhere, 'status.json'), path.join(plants, 'status.json'));
+    },
+    'inbox.jsonl as a link': () => {
+      fs.rmSync(path.join(plants, 'inbox.jsonl'));
+      fs.symlinkSync(path.join(elsewhere, 'inbox.jsonl'), path.join(plants, 'inbox.jsonl'));
+    },
+    'plants/ as a link': () => {
+      fs.rmSync(plants, { recursive: true });
+      fs.symlinkSync(elsewhere, plants);
+    },
+    'a FIFO named inbox.jsonl': () => {
+      fs.rmSync(path.join(plants, 'inbox.jsonl'));
+      execFileSync('mkfifo', [path.join(plants, 'inbox.jsonl')]);
+    },
+  };
+
+  it.each(Object.keys(planted))('refuses a tap with %s, and appends nowhere', async (name) => {
+    planted[name]();
+    expect((await tap()).status).toBe(500);
+    expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8')).toBe('');
+  });
+
+  it('refuses the page with status.json as a link', async () => {
+    planted['status.json as a link']();
     expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
   });
 

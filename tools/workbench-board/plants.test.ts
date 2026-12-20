@@ -62,11 +62,26 @@ describe('plant page', () => {
 
   it('turns each offered tap into one line with only ts, plant, type, obs and src, stamped by the server', () => {
     const taps = [
-      [{ plant: 'pothos', type: 'water' }, { plant: 'pothos', type: 'water', obs: null }],
-      [{ plant: 'fern', type: 'check', obs: 'wet' }, { plant: 'fern', type: 'check', obs: 'wet' }],
-      [{ plant: 'fern', type: 'check', obs: 'bone_dry' }, { plant: 'fern', type: 'check', obs: 'bone_dry' }],
-      [{ plant: 'jars', type: 'refresh', obs: null }, { plant: 'jars', type: 'refresh', obs: null }],
-      [{ plant: 'house', type: 'photos' }, { plant: 'house', type: 'photos', obs: null }],
+      [
+        { plant: 'pothos', type: 'water' },
+        { plant: 'pothos', type: 'water', obs: null },
+      ],
+      [
+        { plant: 'fern', type: 'check', obs: 'wet' },
+        { plant: 'fern', type: 'check', obs: 'wet' },
+      ],
+      [
+        { plant: 'fern', type: 'check', obs: 'bone_dry' },
+        { plant: 'fern', type: 'check', obs: 'bone_dry' },
+      ],
+      [
+        { plant: 'jars', type: 'refresh', obs: null },
+        { plant: 'jars', type: 'refresh', obs: null },
+      ],
+      [
+        { plant: 'house', type: 'photos' },
+        { plant: 'house', type: 'photos', obs: null },
+      ],
     ];
     for (const [body, written] of taps) {
       const decision = decideTap(JSON.stringify(body), status, '', now);
