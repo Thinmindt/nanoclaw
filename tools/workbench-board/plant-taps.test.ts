@@ -19,14 +19,13 @@ beforeAll(async () => {
   await import('./plant-taps.js');
 });
 
-it("posts the button's tap with the page's own Origin kept, and shows the time it was recorded", async () => {
+it("posts the button's tap and shows the time it was recorded", async () => {
   const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ ts: '2026-12-19T16:20:05-08:00' }) }));
   vi.stubGlobal('fetch', fetch);
   await click();
   expect(fetch).toHaveBeenCalledWith('/plants/tap', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    referrerPolicy: 'same-origin',
     body: '{"plant":"pothos","type":"water"}',
   });
   expect(tapStatus.textContent).toBe('Recorded: Watered, Pothos, 16:20');

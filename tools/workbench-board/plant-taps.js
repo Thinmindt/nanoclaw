@@ -11,9 +11,6 @@ for (const button of document.querySelectorAll('button[data-type]')) {
       const reply = await fetch('/plants/tap', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        // Under the page's no-referrer policy the Fetch spec sends `Origin: null` on a same-origin POST
-        // (Chromium sends the origin anyway). same-origin keeps the page's Origin, which the server requires.
-        referrerPolicy: 'same-origin',
         body: JSON.stringify({ plant, type, obs }),
       });
       const answer = await reply.json();
