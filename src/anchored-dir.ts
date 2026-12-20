@@ -22,7 +22,7 @@ import fs from 'fs';
 
 import { isSafeAttachmentName } from './attachment-safety.js';
 
-const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_WRONLY } = fs.constants;
+const { O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_NOFOLLOW, O_NONBLOCK, O_RDONLY, O_RDWR, O_WRONLY } = fs.constants;
 
 /**
  * Caps the nested directories one recursive remove pins. The container picks
@@ -106,6 +106,24 @@ export class AnchoredDir {
   openReadFd(name: string): number {
     // O_NONBLOCK: opening a FIFO planted under this name must not stall the host.
     const fd = fs.openSync(this.entryPath(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    try {
+      if (!fs.fstatSync(fd).isFile()) throw new Error(`refusing '${name}': not a regular file`);
+    } catch (err) {
+      fs.closeSync(fd);
+      throw err;
+    }
+    return fd;
+  }
+
+  /**
+   * Open the existing regular file `name` to read it and append to it; never
+   * creates it. Throws if missing (ENOENT), a symlink, or not a file. Reading
+   * and appending through one descriptor touches one file, whatever is
+   * renamed in between.
+   */
+  openAppendFd(name: string): number {
+    // O_RDWR opens a FIFO planted under this name without waiting for a peer; the check below refuses it.
+    const fd = fs.openSync(this.entryPath(name), O_RDWR | O_APPEND | O_NOFOLLOW);
     try {
       if (!fs.fstatSync(fd).isFile()) throw new Error(`refusing '${name}': not a regular file`);
     } catch (err) {

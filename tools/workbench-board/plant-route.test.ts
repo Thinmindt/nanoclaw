@@ -1,0 +1,294 @@
+/**
+ * The plant page through the real server: the guard in front of its tap, and
+ * its confinement to `agent-share/plants/` below the anchor.
+ */
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createBoardServer } from './server.js';
+
+// A hook run with the tap's decision inputs, just before it returns: between the server's count of the inbox and its append.
+type DecideArgs = Parameters<typeof import('./plants.js').decideTap>;
+const between = vi.hoisted(() => ({ hook: undefined as ((...args: DecideArgs) => void) | undefined }));
+vi.mock('./plants.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./plants.js')>();
+  return {
+    ...actual,
+    decideTap: (...args: Parameters<typeof actual.decideTap>) => {
+      between.hook?.(...args);
+      return actual.decideTap(...args);
+    },
+  };
+});
+
+const HOST = 'board.example.ts.net:8444';
+const LOGIN = 'owner@example.com';
+const WRITE = {
+  host: HOST,
+  origin: `https://${HOST}`,
+  'tailscale-user-login': LOGIN,
+  'content-type': 'application/json',
+};
+const TAP = '{"plant":"pothos","type":"water"}';
+const STATUS = JSON.stringify({
+  plants: { pothos: { name: 'Pothos', last_water: '2026-12-08', due: '2026-12-19', confidence: 'rough' } },
+  chores: {},
+});
+
+let anchor: string;
+let plants: string;
+let elsewhere: string;
+/** The server's one log line per request. */
+let logged: string[];
+
+beforeEach(() => {
+  anchor = fs.mkdtempSync(path.join(os.tmpdir(), 'plants-'));
+  plants = path.join(anchor, 'agent-share', 'plants');
+  fs.mkdirSync(plants, { recursive: true });
+  fs.writeFileSync(path.join(plants, 'status.json'), STATUS);
+  fs.writeFileSync(path.join(plants, 'inbox.jsonl'), '');
+  // A neighbor the route must never reach, and a place a planted link could point to.
+  fs.mkdirSync(path.join(anchor, 'agent-share', 'pets'));
+  fs.writeFileSync(path.join(anchor, 'agent-share', 'pets', 'records.md'), 'private');
+  elsewhere = path.join(anchor, 'elsewhere');
+  fs.mkdirSync(elsewhere);
+  fs.writeFileSync(path.join(elsewhere, 'status.json'), STATUS);
+  fs.writeFileSync(path.join(elsewhere, 'inbox.jsonl'), '');
+  between.hook = undefined;
+  logged = [];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(anchor, { recursive: true, force: true });
+});
+
+interface Reply {
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}
+
+async function request(
+  method: string,
+  rawPath: string,
+  headers: Record<string, string>,
+  body?: string,
+  chunked = false,
+): Promise<Reply> {
+  const server = createBoardServer({
+    host: HOST,
+    workbench: anchor,
+    ownerName: 'the owner',
+    login: LOGIN,
+    plantsAnchor: anchor,
+    log: (line) => logged.push(line),
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  try {
+    return await new Promise<Reply>((resolve, reject) => {
+      const sent = {
+        ...headers,
+        ...(body !== undefined && !chunked ? { 'content-length': `${Buffer.byteLength(body)}` } : {}),
+      };
+      const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers: sent }, (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (chunk: string) => (text += chunk));
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
+      });
+      req.on('error', reject);
+      req.end(body);
+    });
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+}
+
+const inbox = () => fs.readFileSync(path.join(plants, 'inbox.jsonl'), 'utf8');
+const tap = (headers: Record<string, string> = WRITE, body = TAP) => request('POST', '/plants/tap', headers, body);
+
+describe('plant route', () => {
+  it('shows the cards and its script, and a tap appends one line and says when', async () => {
+    const page = await request('GET', '/plants', { host: HOST });
+    expect(page.status).toBe(200);
+    expect(page.body).toContain('<h3>Pothos</h3>');
+    expect(page.body).toContain('<script src="/plant-taps.js" defer></script>');
+    const script = await request('GET', '/plant-taps.js', { host: HOST });
+    expect(script.headers['content-type']).toBe('text/javascript; charset=utf-8');
+
+    const reply = await tap();
+    expect(reply.status).toBe(200);
+    const { ts } = JSON.parse(reply.body);
+    expect(inbox()).toBe(`${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`);
+  });
+
+  it('refuses a bad Origin with 403', async () => {
+    expect((await tap({ ...WRITE, origin: 'https://evil.example' })).status).toBe(403);
+    expect(inbox()).toBe('');
+  });
+
+  it('refuses a missing login with 403', async () => {
+    const { 'tailscale-user-login': _login, ...noLogin } = WRITE;
+    expect((await tap(noLogin)).status).toBe(403);
+    expect(inbox()).toBe('');
+  });
+
+  it('refuses OPTIONS, a body over the cap and a body with no Content-Length, and never sends a CORS header', async () => {
+    const replies = [
+      await request('OPTIONS', '/plants/tap', { ...WRITE, 'access-control-request-method': 'POST' }),
+      await tap(WRITE, JSON.stringify({ plant: 'pothos', type: 'water', pad: 'x'.repeat(300) })),
+      await request('POST', '/plants/tap', { ...WRITE, 'transfer-encoding': 'chunked' }, TAP, true),
+      await tap(),
+    ];
+    expect(replies.map((reply) => reply.status)).toEqual([405, 413, 411, 200]);
+    for (const reply of replies) {
+      expect(Object.keys(reply.headers).filter((name) => name.startsWith('access-control-'))).toEqual([]);
+    }
+    expect(inbox().split('\n').filter(Boolean)).toHaveLength(1);
+  });
+
+  it('appends nothing for a tap the page does not offer, or a write to any other path', async () => {
+    expect((await tap(WRITE, '{"plant":"pothos","type":"fertilize"}')).status).toBe(400);
+    expect((await request('POST', '/', WRITE, TAP)).status).toBe(404);
+    expect(inbox()).toBe('');
+  });
+
+  it('answers 500 with no agent-share/plants/, creates nothing, and logs why', async () => {
+    fs.rmSync(plants, { recursive: true });
+    expect((await tap()).status).toBe(500);
+    expect(fs.existsSync(plants)).toBe(false);
+    expect(JSON.parse(logged[0]).error).toBe(`no agent-share/plants folder below ${anchor}`);
+  });
+
+  it('refuses the tap and says so when inbox.jsonl does not exist, and does not create it', async () => {
+    fs.rmSync(path.join(plants, 'inbox.jsonl'));
+    const reply = await tap();
+    expect(reply.status).toBe(409);
+    expect(JSON.parse(reply.body).error).toBe('plants/inbox.jsonl does not exist, and this server never creates it');
+    expect(fs.existsSync(path.join(plants, 'inbox.jsonl'))).toBe(false);
+  });
+
+  // Each case plants what a seat that can write agent-share could; none may lead the route out of plants/.
+  const planted: Record<string, () => void> = {
+    'status.json as a link': () => {
+      fs.rmSync(path.join(plants, 'status.json'));
+      fs.symlinkSync(path.join(elsewhere, 'status.json'), path.join(plants, 'status.json'));
+    },
+    'inbox.jsonl as a link': () => {
+      fs.rmSync(path.join(plants, 'inbox.jsonl'));
+      fs.symlinkSync(path.join(elsewhere, 'inbox.jsonl'), path.join(plants, 'inbox.jsonl'));
+    },
+    'plants/ as a link': () => {
+      fs.rmSync(plants, { recursive: true });
+      fs.symlinkSync(elsewhere, plants);
+    },
+  };
+
+  it.each(Object.keys(planted))('refuses a tap with %s, and appends nowhere', async (name) => {
+    planted[name]();
+    expect((await tap()).status).toBe(500);
+    expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8')).toBe('');
+  });
+
+  // What a seat could do to inbox.jsonl after the server has counted today's taps and before it appends.
+  const swaps: Record<string, () => void> = {
+    removed: () => fs.rmSync(path.join(plants, 'inbox.jsonl')),
+    'replaced by a link': () => planted['inbox.jsonl as a link'](),
+  };
+
+  it.each(Object.keys(swaps))(
+    'never creates inbox.jsonl or follows a link to it when it is %s between the count and the append',
+    async (name) => {
+      between.hook = swaps[name];
+      await tap();
+      expect(fs.lstatSync(path.join(plants, 'inbox.jsonl'), { throwIfNoEntry: false })?.isFile() ?? false).toBe(false);
+      expect(fs.readFileSync(path.join(elsewhere, 'inbox.jsonl'), 'utf8')).toBe('');
+    },
+  );
+
+  it("takes a tap when the inbox is over 4 MiB, reading only the inbox's last 64 KiB", async () => {
+    const inboxPath = path.join(plants, 'inbox.jsonl');
+    const old = `${JSON.stringify({ ts: '2020-01-01T09:00:00-08:00', plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
+    fs.writeFileSync(inboxPath, old.repeat(Math.ceil((4 * 1024 * 1024) / old.length) + 1));
+    const before = fs.statSync(inboxPath).size;
+    let read = 0;
+    between.hook = (_body, _status, inbox) => (read = Buffer.byteLength(inbox));
+    const reply = await tap();
+    expect(read).toBe(64 * 1024);
+    expect(reply.status).toBe(200);
+    const { ts } = JSON.parse(reply.body);
+    const line = `${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`;
+    expect(fs.statSync(inboxPath).size).toBe(before + Buffer.byteLength(line));
+  });
+
+  it("stamps a tap with the server's own zone offset", async () => {
+    const zone = process.env.TZ;
+    process.env.TZ = 'Asia/Kolkata';
+    try {
+      const { ts } = JSON.parse((await tap()).body);
+      expect(ts).toMatch(/\+05:30$/);
+      expect(Math.abs(new Date(ts).getTime() - Date.now())).toBeLessThan(60_000);
+    } finally {
+      if (zone === undefined) delete process.env.TZ;
+      else process.env.TZ = zone;
+    }
+  });
+
+  it('refuses a status.json over 4 MiB', async () => {
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+  });
+
+  it('refuses the page with status.json as a link', async () => {
+    planted['status.json as a link']();
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+  });
+
+  it('closes every descriptor it opens, for the page, a tap, a refusal, an oversized file and a missing inbox', async () => {
+    const open = new Set<number>();
+    const openSync = fs.openSync;
+    const closeSync = fs.closeSync;
+    vi.spyOn(fs, 'openSync').mockImplementation((file, flags, mode) => {
+      const fd = openSync(file, flags, mode);
+      open.add(fd);
+      return fd;
+    });
+    vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+      open.delete(fd);
+      closeSync(fd);
+    });
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(200);
+    expect((await tap()).status).toBe(200);
+    expect((await tap(WRITE, '{"plant":"fern","type":"water"}')).status).toBe(400);
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
+    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    fs.writeFileSync(path.join(plants, 'status.json'), STATUS);
+    fs.rmSync(path.join(plants, 'inbox.jsonl'));
+    expect((await tap()).status).toBe(409);
+    expect(open).toEqual(new Set());
+  });
+
+  it('changes nothing in agent-share but plants/inbox.jsonl', async () => {
+    const snapshot = () =>
+      fs
+        .readdirSync(anchor, { recursive: true, withFileTypes: true })
+        .map((entry) => {
+          const file = path.join(entry.parentPath, entry.name);
+          const stat = fs.lstatSync(file);
+          return `${file} ${stat.size} ${stat.mtimeMs}`;
+        })
+        .sort();
+    const before = snapshot();
+    expect((await tap()).status).toBe(200);
+    const changed = snapshot().filter((line) => !before.includes(line));
+    expect(changed).toHaveLength(1);
+    expect(changed[0]).toContain(path.join(plants, 'inbox.jsonl'));
+  });
+});
