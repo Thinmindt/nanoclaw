@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'bun:test';
+import fs from 'fs';
+import path from 'path';
 
 import { runnerConfigFromRaw, sessionEffort } from './config.js';
 
@@ -8,6 +10,12 @@ describe('runner effort', () => {
     expect(sessionEffort(config, { effort: 'high' })).toBe('high');
     expect(sessionEffort(config, {})).toBe('medium');
     expect(sessionEffort(config, null)).toBe('medium');
+  });
+
+  // main() can't be driven in-process (memory/scaffold.wiring.test.ts), so the hand-off is checked in its source.
+  it("main() hands the session's effort to the provider", () => {
+    const indexSrc = fs.readFileSync(path.join(import.meta.dir, 'index.ts'), 'utf-8');
+    expect(indexSrc).toContain('effort: sessionEffort(config, context),');
   });
 });
 
