@@ -267,10 +267,12 @@ describe('a person whose message the sweep kills', () => {
 
   it('a host system line on the agent channel, with no source session, tells nobody', async () => {
     claimed({ channelType: 'agent', platformId: AG, content: { sender: 'system', text: 'create_agent failed' } });
+    const warn = vi.spyOn(log, 'warn').mockImplementation(() => {});
 
     await reconcileSession(SESS);
 
     expect(deliver).not.toHaveBeenCalled();
+    expect(warnings(warn, NOT_SENT)).toEqual([]);
     expect(notices(AG, SESS)).toHaveLength(1);
   });
 
