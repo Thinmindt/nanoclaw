@@ -70,6 +70,9 @@ export function recordTap(anchor: string, body: string, now: Date): { status: nu
       const tail = readAt(fd, Math.max(0, size - INBOX_TAIL), Math.min(size, INBOX_TAIL));
       const decision = decideTap(body, status, tail, ts);
       if ('error' in decision) return { status: decision.status, reply: { error: decision.error } };
+      // A failed write is not taken back. Truncating to the size read above could cut a line another writer
+      // appended in between. A tap line is one write of under 256 bytes to a local file, so only a full disk
+      // or a signal can cut it short; the page then says "not recorded", and page.py folds or skips what landed.
       fs.writeFileSync(fd, decision.line);
       return { status: 200, reply: { ts: decision.ts } };
     } finally {
