@@ -26,6 +26,7 @@ import { createAgentGroup, closeDb, initTestDb, runMigrations } from '../../db/i
 import { ensureContainerConfig } from '../../db/container-configs.js';
 import { createSession, getSession } from '../../db/sessions.js';
 import { initSessionFolder } from '../../session-manager.js';
+import { createScheduledTask, prepareScheduledTask } from './create.js';
 import { parseTaskEffort, runEffort, taskRunEffort } from './task-effort.js';
 
 const agent: CallerContext = { caller: 'agent', agentGroupId: 'ag-1', sessionId: 'chat-1', messagingGroupId: 'mg-1' };
@@ -37,8 +38,8 @@ async function run(command: string, args: Record<string, unknown>, ctx = agent) 
   return resp.data as Record<string, unknown>;
 }
 
-async function createTask(effort?: string) {
-  return run('tasks-create', { name: 'nightly', prompt: 'x', recurrence: '0 1 * * *', ...(effort ? { effort } : {}) });
+async function createTask(effort: string) {
+  return run('tasks-create', { name: 'nightly', prompt: 'x', recurrence: '0 1 * * *', effort });
 }
 
 async function startedEffort(sessionId: unknown) {
@@ -94,12 +95,23 @@ describe('a task with its own effort', () => {
     expect(runLog(task.series_id)).toContain("Container started at effort high, the task's own.");
   });
 
-  it('cleared, runs at the seat effort: no override reaches the container', async () => {
-    const task = await createTask('high');
-    await run('tasks-update', { id: task.series_id, effort: 'none' });
+  it('without one, or cleared, runs at the seat effort: no override reaches the container', async () => {
+    // As a template stamps it, and as every task made before efforts existed: no effort key at all.
+    const plain = await createScheduledTask(
+      'ag-1',
+      prepareScheduledTask({ name: 'stamped', prompt: 'x', recurrence: '0 1 * * *', timezone: 'UTC' }),
+    );
+    expect((await run('tasks-get', { id: plain.row.seriesId })).effort).toBeNull();
+    expect(await startedEffort(plain.session.id)).toBeUndefined();
 
-    expect((await run('tasks-get', { id: task.series_id })).effort).toBeNull();
-    expect(await startedEffort(task.session_id)).toBeUndefined();
+    const cleared = await createTask('high');
+    await run('tasks-update', { id: cleared.series_id, effort: 'none' });
+    expect((await run('tasks-get', { id: cleared.series_id })).effort).toBeNull();
+    expect(await startedEffort(cleared.session_id)).toBeUndefined();
+  });
+
+  it('a chat session gets no override', async () => {
+    expect(await startedEffort('chat-1')).toBeUndefined();
   });
 
   it('is refused above the ceiling the operator set, and a lowered ceiling holds an older task', async () => {

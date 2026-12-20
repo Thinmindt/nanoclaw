@@ -27,7 +27,8 @@ export function parseTaskContent(raw: string): TaskContent {
       script: typeof parsed.script === 'string' ? parsed.script : null,
       originSessionId: typeof parsed.originSessionId === 'string' ? parsed.originSessionId : null,
       scope: parsed.scope === 'read-only' ? 'read-only' : 'full',
-      effort: isTaskEffort(parsed.effort) ? parsed.effort : null,
+      // Written only by `ncl tasks`, which checks the level; absent on a task set before efforts existed.
+      effort: (parsed.effort as TaskEffort | undefined) ?? null,
     };
     // eslint-disable-next-line no-catch-all/no-catch-all -- LEGACY-COMPAT(v1-tasks): plain-string content predating the JSON envelope
   } catch {

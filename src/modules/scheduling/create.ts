@@ -155,7 +155,7 @@ export async function createScheduledTask(
         originSessionId: options?.originSessionId ?? null,
         // Carried by every occurrence: a recurrence re-arm and `tasks run` copy the content whole.
         scope: options?.scope ?? 'full',
-        effort: options?.effort ?? null,
+        effort: options?.effort,
       }),
       status: options?.status ?? 'pending',
     });

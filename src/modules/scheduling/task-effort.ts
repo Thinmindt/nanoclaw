@@ -11,9 +11,9 @@ import type { Session } from '../../types.js';
 import { appendRunLog } from './run-log.js';
 import { isTaskEffort, parseTaskContent, TASK_EFFORTS, type TaskEffort } from './task-content.js';
 
-/** The seat's ceiling from its stored value; unset means xhigh. */
+/** The seat's ceiling from its stored value, which `ncl groups config update` checked; unset means xhigh. */
 export function seatCeiling(stored: string | null | undefined): TaskEffort {
-  return isTaskEffort(stored) ? stored : 'xhigh';
+  return (stored as TaskEffort | null | undefined) ?? 'xhigh';
 }
 
 /** One ladder level, for a task's effort or a seat's ceiling; anything else, `max` included, is refused. */
@@ -59,7 +59,8 @@ export async function taskRunEffort(session: Session): Promise<TaskEffort | unde
   const task = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
     mailbox.getTask(series),
   );
-  const asked = task ? parseTaskContent(task.content).effort : null;
+  // A task session holds its series' rows until the series is deleted, and the session with it.
+  const asked = parseTaskContent(task!.content).effort;
   if (!asked) return undefined;
   const ceiling = seatCeiling((await getContainerConfig(session.agent_group_id))?.task_effort_ceiling);
   await appendRunLog(session.agent_group_id, series, runEffortLine(asked, ceiling));

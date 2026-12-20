@@ -104,7 +104,7 @@ function presentConfig(row: ContainerConfigRow): Record<string, unknown> {
     additional_mounts: JSON.parse(row.additional_mounts),
     cli_scope: row.cli_scope,
     timezone: row.timezone,
-    task_effort_ceiling: row.task_effort_ceiling ?? null,
+    task_effort_ceiling: row.task_effort_ceiling,
     updated_at: row.updated_at,
   };
 }
