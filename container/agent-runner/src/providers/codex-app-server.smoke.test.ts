@@ -50,16 +50,7 @@ async function hooksRunAtFirstTurn(): Promise<string[]> {
 // The workflow runs this file twice: on the image as built, which pins these switches off
 // (codex-requirements.toml), and with codex-requirements.control.toml mounted over the pin.
 const control = Boolean(process.env.CODEX_SMOKE_CONTROL);
-const PINNED = [
-  'apps',
-  'plugins',
-  'remote_plugin',
-  'browser_use',
-  'browser_use_full_cdp_access',
-  'browser_use_external',
-  'computer_use',
-  'memories',
-];
+const PINNED = readPinnedSwitches();
 // A value the runner's own config sets to 32768, so 31337 reads back only from a planted file.
 const MARKER = 'project_doc_max_bytes = 31337';
 // Where Codex calls the ChatGPT apps server, under chatgpt_base_url.
@@ -363,6 +354,18 @@ async function firstModelRequest(plan: string | undefined): Promise<string> {
     expect(read.marker).toBe(31337);
     expect(read.enabled.apps).toBe(control);
   }, 60_000);
+
+  // The schema the contract test checks the runner's requests against
+  // (codex-app-server.contract.test.ts) is the one this Codex generates.
+  it('generates the committed app-server schema', () => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-schema-'));
+    execFileSync('codex', ['app-server', 'generate-json-schema', '--experimental', '-o', out]);
+    const root = path.join(import.meta.dir, 'codex-app-server-schema');
+    const [version] = fs.readdirSync(root);
+    expect(fs.readFileSync(path.join(out, 'ClientRequest.json'), 'utf8')).toBe(
+      fs.readFileSync(path.join(root, version, 'ClientRequest.json'), 'utf8'),
+    );
+  });
 
   // The pins come from the source requirements file, not /etc/codex: the control run mounts
   // a file there that pins nothing, and both runs must agree.

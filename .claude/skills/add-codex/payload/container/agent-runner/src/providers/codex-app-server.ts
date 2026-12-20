@@ -295,7 +295,6 @@ export async function startOrResumeCodexThread(
     baseInstructions: params.baseInstructions,
     developerInstructions: params.developerInstructions,
     personality: params.personality ?? codexTone.default,
-    persistExtendedHistory: false,
   };
 
   if (threadId) {
@@ -515,6 +514,15 @@ export function renderCodexConfigToml(plan: CodexConfigPlan): string {
   lines.push('browser_use_external = false');
   lines.push('browser_use_full_cdp_access = false');
   lines.push('computer_use = false');
+  // Codex's self-update, on by default at 0.179.0: the image pins the version.
+  lines.push('daemon_updates = false');
+  // The rest of the operator's review of 0.179.0's switches; each reason is beside its pin
+  // in codex-requirements.toml.
+  lines.push('external_agent_memory_import = false');
+  lines.push('omit_skill_descriptions = false');
+  lines.push('config_tools = false');
+  lines.push('chatgpt_account_switching = false');
+  lines.push('statsig_gates = false');
   lines.push('');
   lines.push('[memories]');
   lines.push(`use_memories = ${plan.memory.useMemories}`);

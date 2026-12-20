@@ -58,6 +58,8 @@ payload/container/agent-runner/src/providers/codex-app-server.test.ts -> contain
 payload/container/agent-runner/src/providers/codex-contract-parity.test.ts -> container/agent-runner/src/providers/codex-contract-parity.test.ts
 payload/container/agent-runner/src/providers/codex.conformance.test.ts -> container/agent-runner/src/providers/codex.conformance.test.ts
 payload/container/agent-runner/src/providers/codex-cli-tools.test.ts -> container/agent-runner/src/providers/codex-cli-tools.test.ts
+payload/container/agent-runner/src/providers/codex-app-server.contract.test.ts -> container/agent-runner/src/providers/codex-app-server.contract.test.ts
+payload/container/agent-runner/src/providers/codex-app-server-schema/0.179.0/ClientRequest.json -> container/agent-runner/src/providers/codex-app-server-schema/0.179.0/ClientRequest.json
 payload/container/agent-runner/src/provider-contracts/codex.ts -> container/agent-runner/src/provider-contracts/codex.ts
 payload/setup/providers/codex-registration.test.ts -> setup/providers/codex-registration.test.ts
 payload/container/AGENTS.md -> container/AGENTS.md
@@ -78,6 +80,13 @@ files as a fresh one. An install that kept older Codex files keeps the copy they
 grep -qsF ./exchange-archive.js container/agent-runner/src/providers/codex.ts || grep -qsF providers/exchange-archive.js container/agent-runner/src/provider-contracts/codex.ts || rm -f container/agent-runner/src/providers/exchange-archive.ts container/agent-runner/src/providers/exchange-archive.test.ts
 ```
 
+The app-server schema folder is named for the pinned Codex version and moves with the pin (step 3).
+A refresh removes any other version's folder, so one schema is left.
+
+```nc:run effect:refresh
+for d in container/agent-runner/src/providers/codex-app-server-schema/*/; do [ "$d" = container/agent-runner/src/providers/codex-app-server-schema/0.179.0/ ] || rm -rf "$d"; done
+```
+
 ### Managed hook and requirements files
 
 This fork's runtime runs Codex without `--dangerously-bypass-hook-trust`, so it runs only managed
@@ -87,8 +96,9 @@ A hook the agent writes in its Codex home or its workspace stays untrusted and n
 Web search is off the same way: `codex-requirements.toml`, installed root-owned at
 `/etc/codex/requirements.toml`, allows only the `disabled` mode, so Codex refuses any mode the
 agent's own `config.toml` asks for. Web search runs on OpenAI's side, where the egress gateway
-never sees the query. The same file pins off the eight feature switches the runner writes off
-(apps, plugins, remote plugins, the three browser-use switches, computer use and native memory),
+never sees the query. The same file pins off the fourteen feature switches the runner writes off
+(apps, plugins, remote plugins, the three browser-use switches, computer use, native memory,
+Codex's self-update, and five more from the review of 0.179.0, each with its reason there),
 so a config file the agent writes cannot turn one back on; for a project config file the smoke
 test shows Codex holding the switch off, with no warning. A unit test fails when the pin and the runner's
 values differ, and a change to the pin takes an image rebuild. `codex-requirements.control.toml`
@@ -141,10 +151,15 @@ import './codex.js';
 The agent's global Node CLIs install from `container/cli-tools.json` (a json-merge seam), not hand-edited Dockerfile layers. Add Codex by appending one entry — idempotent on `name`, so a re-run is a no-op. `@openai/codex` has no native postinstall, so no `onlyBuilt`. The Dockerfile already installs every manifest entry via pinned `pnpm install -g`; no Dockerfile edit is needed.
 
 ```nc:json-merge into:container/cli-tools.json key:name
-{ "name": "@openai/codex", "version": "0.169.0" }
+{ "name": "@openai/codex", "version": "0.179.0" }
 ```
 
-The version (`0.169.0`) is the canonical pin — this SKILL.md is the source of truth.
+The version (`0.179.0`) is the canonical pin — this SKILL.md is the source of truth.
+Moving it also moves the schema folder in step 1's `nc:copy` and refresh lines: regenerate the
+schema from the new image, as `codex-app-server.contract.test.ts` says.
+This fork pins above upstream on purpose (0.179.0 against upstream's 0.177.1): on an upstream pull,
+keep the higher pin. A lower pin is a Codex downgrade onto Codex homes a newer version has written,
+so copy each Codex group's `.codex-shared` folder before it.
 Codex 0.156.0 and later look up the login's workspace id before any model request, so a ChatGPT login needs the credential gateway skill from the same NanoClaw release, which puts that id in the agent's stand-in login. `/update-nanoclaw` refreshes both together; do not refresh this skill alone on an older gateway.
 
 The memory hook goes into the image as a managed hook, and the requirements file beside it. `/etc/codex` is root-owned, so the agent cannot change either.

@@ -143,7 +143,7 @@ describe('offerCodexFailureAssist', () => {
       fs.mkdirSync(path.join(home, '.codex'));
       fs.writeFileSync(path.join(home, '.codex', 'auth.json'), '{}');
       vi.stubEnv('HOME', home);
-      mockSpawnSync.mockReturnValue({ status: 0, stdout: 'codex-cli 0.169.0' });
+      mockSpawnSync.mockReturnValue({ status: 0, stdout: 'codex-cli 0.179.0' });
       mockConfirm.mockResolvedValue(true);
       mockSpawn.mockImplementation(() => {
         const child = new EventEmitter();
