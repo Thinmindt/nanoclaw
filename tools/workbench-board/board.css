@@ -39,14 +39,26 @@ body {
   color: #6b6b66;
 }
 
-/* The button fades in over the second the server refuses a tap in. */
+/*
+ * The button fades in over the second the server refuses a tap in, and takes no tap until it has: the
+ * server times a tap when it arrives, and one held up on its way would pass that check.
+ */
 .confirm {
   padding: 12px 20px;
   border: 1px solid #a8a29e;
   border-radius: 6px;
   background: #fff;
   font: inherit;
-  animation: fade-in 1s;
+  animation:
+    fade-in 1s,
+    arm 1s;
+}
+
+@keyframes arm {
+  from,
+  to {
+    pointer-events: none;
+  }
 }
 
 @keyframes fade-in {

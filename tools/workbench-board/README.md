@@ -50,7 +50,8 @@ is wrong and has no button. A request that is not a page load (its `Sec-Fetch-De
 `document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
 out of the store.
 
-The page's button fades in over a second and posts a form holding only a token. The token is bound to
+The page's button fades in over a second, takes no tap until it has (the server times a tap when it
+arrives, and one held up on its way would pass that check), and posts a form holding only a token. The token is bound to
 the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
 forgets them. A POST is refused, and the token spent whatever the reason, when:
 

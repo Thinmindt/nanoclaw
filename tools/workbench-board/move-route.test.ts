@@ -216,13 +216,14 @@ describe('the confirm page', () => {
     expect(reply.body).not.toContain('<form');
   });
 
-  it('posts a form whose only field is the token, on a button that fades in over a second', async () => {
+  it('posts a form whose only field is the token, on a button that fades in over a second and takes no tap till then', async () => {
     const page = (await confirm()).body;
     const form = /<form method="post" action="\/move">(.*?)<\/form>/.exec(page)![1];
     expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token']);
     expect(form).toContain('<button class="confirm" type="submit">');
     const css = fs.readFileSync(path.join(import.meta.dirname, 'board.css'), 'utf8');
-    expect(css).toMatch(/\.confirm \{[^}]*animation: fade-in 1s;/);
+    expect(css).toMatch(/\.confirm \{[^}]*animation:\s*fade-in 1s,\s*arm 1s;/);
+    expect(css).toMatch(/@keyframes arm \{\s*from,\s*to \{\s*pointer-events: none;\s*\}\s*\}/);
   });
 
   it('carries its own headers on every response, refusals and the recorded page included', async () => {
