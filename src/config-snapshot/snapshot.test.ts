@@ -76,7 +76,7 @@ const RULE = {
       secretId: 'sec-1',
       secretScope: null,
     },
-    // A connection on a rule not named "Equipment access" is no grant.
+    // A connection on a rule the gateway did not write (source "api") is no grant.
     { kind: 'connection', connectionId: 'conn-9', tools: [] },
   ],
   createdAt: '2026-11-01T00:00:00.000Z',
