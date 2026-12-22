@@ -1,0 +1,8 @@
+diff --git a/src/dev-copy-broken.ts b/src/dev-copy-broken.ts
+new file mode 100644
+index 00000000..bb4197df
+--- /dev/null
++++ b/src/dev-copy-broken.ts
+@@ -0,0 +1,2 @@
++// Broken on purpose by the dev-copy check: this commit does not build.
++export const broken: number = 'not a number';
