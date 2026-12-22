@@ -29,6 +29,11 @@ describe('stub model', () => {
     expect(decide(turn(text))).toEqual(reply);
   });
 
+  it('reads the sender from the newest message tag, not from instructions that quote from=', () => {
+    const text = 'Every inbound tag carries a from="<name>" attribute.\n<message id="2" from="term" sender="cli">dev-copy ping a1</message>';
+    expect(decide(turn(text))).toEqual({ text: '<message to="term">dev-copy pong a1</message>' });
+  });
+
   it('ends the turn once a tool has answered', () => {
     const body = { messages: [{ role: 'user', content: [{ type: 'tool_result', content: 'Message sent' }] }] };
     expect(decide(body)).toEqual({ text: '<internal>sent</internal>' });

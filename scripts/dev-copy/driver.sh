@@ -43,7 +43,7 @@ fail() {
     "$logs/stub-requests.jsonl" 2>/dev/null | tail -n 6 || true
   echo "--- containers"
   docker ps -a --format '{{.Names}} {{.Status}}' || true
-  for c in $(docker ps -aq --filter name=nanoclaw-v2- || true); do
+  for c in $(docker ps -aq --filter name=-sess- || true); do
     echo "--- last lines of agent container $c"
     docker logs --tail 40 "$c" 2>&1 || true
   done

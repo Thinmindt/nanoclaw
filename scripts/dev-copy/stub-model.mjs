@@ -22,15 +22,16 @@ export function decide(body) {
   const blocks = typeof turn?.content === 'string' ? [{ type: 'text', text: turn.content }] : (turn?.content ?? []);
   if (blocks.some((b) => b.type === 'tool_result')) return { text: '<internal>sent</internal>' };
   const user = blocks.map((b) => b.text ?? '').join('\n');
-  const from = user.match(/from="([^"]+)"/)?.[1];
+  // The newest inbound message; instructions around it may quote `from="name"` too.
+  const [, from, text = ''] = [...user.matchAll(/<message [^>]*from="([^"]+)"[^>]*>([^<]*)<\/message>/g)].at(-1) ?? [];
   let m;
-  if ((m = user.match(/dev-copy answer (\w+) reply=([\w.-]+)/))) return say(m[2], `dev-copy relayed ${m[1]}`);
-  if ((m = user.match(/dev-copy question (\w+) reply=([\w.-]+)/))) return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
-  if ((m = user.match(/dev-copy ask ([\w.-]+) (\w+)/))) return say(m[1], `dev-copy question ${m[2]} reply=${from}`);
+  if ((m = text.match(/^dev-copy answer (\w+) reply=([\w.-]+)$/))) return say(m[2], `dev-copy relayed ${m[1]}`);
+  if ((m = text.match(/^dev-copy question (\w+) reply=([\w.-]+)$/))) return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
+  if ((m = text.match(/^dev-copy ask ([\w.-]+) (\w+)$/))) return say(m[1], `dev-copy question ${m[2]} reply=${from}`);
+  if ((m = text.match(/^dev-copy ping (\w+)$/))) return say(from, `dev-copy pong ${m[1]}`);
   if ((m = user.match(/dev-copy task (\w+) to=([\w.-]+)/))) {
     return { tool: { name: 'mcp__nanoclaw__send_message', input: { to: m[2], text: `dev-copy task fired ${m[1]}` } } };
   }
-  if ((m = user.match(/dev-copy ping (\w+)/))) return say(from, `dev-copy pong ${m[1]}`);
   return { text: '<internal>no rule matched</internal>' };
 }
 
