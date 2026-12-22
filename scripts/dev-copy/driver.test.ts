@@ -56,11 +56,13 @@ describe('driver failure report', () => {
     const result = drive((remote) => {
       const repo = path.join(path.dirname(remote), 'repo');
       git('init', '-q', repo);
-      git('-C', repo, 'commit', '-q', '--allow-empty', '-m', 'no build script');
+      fs.writeFileSync(path.join(repo, 'package.json'), '{');
+      git('-C', repo, 'add', 'package.json');
+      git('-C', repo, 'commit', '-q', '-m', 'a package.json no install can read');
       git('-C', repo, 'push', '-q', remote, 'HEAD:refs/heads/main');
       return git('-C', repo, 'rev-parse', 'HEAD');
     });
-    const verdict = /^VERDICT: fail at build: pnpm run build exited \d+$/m;
+    const verdict = /^VERDICT: fail at install: pnpm install --frozen-lockfile exited \d+$/m;
     expect(result.status).toBe(1);
     expect(result.stdout).toMatch(verdict);
     expect(result.verdict).toMatch(verdict);
