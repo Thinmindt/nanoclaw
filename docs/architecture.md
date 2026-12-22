@@ -850,9 +850,11 @@ When the host delivers a messages_out row with `operation: 'ask_question'`:
 When a Chat SDK `ActionEvent` (button click) arrives:
 1. Bridge extracts `actionId` from the event
 2. Host looks up `pending_questions` by `question_id` (derived from actionId — the bridge maintains the mapping)
-3. Host finds the target session, writes a messages_in row with `questionId` + `selectedOption`
-4. Host deletes the `pending_questions` row
-5. Agent-runner picks up the messages_in row, matches to the pending tool call, returns the selection
+3. Host looks in the target session's `processing_ack` for the answer's id, `qr-<question_id>`. If it is there, the tool stopped waiting: the host deletes the `pending_questions` row, stores nothing, and the card says "No longer available"
+4. Otherwise the host writes a messages_in row (`kind: 'system'`, that id) with `questionId` + `selectedOption`, and deletes the `pending_questions` row. It does not wake the container: a tool still waiting is in a running one
+5. The waiting tool finds the messages_in row by its `questionId` and returns the selection. The poll loop never reads `system` rows, and the host never counts one as due
+
+The runner marks `qr-<question_id>` done in `processing_ack` when the tool uses the answer or gives up, and at container start and at a query's end for the questions whose tool died with it. If the container died and no new one has started, a tap still shows as answered and nothing reads it.
 
 This avoids scanning session DBs. The central DB is the routing lookup — same pattern as message routing.
 
@@ -886,7 +888,7 @@ All IO goes through the session DB. No stdin, no stdout markers, no IPC files.
 
 ### Poll Loop
 
-1. Query `inbound.db` (read-only) for `messages_in WHERE status = 'pending' AND (process_after IS NULL OR process_after <= now())`, skipping any id already in `processing_ack`
+1. Query `inbound.db` (read-only) for `messages_in WHERE status = 'pending' AND kind != 'system' AND (process_after IS NULL OR process_after <= now())`, skipping any id already in `processing_ack`
 2. If rows found: upsert `processing_ack` rows with `status = 'processing'` in `outbound.db` (the container can't write `messages_in`)
 3. Batch messages into a single prompt (strip routing fields, format by kind)
 4. Push into the provider's input stream
@@ -902,9 +904,9 @@ Agent-runner strips routing fields (`platform_id`, `channel_type`, `thread_id`) 
 - **`chat-sdk`** — extract text, author, attachments from serialized message; same `<message>` element
 - **`task`** — run the pre-script if present, then format as `<task from="…" time="…" current_time="…">` (script output first).
 - **`webhook`** — format as a `<webhook source="…" event="…">` element wrapping the JSON payload
-- **`system`** — host action results, formatted as `<system_response action="…" status="…">`, not chat
+- **`system`** — an answer to a tool that waits for it; the poll loop never reads one into a prompt (the formatter would render it as `<system_response action="…" status="…">`)
 
-Mixed batches (e.g., a chat message + a system result both pending) are combined into one prompt with clear delimiters.
+Mixed batches (e.g., a chat message + a task both pending) are combined into one prompt with clear delimiters.
 
 ### MCP Tools
 

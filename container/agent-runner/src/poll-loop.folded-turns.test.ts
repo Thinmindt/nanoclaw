@@ -405,7 +405,8 @@ function failAck(status: string, n = 1) {
   const mark = operations.markMessages.bind(operations);
   let writes = 0;
   return spyOn(operations, 'markMessages').mockImplementation((ids, to) => {
-    if (to === status && ++writes === n) throw new Error('database is locked');
+    // Marking no ids writes nothing.
+    if (ids.length > 0 && to === status && ++writes === n) throw new Error('database is locked');
     return mark(ids, to);
   });
 }

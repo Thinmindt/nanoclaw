@@ -39,6 +39,7 @@ export function sqliteGetPendingMessages(
       .prepare(
         `SELECT * FROM messages_in
          WHERE status = 'pending'
+           AND kind != 'system'
            AND (process_after IS NULL OR datetime(process_after) <= datetime('now'))
            ${onWakeFilter}
          ORDER BY seq ASC`,

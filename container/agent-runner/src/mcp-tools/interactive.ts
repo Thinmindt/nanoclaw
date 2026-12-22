@@ -7,7 +7,7 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { findQuestionResponse, markCompleted } from '../db/messages-in.js';
+import { findQuestionResponse, getMessageIn, markCompleted, questionAnswerId } from '../db/messages-in.js';
 import { getDeliveryStatus, writeMessageOut } from '../db/messages-out.js';
 import { getSessionRouting, resolveDestinationThread } from '../db/session-routing.js';
 import { getCurrentReplyRoute } from '../db/session-state.js';
@@ -155,6 +155,19 @@ function err(text: string) {
 /** Same as MAX_CARD_QUESTION_LENGTH in the host's src/channels/ask-question.ts. */
 export const MAX_CARD_QUESTION_LENGTH = 2000;
 
+/**
+ * Stop waiting for an answer. The mark goes first: the host refuses a tap once it
+ * is there, so an answer stored before it is still found by this last look
+ * (findQuestionResponse would skip the marked row).
+ */
+function giveUp(questionId: string, reason: string) {
+  const answerId = questionAnswerId(questionId);
+  markCompleted([answerId]);
+  const answer = getMessageIn(answerId);
+  log(`ask_user_question gave up${answer ? ', answered at the last moment' : ''}: ${questionId} (${reason})`);
+  return answer ? ok(JSON.parse(answer.content).selectedOption) : err(reason);
+}
+
 export const askUserQuestion: McpToolDefinition = {
   tool: {
     name: 'ask_user_question',
@@ -241,7 +254,6 @@ export const askUserQuestion: McpToolDefinition = {
     // Poll for response in inbound.db (host writes the response there)
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
-      if (context?.signal.aborted) return err('Question cancelled');
       // Read the delivery outcome before the answer, so an answer that lands
       // between the two reads still wins.
       const deliveryFailed = getDeliveryStatus(questionId) === 'failed';
@@ -258,8 +270,8 @@ export const askUserQuestion: McpToolDefinition = {
 
       // The host gave up delivering the card: stop waiting for an answer.
       if (deliveryFailed) {
-        log(`ask_user_question undeliverable: ${questionId}`);
-        return err(
+        return giveUp(
+          questionId,
           'The question card could not be delivered, so no answer will be collected. Shorten the title, question or option labels, or ask in a plain message.',
         );
       }
@@ -267,13 +279,12 @@ export const askUserQuestion: McpToolDefinition = {
       try {
         await sleep(1000, undefined, { signal: context?.signal });
       } catch (error) {
-        if (context?.signal.aborted) return err('Question cancelled');
+        if (context?.signal.aborted) return giveUp(questionId, 'Question cancelled');
         throw error;
       }
     }
 
-    log(`ask_user_question timeout: ${questionId}`);
-    return err(`Question timed out after ${timeout / 1000}s`);
+    return giveUp(questionId, `Question timed out after ${timeout / 1000}s`);
   },
 };
 

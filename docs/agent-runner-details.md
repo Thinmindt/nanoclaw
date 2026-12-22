@@ -501,7 +501,7 @@ themselves are never shown.
   <webhook from="github" source="github" event="pull_request">{"action": "opened", …}</webhook>
   ```
 
-- **`system`** — host action result, rendered as `<system_response>`:
+- **`system`** — an answer to a tool that waits for it. The poll loop never reads one into a prompt; the formatter would render it as `<system_response>`:
   ```xml
   <system_response from="host" action="create_agent" status="success">{"agent_group_id": "ag-456"}</system_response>
   ```
@@ -688,7 +688,7 @@ Implementation:
 2. Write a `messages_out` row with `kind: 'chat-sdk'` and content `{ type: 'ask_question', questionId, title, question, options }`
 3. Poll `inbound.db` (read-only) for a pending `messages_in` row whose content carries the matching `questionId` (`findQuestionResponse`), skipping any already in `processing_ack`
 4. When found, `markCompleted` the response row (a `processing_ack` write in `outbound.db`) and return its `selectedOption` as the tool result
-5. If the deadline passes, return a timeout error as the tool result
+5. If the deadline passes, the call is cancelled or the host could not post the card, mark `qr-<questionId>` completed, so the host answers a later tap with "No longer available"; then look for the answer once more by that id, and return it if it is there, else an error saying which of the three happened
 
 The agent's execution is paused at this tool call. The provider's query keeps running (Claude holds the tool call open). The agent-runner polls for the response in a separate loop.
 

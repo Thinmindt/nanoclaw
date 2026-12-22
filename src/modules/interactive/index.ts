@@ -4,7 +4,8 @@
  * Container-side `ask_user_question` writes a chat-sdk card to outbound.db +
  * polls inbound.db for a `question_response` system message. On the host side
  * this module handles the button-click response: look up the pending_questions
- * row, write the response into the session's inbound.db, wake the container.
+ * row and write the response into the session's inbound.db. It wakes nothing: a
+ * tool still waiting sits in a running container, and no one else reads the row.
  *
  * The `createPendingQuestion` call in `deliverMessage` (delivery.ts) stays
  * inline in core — it's 15 lines guarded by `hasTable('pending_questions')`,
@@ -13,10 +14,9 @@
 import { getDb, hasTable } from '../../db/connection.js';
 import { isUniqueViolation } from '../../db/errors.js';
 import { deletePendingQuestion, getPendingQuestion, getSession } from '../../db/sessions.js';
-import { requestWake } from '../../request-wake.js';
 import { registerResponseHandler, type ResponseOutcome, type ResponsePayload } from '../../response-registry.js';
 import { log } from '../../log.js';
-import { writeSessionMessage } from '../../session-manager.js';
+import { withExistingMailboxSession, writeSessionMessage } from '../../session-manager.js';
 
 /** Questions whose answer is being written: of two clicks, only the first answers. */
 const answering = new Set<string>();
@@ -41,10 +41,19 @@ async function handleInteractiveResponse(payload: ResponsePayload): Promise<Resp
       return 'closed'; // ours, but the session that asked is gone
     }
 
+    // One id per question: the mailbox refuses a second answer.
+    const answerId = `qr-${payload.questionId}`;
     try {
+      // The runner marks the answer's id done once nothing waits for it.
+      const doneWaiting = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
+        mailbox.getTerminalProcessingAcks().some((ack) => ack.messageId === answerId),
+      );
+      if (doneWaiting) {
+        await deletePendingQuestion(payload.questionId);
+        return 'closed';
+      }
       await writeSessionMessage(session.agent_group_id, session.id, {
-        // One id per question: the mailbox refuses a second answer.
-        id: `qr-${payload.questionId}`,
+        id: answerId,
         kind: 'system',
         timestamp: new Date().toISOString(),
         platformId: pq.platform_id,
@@ -61,12 +70,8 @@ async function handleInteractiveResponse(payload: ResponsePayload): Promise<Resp
     } catch (err) {
       if (isUniqueViolation(err)) {
         // Answered already, but that click failed after the write (the row's
-        // delete or the activity stamp): close the card, and wake the agent.
+        // delete or the activity stamp): close the card.
         await deletePendingQuestion(payload.questionId);
-        // Not awaited: a slow container start must not hold the card open.
-        void requestWake(session, 'interactive').catch((err: unknown) =>
-          log.warn('Wake after a repeat question answer failed', { questionId: payload.questionId, err }),
-        );
         return 'closed';
       }
       log.error('Question answer could not be written to the agent', { questionId: payload.questionId, err });
@@ -80,8 +85,6 @@ async function handleInteractiveResponse(payload: ResponsePayload): Promise<Resp
       selectedOption: payload.value,
       sessionId: session.id,
     });
-
-    await requestWake(session, 'interactive');
     return 'accepted';
   } finally {
     answering.delete(payload.questionId);

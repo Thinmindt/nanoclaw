@@ -4,6 +4,7 @@
 import { getConfig } from '../config.js';
 import { getAgentMailbox } from '../mailbox/index.js';
 import type { InboundMessage } from '../mailbox/types.js';
+import { getUndeliveredMessages } from './messages-out.js';
 
 export interface MessageInRow {
   id: string;
@@ -68,7 +69,8 @@ function getMaxMessagesPerPrompt(): number {
  * non-engaged group messages) newer than a due task row would push the task
  * itself out of the batch. The combined batch is returned in chronological
  * order (oldest first). Host's countDueMessages gates waking on trigger=1
- * separately through the host mailbox contract.
+ * separately through the host mailbox contract. `system` rows (answers to a
+ * waiting tool, which finds its own by id) are never selected and take no slot.
  *
  * ORDER MATTERS: claim filtering runs BEFORE the cap windowing. Rows this
  * runner already claimed can remain pending until the host sweep syncs state;
@@ -110,6 +112,21 @@ export function getMessageIn(id: string): MessageInRow | undefined {
 export function findQuestionResponse(questionId: string): MessageInRow | undefined {
   const message = getAgentMailbox().operations.findQuestionResponse(questionId);
   return message && messageRow(message);
+}
+
+/** The id the host stores a question's answer under (src/modules/interactive/index.ts). */
+export function questionAnswerId(questionId: string): string {
+  return `qr-${questionId}`;
+}
+
+/**
+ * Marks every question asked so far done, so a later tap says it is no longer
+ * available. Only for when no question tool can be waiting: its container was
+ * replaced, or its query ended under it.
+ */
+export function closeAbandonedQuestions(): void {
+  const questions = getUndeliveredMessages().filter((message) => message.content.includes('"type":"ask_question"'));
+  markCompleted(questions.map((message) => questionAnswerId(message.id)));
 }
 
 export function findCliResponse(requestId: string): MessageInRow | undefined {

@@ -44,7 +44,10 @@ export type OutboundMessageDraft = OutboundWrite;
 export type StateValue = Omit<StateRecord, 'key'>;
 
 export interface MailboxOperations {
-  /** `exclude`: ids dropped with the claimed rows, before the `limit` cut. */
+  /**
+   * Never `system` rows: those are answers to a waiting tool, which finds its own by id.
+   * `exclude`: ids dropped with the claimed rows, before the `limit` cut.
+   */
   getPendingMessages(limit: number, isFirstPoll: boolean, exclude?: ReadonlySet<string>): InboundMessage[];
   markMessages(ids: string[], status: ProcessingStatus): void;
   markScriptSkipped(skips: Array<{ id: string; reason: string }>): void;

@@ -1,5 +1,6 @@
 import { findByName, getAllDestinations, type DestinationEntry } from './destinations.js';
 import {
+  closeAbandonedQuestions,
   getPendingMessages,
   markProcessing,
   markCompleted,
@@ -122,15 +123,16 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
   clearStaleProcessingAcks();
   // Same for the reply stamp a killed container left behind (see session-state.ts).
   clearCurrentReplyRoute();
+  // And for its questions: the tools waiting on them died with it.
+  closeAbandonedQuestions();
 
   let pollCount = 0;
   let isFirstPoll = true;
   while (true) {
     if (config.signal?.aborted) return;
-    // Skip system messages — they're responses for MCP tools (e.g., ask_user_question)
     let messages: MessageInRow[];
     try {
-      messages = getPendingMessages(isFirstPoll).filter((m) => m.kind !== 'system');
+      messages = getPendingMessages(isFirstPoll);
     } catch (err) {
       // A journal the host left mid-write cannot be rolled back through the
       // read-only mount; the host's sweep clears it, so try again next poll.
@@ -304,6 +306,8 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
       // queued turns the failure abandoned. The opening batch may already be done.
     } finally {
       clearCurrentReplyRoute();
+      // A question tool dies with its query (a slash command, a crash).
+      closeAbandonedQuestions();
       config.signal?.removeEventListener('abort', abortActiveQuery);
     }
   }
@@ -552,7 +556,6 @@ export async function processQuery(
           return;
         }
 
-        // Skip system messages (MCP tool responses).
         // Thread routing is the router's concern — if a message landed in this
         // session, the agent should see it. Per-thread sessions already isolate
         // threads into separate containers; shared sessions intentionally merge
@@ -565,8 +568,8 @@ export async function processQuery(
         // follow-up is also pending; otherwise they stay pending for a future
         // batch (mirrors the two-phase initial-batch selection in
         // db/messages-in.ts).
-        const hasFollowUpTrigger = pending.some((m) => m.kind !== 'system' && m.trigger === 1);
-        const newMessages = pending.filter((m) => m.kind !== 'system' && (m.trigger === 1 || hasFollowUpTrigger));
+        const hasFollowUpTrigger = pending.some((m) => m.trigger === 1);
+        const newMessages = pending.filter((m) => m.trigger === 1 || hasFollowUpTrigger);
         if (newMessages.length === 0) return;
 
         // Accumulated context must not engage a warm query by itself.

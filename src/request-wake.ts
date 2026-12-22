@@ -22,7 +22,6 @@ export type WakeReason =
   | 'container-restart'
   | 'self-mod-apply'
   | 'agent-created'
-  | 'interactive'
   | 'cli'
   | 'approval-response'
   | 'adoption';
