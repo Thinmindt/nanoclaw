@@ -189,7 +189,7 @@ A gateway on 1.42.0 can move to 1.43.3 before the pin. 1.43.3 has no grant conve
   - `post-upgrade-check.sh`: "it has not been upgraded to the pin".
   - `check-grants-gateway.sh`, which `/add-dial-tool`, `/add-tavily-tool` and `/add-vercel` run before they save a key: "older than 1.44 and has no agent grants".
 
-1.43.3 removes the per-agent secret and connection lists (they answer `410 Gone`). The calendar and GitHub status tools' `setup-gateway.mjs` scripts refuse there before they change anything; their `--remove` still works. The `add-config-snapshot` skill's nightly snapshot reads each agent's secrets and connections from its published `Equipment access` rules, which 1.42.0 and 1.43.3 both keep.
+1.43.3 removes the per-agent secret and connection lists (they answer `410 Gone`). The calendar and GitHub status tools' `setup-gateway.mjs` scripts refuse there before they change anything; their `--remove` still works. The `add-config-snapshot` skill's hourly snapshot reads each agent's secrets and connections from its published `Equipment access` rules, which 1.42.0 and 1.43.3 both keep.
 
 ## The CLI binary (`onecli-cli` pin)
 
