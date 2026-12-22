@@ -267,6 +267,31 @@ async function session(
   return { requests: [...requests], results, continuation };
 }
 
+/**
+ * The first result of a session whose model calls a slow tool, and the
+ * requests it sent. With `push`, a second prompt goes in once the model has
+ * been asked, so it arrives while the tool runs.
+ */
+async function firstResultOfSlowTurn(push: boolean): Promise<{ requests: string[]; answeredInputs?: number }> {
+  requests = [];
+  script = [{ name: 'Bash', input: { command: 'sleep 3', description: 'wait' } }];
+  const query = seatProvider(newSeat()).query({ prompt: 'SLOW_PROMPT', cwd });
+  let pushed = !push;
+  try {
+    for await (const event of query.events) {
+      if (!pushed && requests.some((b) => b.includes('SLOW_PROMPT'))) {
+        query.push('FOLDED_PROMPT');
+        pushed = true;
+      }
+      if (event.type === 'result') return { requests: [...requests], answeredInputs: event.answeredInputs };
+    }
+    throw new Error('stream ended with no result');
+  } finally {
+    query.end();
+    query.abort();
+  }
+}
+
 const loaded = (bodies: string[], marker: string) => bodies.some((b) => b.includes(marker));
 const occurrences = (body: string, marker: string) => body.split(marker).length - 1;
 /** The first request carrying `prompt` as user text. */
@@ -411,5 +436,15 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {
     const { results } = await session(['CORRUPT'], [], newSeat('{"hooks":'));
     expect(results[0].isError).toBeFalsy();
+  }, 120_000);
+
+  // The CLI folds a prompt pushed during a tool call into the running turn and
+  // answers both with one result; the poll loop settles both on that count.
+  // A CLI that stops listing the inputs it answered fails here.
+  it('counts a prompt pushed while a tool runs as answered by the running turn', async () => {
+    const folded = await firstResultOfSlowTurn(true);
+    expect([loaded(folded.requests, 'FOLDED_PROMPT'), folded.answeredInputs]).toEqual([true, 2]);
+    const alone = await firstResultOfSlowTurn(false);
+    expect(alone.answeredInputs).toBeUndefined();
   }, 120_000);
 });

@@ -180,6 +180,9 @@ export type ProviderEvent =
    * `classification: 'quota'` marks a turn a usage cap stopped, with `cause`,
    * the provider's words for it, and `resetsAt` (ISO 8601) when the provider
    * says when the cap lifts.
+   * `answeredInputs` counts the inputs (prompt and pushes, oldest first) this
+   * result answers when it is more than one: a provider that folds pushes
+   * into the running turn reports them here. Absent means one.
    */
   | {
       type: 'result';
@@ -189,6 +192,7 @@ export type ProviderEvent =
       classification?: 'quota';
       cause?: string;
       resetsAt?: string;
+      answeredInputs?: number;
     }
   /**
    * An assistant text segment emitted mid-turn (e.g. between tool calls).
