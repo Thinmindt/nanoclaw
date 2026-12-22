@@ -28,12 +28,6 @@ socket.on('data', (chunk) => {
   while ((end = buffer.indexOf('\n')) >= 0) {
     const line = buffer.slice(0, end);
     buffer = buffer.slice(end + 1);
-    if (line.trim()) fs.appendFileSync(inbox, JSON.parse(line).text + '\n');
+    fs.appendFileSync(inbox, JSON.parse(line).text + '\n');
   }
 });
-
-socket.on('error', (err) => {
-  console.error(`cli-client: ${err.message}`);
-  process.exit(2);
-});
-socket.on('close', () => process.exit(1));

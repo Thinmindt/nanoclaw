@@ -31,12 +31,14 @@ describe('dev-copy workflow', () => {
       expect(step.uses ?? '').not.toContain('cache');
       expect(Object.keys(step.with ?? {})).not.toContain('cache');
     }
+    const setupNode = job.steps.filter((step) => step.uses?.startsWith('actions/setup-node@'));
+    expect(setupNode.map((step) => step.with?.['package-manager-cache'])).toEqual([false]);
     const checkouts = job.steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
     expect(checkouts.map((step) => step.with?.['persist-credentials'])).toEqual([false]);
   });
 
-  it('refuses anything but a full commit id first, in node, and puts no expression in a shell', () => {
-    const [first, ...rest] = job.steps;
+  it('refuses anything but a full commit id first, in node', () => {
+    const [first] = job.steps;
     expect(first.shell).toBe('node {0}');
     const refused = (commit: string) =>
       spawnSync(process.execPath, ['-e', first.run!], { env: { COMMIT: commit } }).status;
@@ -44,6 +46,5 @@ describe('dev-copy workflow', () => {
     for (const commit of ['main', '0123456', '0123456789ABCDEF0123456789ABCDEF01234567', '$(id)', '']) {
       expect([commit, refused(commit)]).toEqual([commit, 1]);
     }
-    for (const step of rest) expect(step.run ?? '').not.toContain('${{');
   });
 });

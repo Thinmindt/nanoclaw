@@ -14,13 +14,13 @@ Push the commit to the fork; a branch with no pull request is enough. Then start
 from `main`, with the full 40-character commit id:
 
 ```bash
-gh workflow run dev-copy.yml --repo <owner>/<repo> --ref main -f commit=$(git rev-parse HEAD)
+gh workflow run dev-copy.yml --repo <owner>/<repo> --ref refs/heads/main -f commit=$(git rev-parse HEAD)
 ```
 
 or **Actions → dev-copy → Run workflow** on GitHub. Anything but a full commit id is refused
-before the job does anything else. The first runs took about 5 minutes; a broken version
-that waits out a limit takes up to 7. The job stops at 40 minutes, but each step's own limit
-fires first: the limits are a few times each step's time on those runs and add up to 34.
+before the job does anything else. The first runs took under 5 minutes, the broken versions
+too. Each step has its own time limit, with room for a slow machine, and together they stay
+under the job's 40 minutes, so a step's own limit fires first.
 
 ## When to use it
 
@@ -41,23 +41,33 @@ need it.
    the run and points at the stub.
 4. **start**: the service step, then the host's terminal-channel socket.
 5. **agents**: two test agents with routes to each other, both from `scripts/dev-copy/persona.md`.
-6. **answer**: a message on the terminal channel (`src/channels/cli.ts`) is answered, and the
-   stub saw only the gateway's key.
+6. **answer**: a message on the terminal channel (`src/channels/cli.ts`) is answered, the stub
+   saw only the gateway's key, and no file of the install holds that key.
 7. **agent-to-agent**: the first agent asks the second and relays its answer.
 8. **task**: a one-shot scheduled task fires and reports.
 9. **gateway-off**: with the gateway stopped, a message gets no answer and nothing reaches
-   the stub.
+   the stub. This shows the host will not run an agent without its gateway; step 6 is what
+   shows the model call goes through it.
 
 The run ends with one line: `VERDICT: pass`, or `VERDICT: fail at <step>: <reason>` followed by
 the last lines of that step's output and of the host log, the stub's last requests and the
-agent containers' logs. A step stopped at its time limit exits 124.
+logs of any agent container still running. An agent container that has exited is already gone
+(it runs with `--rm`); the host log has what it left. A step stopped at its time limit exits
+124, or 137 if it had to be killed.
 
 ## What a green run does not cover
 
 How a real model behaves, live state, real Discord delivery, devices, the live restart, gateway
-grant changes, and this machine's memory and Docker. The commit under test runs as the job's
-own user: it could change the check's files on that machine or fake the verdict. The check
-proves that an honest commit works, not that a commit is harmless.
+grant changes, and the live machine's memory and Docker.
+
+The commit under test runs as the job's own user, which on a GitHub machine has sudo and
+Docker. It could change the check's files on that machine or fake the verdict. It could also
+reach the job's access to the Actions cache. A run started from `main` holds write access to
+`main`'s cache, and the CI workflows restore that cache on every pull request and every push
+to `main`. So a hostile commit could leave code that later CI runs pick up. Start the check
+only on a commit whose code you would let run in `main`'s CI: your own branch, not someone
+else's pull request. The check proves that an honest commit works, not that a commit is
+harmless.
 
 ## Where the check comes from
 

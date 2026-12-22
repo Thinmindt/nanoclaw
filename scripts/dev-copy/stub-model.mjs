@@ -74,11 +74,19 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       let raw = '';
       req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
-        const body = JSON.parse(raw);
-        const reply = decide(body);
+        const record = { path: req.url, authorization: req.headers.authorization };
+        let body, reply;
+        try {
+          body = JSON.parse(raw);
+          reply = decide(body);
+        } catch (err) {
+          // A request no rule can read is recorded and refused, so the run goes on to say so.
+          fs.appendFileSync(requestLog, JSON.stringify({ ...record, error: err.message }) + '\n');
+          res.writeHead(500).end();
+          return;
+        }
         const asked = JSON.stringify(body.messages.at(-1).content).slice(-400);
-        const record = { path: req.url, authorization: req.headers.authorization, asked, reply };
-        fs.appendFileSync(requestLog, JSON.stringify(record) + '\n');
+        fs.appendFileSync(requestLog, JSON.stringify({ ...record, asked, reply }) + '\n');
         res.writeHead(200, { 'content-type': 'text/event-stream' }).end(sse(reply));
       });
     })

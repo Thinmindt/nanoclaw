@@ -20,7 +20,6 @@ logs=$work/logs
 mkdir -p "$logs"
 stub_port=8089
 key="devcopy-$(openssl rand -hex 16)"
-echo "::add-mask::$key"
 current=none
 trap 'fail "$BASH_COMMAND exited $?"' ERR
 
@@ -40,23 +39,23 @@ fail() {
   jq -c --arg key "Bearer $key" '.authorization |= (if . == $key then "the gateway key" else . end)' \
     "$logs/stub-requests.jsonl" | tail -n 6
   echo "--- containers"
-  docker ps -a --format '{{.Names}} {{.Status}}'
-  for c in $(docker ps -aq --filter name=-sess-); do
+  timeout 30 docker ps -a --format '{{.Names}} {{.Status}}'
+  for c in $(timeout 30 docker ps -aq --filter name=-sess-); do
     echo "--- last lines of agent container $c"
-    docker logs --tail 40 "$c" 2>&1
+    timeout 30 docker logs --tail 40 "$c" 2>&1
   done
   exit 1
 }
 
 # run <step> <limit-seconds> <command...>: the command, with no input to answer. A command
-# stopped at its limit exits 124.
+# stopped at its limit exits 124, or 137 if it ignored the stop and was killed 10s later.
 run() {
   current=$1
   local limit=$2
   shift 2
   local status=0
   echo "::group::$current"
-  timeout "$limit" "$@" </dev/null >"$logs/$current.log" 2>&1 || status=$?
+  timeout -k 10 "$limit" "$@" </dev/null >"$logs/$current.log" 2>&1 || status=$?
   cat "$logs/$current.log"
   echo "::endgroup::"
   if [ "$status" != 0 ]; then fail "$* exited $status"; fi
@@ -87,12 +86,13 @@ echo "Commit under test: $(git -C "$src" rev-parse HEAD)${patch:+, with broken/$
 if [ -n "$patch" ]; then git -C "$src" apply "$here/broken/$patch.patch"; fi
 cd "$src"
 
-# Each limit is a few times what the step took on the first runs (docs/dev-copy.md). Together
-# they come to 34 minutes, under the job's 40, so a step's own limit always fires first.
-run install 240 pnpm install --frozen-lockfile
+# Each limit leaves room for a slow machine: a minute or more where the first runs took
+# seconds, several where they took one. With every other limit below and the failure report's,
+# they come to under 37 minutes, inside the job's 40, so a step's own limit fires first.
+run install 180 pnpm install --frozen-lockfile
 run build 120 pnpm run build
 run setup-environment 60 "${setup[@]}" environment
-run setup-container 360 "${setup[@]}" container
+run setup-container 300 "${setup[@]}" container
 run setup-gateway 240 "${setup[@]}" gateway onecli
 node "$here/stub-model.mjs" "$stub_port" "$logs/stub-requests.jsonl" &
 export NANOCLAW_ANTHROPIC_BASE_URL="http://host.docker.internal:$stub_port" NANOCLAW_ANTHROPIC_AUTH_TOKEN="$key"
@@ -122,6 +122,7 @@ wait_for 120 "no answer to a message on the terminal channel" said "dev-copy pon
 keys=$(jq -r 'select(.path | startswith("/v1/messages")) | .authorization' "$logs/stub-requests.jsonl" | sort -u)
 [ "$keys" = "Bearer $key" ] || fail "the stub model did not see only the key the gateway holds"
 echo "The stub model saw only the gateway's key, on $(grep -c '' "$logs/stub-requests.jsonl") requests."
+if grep -rlF "$key" --exclude-dir=node_modules .; then fail "the gateway's key is in the files above, not only in the gateway"; fi
 
 current=agent-to-agent
 say "dev-copy ask beta $n"
@@ -134,7 +135,7 @@ wait_for 120 "the one-shot task did not report" said "dev-copy task fired $n"
 
 current=gateway-off
 before=$(grep -c '' "$logs/stub-requests.jsonl")
-docker stop onecli >/dev/null
+timeout 30 docker stop onecli >/dev/null
 say "dev-copy ping off$n"
 sleep 60
 if said "dev-copy pong off$n"; then fail "an answer came with the gateway stopped"; fi
