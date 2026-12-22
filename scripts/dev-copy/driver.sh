@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# The dev-copy check's driver (docs/dev-copy.md). Run by .github/workflows/dev-copy.yml on a
+# throwaway GitHub machine, from the check's own commit, never from the commit under test.
+#
+#   driver.sh <commit> [<broken-patch>]
+#
+# In an empty working folder: clones the commit into ./under-test, applies the named patch
+# from broken/ if one is given, installs NanoClaw step by step behind its own OneCLI gateway
+# and a stub model, and checks that test agents answer. Each step has a time limit. The first
+# failure prints "VERDICT: fail at <step>: <reason>", the last lines of that step's output and
+# of the host log, and exits 1; success prints "VERDICT: pass". The line is also in ./verdict.
+set -Eeuo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+commit=$1
+patch=${2:-}
+work=$PWD
+src=$work/under-test
+logs=$work/logs
+mkdir -p "$logs"
+stub_port=8089
+key="devcopy-$(openssl rand -hex 16)"
+echo "::add-mask::$key"
+current=none
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+trap 'fail "$BASH_COMMAND exited $?"' ERR
+
+verdict() { echo "VERDICT: $1" | tee "$work/verdict"; }
+
+fail() {
+  echo "::endgroup::"
+  verdict "fail at $current: $1"
+  echo "--- last lines of the $current step"
+  tail -n 30 "$logs/$current.log" 2>/dev/null || true
+  for f in "$src/logs/nanoclaw.error.log" "$src/logs/nanoclaw.log"; do
+    if [ -f "$f" ]; then
+      echo "--- last lines of $f"
+      tail -n 40 "$f"
+    fi
+  done
+  exit 1
+}
+
+# run <step> <limit-seconds> <command...>: the command, with no input to answer.
+run() {
+  current=$1
+  local limit=$2
+  shift 2
+  local status=0
+  echo "::group::$current"
+  timeout --kill-after=10 "$limit" "$@" </dev/null >"$logs/$current.log" 2>&1 || status=$?
+  cat "$logs/$current.log"
+  echo "::endgroup::"
+  if [ "$status" = 124 ]; then fail "$* did not finish within ${limit}s"; fi
+  if [ "$status" != 0 ]; then fail "$* exited $status"; fi
+}
+
+# wait_for <limit-seconds> <what failed> <command...>: polls the command until it succeeds.
+wait_for() {
+  local limit=$1 what=$2
+  local end=$((SECONDS + limit))
+  shift 2
+  until "$@"; do
+    if [ "$SECONDS" -ge "$end" ]; then fail "$what within ${limit}s"; fi
+    sleep 2
+  done
+}
+
+setup=(pnpm exec tsx setup/index.ts --step)
+ncl() { pnpm exec tsx src/cli/client.ts "$@" </dev/null; }
+q() { pnpm exec tsx scripts/q.ts data/v2.db "$1" </dev/null; }
+said() { grep -qx "$1" "$work/inbox"; }
+say() { echo "$1" >>"$work/outbox"; }
+
+current=clone
+git init -q "$src"
+git -C "$src" fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$commit"
+git -C "$src" checkout -q FETCH_HEAD
+echo "Commit under test: $(git -C "$src" rev-parse HEAD)${patch:+, with broken/$patch.patch}"
+if [ -n "$patch" ]; then git -C "$src" apply "$here/broken/$patch.patch"; fi
+cd "$src"
+
+node "$here/stub-model.mjs" "$stub_port" "$logs/stub-requests.jsonl" &
+
+run install 900 pnpm install --frozen-lockfile
+run build 600 pnpm run build
+run setup-environment 300 "${setup[@]}" environment
+run setup-container 1500 "${setup[@]}" container
+run setup-gateway 900 "${setup[@]}" gateway onecli
+export NANOCLAW_ANTHROPIC_BASE_URL="http://host.docker.internal:$stub_port" NANOCLAW_ANTHROPIC_AUTH_TOKEN="$key"
+run setup-gateway-auth 300 "${setup[@]}" gateway-auth claude
+unset NANOCLAW_ANTHROPIC_BASE_URL NANOCLAW_ANTHROPIC_AUTH_TOKEN
+run setup-mounts 120 "${setup[@]}" mounts --empty
+run start 600 "${setup[@]}" service
+wait_for 120 "the host opened no CLI socket" test -S data/cli.sock
+
+run agents 300 "${setup[@]}" cli-agent --display-name "Dev Copy Operator" --agent-name Alpha --folder dev-copy-alpha
+ncl groups create --folder dev-copy-beta --name Beta
+alpha=$(q "SELECT id FROM agent_groups WHERE folder = 'dev-copy-alpha'")
+beta=$(q "SELECT id FROM agent_groups WHERE folder = 'dev-copy-beta'")
+cp "$here/persona.md" groups/dev-copy-alpha/instructions.prepend.md
+cp "$here/persona.md" groups/dev-copy-beta/instructions.prepend.md
+ncl destinations add --agent-group-id "$alpha" --local-name beta --target-type agent --target-id "$beta"
+ncl destinations add --agent-group-id "$beta" --local-name alpha --target-type agent --target-id "$alpha"
+terminal=$(q "SELECT local_name FROM agent_destinations WHERE agent_group_id = '$alpha' AND target_type = 'channel'")
+[ -n "$terminal" ] || fail "the first agent has no destination for the terminal channel"
+
+touch "$work/outbox" "$work/inbox"
+node "$here/cli-client.mjs" data/cli.sock "$work/outbox" "$work/inbox" &
+n=$(openssl rand -hex 4)
+
+current=answer
+say "dev-copy ping $n"
+wait_for 300 "no answer to a message on the terminal channel" said "dev-copy pong $n"
+keys=$(jq -r 'select(.path | startswith("/v1/messages")) | .authorization' "$logs/stub-requests.jsonl" | sort -u)
+[ "$keys" = "Bearer $key" ] || fail "the stub model did not see only the key the gateway holds"
+echo "The stub model saw only the gateway's key, on $(grep -c '' "$logs/stub-requests.jsonl") requests."
+
+current=agent-to-agent
+say "dev-copy ask beta $n"
+wait_for 300 "no answer relayed from the second agent" said "dev-copy relayed $n"
+
+current=task
+due=$(date -u -d '+15 seconds' +%Y-%m-%dT%H:%M:%SZ)
+ncl tasks create --group "$alpha" --name dev-copy --prompt "dev-copy task $n to=$terminal" --process-after "$due"
+wait_for 300 "the one-shot task did not report" said "dev-copy task fired $n"
+
+current=gateway-off
+before=$(grep -c '' "$logs/stub-requests.jsonl")
+docker stop onecli >/dev/null
+say "dev-copy ping off$n"
+sleep 120
+if said "dev-copy pong off$n"; then fail "an answer came with the gateway stopped"; fi
+[ "$(grep -c '' "$logs/stub-requests.jsonl")" = "$before" ] || fail "the stub model was reached with the gateway stopped"
+echo "With the gateway stopped, no answer in 120s and no request reached the stub model."
+
+verdict pass
