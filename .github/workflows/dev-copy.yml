@@ -1,0 +1,75 @@
+# The dev-copy check (docs/dev-copy.md): one commit, installed from a fresh clone on a
+# throwaway GitHub machine behind its own OneCLI gateway and a stub model, and whether its
+# test agents answer. Started by hand from main with the commit as input, so this file, the
+# driver and the stub come from main and only the code under test from the commit.
+#
+# A pull request that changes the check's own files runs it too, at the pull request's head,
+# with each of the three broken patches beside it: a workflow can be started by hand only
+# once it is on main, so this is how the check proves itself first. On such a run the check's
+# files come from the pull request, so that run says nothing about a commit's own fence.
+name: dev-copy
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full 40-character id of a commit pushed to this repository
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - .github/workflows/dev-copy.yml
+      - scripts/dev-copy/**
+
+# Read-only, and no secret anywhere below: the commit under test runs with this token's reach.
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.broken || 'commit' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        broken: ${{ fromJSON(github.event_name == 'pull_request' && '["", "no-build", "no-start", "no-answer"]' || '[""]') }}
+    env:
+      COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha }}
+      BROKEN: ${{ matrix.broken }}
+    steps:
+      # node, not a shell: the input is refused before any shell sees it.
+      - name: Refuse anything but a full commit id
+        shell: node {0}
+        run: |
+          if (!/^[0-9a-f]{40}$/.test(process.env.COMMIT)) {
+            console.log('::error::The commit input must be a full 40-character commit id.');
+            process.exit(1);
+          }
+      - name: Check out the check itself
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: check
+          sparse-checkout: scripts/dev-copy
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: check/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - name: Run the check
+        continue-on-error: true
+        run: bash check/scripts/dev-copy/driver.sh "$COMMIT" "$BROKEN"
+      - name: Judge the verdict
+        run: |
+          case "$BROKEN" in
+            '') expected='VERDICT: pass' ;;
+            no-build) expected='VERDICT: fail at build:' ;;
+            no-start) expected='VERDICT: fail at start:' ;;
+            no-answer) expected='VERDICT: fail at answer:' ;;
+          esac
+          verdict=$(cat verdict)
+          echo "$COMMIT${BROKEN:+ with broken/$BROKEN.patch}: $verdict" | tee -a "$GITHUB_STEP_SUMMARY"
+          [[ "$verdict" == "$expected"* ]] || { echo "::error::expected $expected"; exit 1; }
