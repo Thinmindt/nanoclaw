@@ -1,7 +1,8 @@
 /**
  * The sender of a message the sweep gives up on hears about it (src/sender-notice.ts), driven through the sweep's own
  * per-session pass (reconcileSession) over real session mailboxes: a person through the channel adapter, a peer seat
- * by one failure notice in its own session, after the dying session's mailbox hold ends.
+ * by one failure notice in its own session, or one line in its run log when that is a task session, after the dying
+ * session's mailbox hold ends.
  */
 import fs from 'fs';
 

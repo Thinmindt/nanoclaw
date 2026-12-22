@@ -544,9 +544,9 @@ class Undeliverable extends Error {}
 
 /**
  * Never throws. Marks the row failed, then leaves the sending session one line, which `line` writes around what the
- * row was. Only a recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into
- * an existing mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active
- * stays).
+ * row was. Only a recorded mark is told. An unrecorded row comes back next tick. A deleted session has no mailbox to
+ * record it in and is told nothing, so neither it nor its run log is re-created. The line is no inbound activity
+ * (last_active stays).
  */
 async function giveUp(
   msg: OutboundMessage,
@@ -595,12 +595,15 @@ export function isFailureNotice(content: string): boolean {
   return JSON.parse(content).failureNotice === true;
 }
 
-/** Never throws. True when the row was recorded as failed. */
+/** Never throws. True when the row was recorded as failed: false too when the session's mailbox is gone. */
 async function markFailed(msg: OutboundMessage, session: Session, agentGroup: AgentGroup): Promise<boolean> {
   try {
-    await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => mailbox.markDeliveryFailed(msg.id));
+    const recorded = await withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => {
+      mailbox.markDeliveryFailed(msg.id);
+      return true;
+    });
     await clearAttemptRow(msg.id);
-    return true;
+    return recorded === true;
   } catch (markErr) {
     log.error('Failed to record permanent delivery failure', {
       messageId: msg.id,
@@ -640,13 +643,14 @@ function parkOverdueDelivery(
       sessionId: session.id,
       giveUpMs: OVERDUE_GIVE_UP_MS,
     });
+    // Ahead of what the row was: `ncl tasks get` clips a run-log line at 200 characters.
     const mayStill = msg.kind === 'system' ? 'finish' : 'arrive, so sending it again could deliver it twice';
     void giveUp(
       msg,
       session,
       agentGroup,
       (what) =>
-        `No result after ${OVERDUE_GIVE_UP_MS / 60_000} minutes: ${what} was given up. It may still ${mayStill}.`,
+        `Given up after ${OVERDUE_GIVE_UP_MS / 60_000} minutes with no result, but it may still ${mayStill}: ${what}.`,
     ).finally(() => unparkDelivery(session.id, msg.id));
   }, OVERDUE_GIVE_UP_MS);
   giveUpTimer.unref();
