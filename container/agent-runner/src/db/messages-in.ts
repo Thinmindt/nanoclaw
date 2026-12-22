@@ -68,7 +68,8 @@ function getMaxMessagesPerPrompt(): number {
  * non-engaged group messages) newer than a due task row would push the task
  * itself out of the batch. The combined batch is returned in chronological
  * order (oldest first). Host's countDueMessages gates waking on trigger=1
- * separately through the host mailbox contract.
+ * separately through the host mailbox contract. `system` rows (answers to a
+ * waiting tool, which finds its own by id) are never selected and take no slot.
  *
  * ORDER MATTERS: claim filtering runs BEFORE the cap windowing. Rows this
  * runner already claimed can remain pending until the host sweep syncs state;
@@ -110,6 +111,15 @@ export function getMessageIn(id: string): MessageInRow | undefined {
 export function findQuestionResponse(questionId: string): MessageInRow | undefined {
   const message = getAgentMailbox().operations.findQuestionResponse(questionId);
   return message && messageRow(message);
+}
+
+/**
+ * Marks every question asked so far done, so a later tap says it is no longer
+ * available. Only for when no question tool can be waiting: its container was
+ * replaced, or its query ended under it.
+ */
+export function closeAbandonedQuestions(): void {
+  getAgentMailbox().operations.closeQuestions();
 }
 
 export function findCliResponse(requestId: string): MessageInRow | undefined {

@@ -223,7 +223,7 @@ function countRows(db: Database.Database): Record<string, number> {
 }
 
 /** Inbound rows the host counts as due (countDueMessages' terms; a test holds the two in step). */
-export const DUE_INBOUND = `status = 'pending' AND trigger = 1
+export const DUE_INBOUND = `status = 'pending' AND kind != 'system' AND trigger = 1
      AND (process_after IS NULL OR datetime(process_after) <= datetime('now'))`;
 
 const OLDEST_DUE_IN = `

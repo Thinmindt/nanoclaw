@@ -106,12 +106,14 @@ export function insertMessage(db: Database.Database, message: InboundWrite, sequ
   });
 }
 
+/** Rows a container should be running for. `system` rows are answers to a waiting tool, which reads them by id. */
 export function countDueMessages(db: Database.Database): number {
   return (
     db
       .prepare(
         `SELECT COUNT(*) as count FROM messages_in
        WHERE status = 'pending'
+         AND kind != 'system'
          AND trigger = 1
          AND (process_after IS NULL OR datetime(process_after) <= datetime('now'))`,
       )

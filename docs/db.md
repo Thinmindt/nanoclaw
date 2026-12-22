@@ -116,5 +116,5 @@ These rules are enforced by convention in `src/session-manager.ts` and `containe
 | `destinations` | inbound | `writeDestinations()` in `src/session-manager.ts` | container routing / ACL |
 | `session_routing` | inbound | `writeSessionRouting()` in `src/session-manager.ts` | container interactive tools, task-session detection |
 | `messages_out` | outbound | `container/agent-runner/src/db/messages-out.ts` | `src/delivery.ts` poll loop |
-| `processing_ack` | outbound | `container/agent-runner/src/db/messages-in.ts` | `src/reconcile-session.ts` (`applyProcessingAcks`, on each `src/host-sweep.ts` pass) |
+| `processing_ack` | outbound | `container/agent-runner/src/db/messages-in.ts` | `src/reconcile-session.ts` (`applyProcessingAcks`, on each `src/host-sweep.ts` pass); `src/modules/interactive/index.ts` (on a tap: is the question done?) |
 | `session_state` | outbound | `container/agent-runner/src/db/session-state.ts` | container on startup |

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 
 import { initTestSessionDb, closeSessionDb, getInboundDb, getOutboundDb } from './mailbox/sqlite/connection.js';
-import { getPendingMessages, markCompleted, type MessageInRow } from './db/messages-in.js';
+import { getMessageIn, getPendingMessages, markCompleted, type MessageInRow } from './db/messages-in.js';
 import { getUndeliveredMessages } from './db/messages-out.js';
 import { getContinuation, setContinuation } from './db/session-state.js';
 import {
@@ -80,7 +80,7 @@ describe('formatter', () => {
 
   it('should format system messages', () => {
     insertMessage('m1', 'system', { action: 'register_group', status: 'success', result: { id: 'ag-1' } });
-    const messages = getPendingMessages();
+    const messages = [getMessageIn('m1')!];
     const prompt = formatMessages(messages);
     expect(prompt).toContain('<system_response');
     expect(prompt).toContain('action="register_group"');
@@ -89,7 +89,7 @@ describe('formatter', () => {
   it('should handle mixed kinds', () => {
     insertMessage('m1', 'chat', { sender: 'John', text: 'Hello' });
     insertMessage('m2', 'system', { action: 'test', status: 'ok', result: null });
-    const messages = getPendingMessages();
+    const messages = [getMessageIn('m1')!, getMessageIn('m2')!];
     const prompt = formatMessages(messages);
     expect(prompt).toContain('sender="John"');
     expect(prompt).toContain('<system_response');
@@ -289,7 +289,7 @@ describe('origin metadata (from= attribute)', () => {
   it('system message includes from= when destination matches', () => {
     seedDestination('discord-main', 'discord', 'chan-1');
     insertWithRouting('s1', 'system', { action: 'test', status: 'ok', result: null }, 'discord', 'chan-1');
-    const prompt = formatMessages(getPendingMessages());
+    const prompt = formatMessages([getMessageIn('s1')!]);
     expect(prompt).toContain('<system_response');
     expect(prompt).toContain('from="discord-main"');
   });

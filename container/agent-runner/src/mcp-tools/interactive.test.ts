@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 
 import { closeSessionDb, getInboundDb, getOutboundDb, initTestSessionDb } from '../mailbox/sqlite/connection.js';
 import { getUndeliveredMessages } from '../db/messages-out.js';
-import { findQuestionResponse } from '../db/messages-in.js';
+import { getAgentMailbox } from '../mailbox/index.js';
 import { askUserQuestion, LINK_ACTION_SCHEMA, MAX_CARD_QUESTION_LENGTH, sendCard } from './interactive.js';
 
 beforeEach(() => initTestSessionDb());
@@ -19,25 +19,15 @@ describe('ask_user_question cancellation', () => {
     expect(getUndeliveredMessages()).toHaveLength(0);
   });
 
-  it('stops waiting promptly and never consumes a later response after cancellation', async () => {
+  it('stops waiting promptly after cancellation', async () => {
     const controller = new AbortController();
     const waiting = askUserQuestion.handler(args, { signal: controller.signal });
     while (!getUndeliveredMessages().length) await Bun.sleep(1);
-    const { questionId } = JSON.parse(getUndeliveredMessages()[0].content);
     const started = Date.now();
     controller.abort();
     const result = await waiting;
     expect(Date.now() - started).toBeLessThan(250);
     expect(result.content[0].text).toContain('cancelled');
-    getInboundDb()
-      .prepare('INSERT INTO messages_in (id, kind, timestamp, content) VALUES (?, ?, ?, ?)')
-      .run(
-        'late-question-answer',
-        'chat',
-        new Date().toISOString(),
-        JSON.stringify({ questionId, selectedOption: 'yes' }),
-      );
-    expect(findQuestionResponse(questionId)?.id).toBe('late-question-answer');
   });
 });
 
@@ -113,6 +103,49 @@ describe('ask_user_question — card the host could not post', () => {
     const result = await waiting;
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toBe('yes');
+  });
+});
+
+/** What the host looks for on a tap (src/modules/interactive/index.ts). */
+function markedDone(questionId: string): boolean {
+  return (
+    getOutboundDb()
+      .prepare("SELECT 1 FROM processing_ack WHERE message_id = ? AND status = 'completed'")
+      .get(`qr-${questionId}`) != null
+  );
+}
+
+describe('ask_user_question — giving up', () => {
+  const args = { title: 'Fixture', question: 'Choose', options: ['yes', 'no'] };
+
+  it.each([
+    ['times out', 'timed out', 0.05, () => {}],
+    ['is cancelled', 'cancelled', 10, (_: string, controller: AbortController) => controller.abort()],
+    ['has a card that could not be posted', 'could not be delivered', 10, (id: string) => recordDelivery(id, 'failed')],
+  ] as const)('marks the question done when it %s, so the host refuses a later tap', async (_, reason, timeout, end) => {
+    const controller = new AbortController();
+    const waiting = askUserQuestion.handler({ ...args, timeout }, { signal: controller.signal });
+    const questionId = await postedQuestionId();
+    expect(markedDone(questionId)).toBe(false);
+    end(questionId, controller);
+    expect((await waiting).content[0].text).toContain(reason);
+    expect(markedDone(questionId)).toBe(true);
+  });
+
+  it('returns an answer stored after its mark and before its last look', async () => {
+    const { operations } = getAgentMailbox();
+    const mark = operations.markMessages.bind(operations);
+    const spy = spyOn(operations, 'markMessages').mockImplementation((ids, status) => {
+      mark(ids, status);
+      answerQuestion(ids[0].replace('qr-', ''), null);
+    });
+    try {
+      const result = await askUserQuestion.handler({ ...args, timeout: 0.05 });
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toBe('yes');
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 
@@ -534,7 +567,7 @@ function answerQuestion(questionId: string, threadId: string | null): void {
        VALUES (?, ?, 'system', ?, 'pending', 'C123', 'slack', ?, ?)`,
     )
     .run(
-      `resp-${questionId}`,
+      `qr-${questionId}`,
       hostSeq,
       new Date().toISOString(),
       threadId,

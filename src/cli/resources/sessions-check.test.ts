@@ -317,13 +317,15 @@ describe('ncl sessions check', () => {
     const db = new Database(':memory:');
     db.exec(INBOUND_SCHEMA);
     const insert = db.prepare(
-      "INSERT INTO messages_in (id, seq, kind, timestamp, content, status, trigger, process_after) VALUES (?, ?, 'chat', ?, '{}', ?, ?, ?)",
+      "INSERT INTO messages_in (id, seq, kind, timestamp, content, status, trigger, process_after) VALUES (?, ?, ?, ?, '{}', ?, ?, ?)",
     );
     let seq = 0;
-    for (const status of ['pending', 'completed']) {
-      for (const trigger of [0, 1]) {
-        for (const after of [null, hoursAgo(1), hoursAgo(-1)])
-          insert.run(`m${seq}`, (seq += 2), hoursAgo(2), status, trigger, after);
+    for (const kind of ['chat', 'system']) {
+      for (const status of ['pending', 'completed']) {
+        for (const trigger of [0, 1]) {
+          for (const after of [null, hoursAgo(1), hoursAgo(-1)])
+            insert.run(`m${seq}`, (seq += 2), kind, hoursAgo(2), status, trigger, after);
+        }
       }
     }
     expect(countDueMessages(db)).toBe(2);

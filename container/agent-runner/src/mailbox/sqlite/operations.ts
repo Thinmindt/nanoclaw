@@ -39,6 +39,7 @@ export function sqliteGetPendingMessages(
       .prepare(
         `SELECT * FROM messages_in
          WHERE status = 'pending'
+           AND kind != 'system'
            AND (process_after IS NULL OR datetime(process_after) <= datetime('now'))
            ${onWakeFilter}
          ORDER BY seq ASC`,
@@ -91,6 +92,15 @@ export function sqliteMarkScriptSkipped(skips: Array<{ id: string; reason: strin
       statement.run(skip.id, skip.reason === 'error' ? 'script-skip:error' : 'completed', new Date().toISOString());
     }
   })();
+}
+
+export function sqliteCloseQuestions(): void {
+  getOutboundDb()
+    .prepare(
+      `INSERT OR IGNORE INTO processing_ack (message_id, status, status_changed)
+       SELECT 'qr-' || id, 'completed', ? FROM messages_out WHERE content LIKE '%"type":"ask_question"%'`,
+    )
+    .run(new Date().toISOString());
 }
 
 export function sqliteGetMessageIn(id: string): MessageInRow | undefined {

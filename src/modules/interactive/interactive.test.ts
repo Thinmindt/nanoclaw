@@ -1,11 +1,9 @@
 /**
  * Answers to an agent's question (ask_user_question): only one answer reaches
- * the agent, a failed write leaves the question open, and the answer is
- * reported accepted before the agent is woken.
+ * the agent, and a failed write leaves the question open.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('../../container-runner.js', () => ({ wakeContainer: vi.fn().mockResolvedValue(undefined) }));
 /** Set by a test to hold one getSession or getPendingQuestion call (a slow read). */
 const slowRead = vi.hoisted(() => ({
   hold: undefined as Promise<void> | undefined,
@@ -34,7 +32,6 @@ vi.mock('../../session-manager.js', async () => ({
   writeSessionMessage: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { wakeContainer } from '../../container-runner.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../../db/index.js';
 import { createPendingQuestion, createSession, getPendingQuestion } from '../../db/sessions.js';
 import { dispatchResponse, registerResponseHandler } from '../../response-registry.js';
@@ -136,15 +133,8 @@ describe('question answers', () => {
       code: 'SQLITE_CONSTRAINT_PRIMARYKEY',
     });
     vi.mocked(writeSessionMessage).mockRejectedValueOnce(duplicate);
-    // The agent is woken, but a container start that hangs doesn't hold the card.
-    vi.mocked(wakeContainer).mockImplementationOnce(() => new Promise(() => {}));
-    const outcome = await Promise.race([
-      answer('b'),
-      new Promise((resolve) => setTimeout(() => resolve('still waiting'), 300)),
-    ]);
-    expect(outcome).toBe('closed');
+    expect(await answer('b')).toBe('closed');
     expect(await getPendingQuestion('q-1')).toBeUndefined();
-    expect(wakeContainer).toHaveBeenCalledTimes(2);
   });
 
   it("leaves another module's card to its handler, even while a click on it is being read", async () => {
@@ -165,16 +155,5 @@ describe('question answers', () => {
     release();
     expect([await first, second]).toEqual(['accepted', 'accepted']);
     expect(approvalClicks).toHaveBeenCalledTimes(2);
-  });
-
-  it('reports the answer accepted before the agent is woken', async () => {
-    let wake!: () => void;
-    vi.mocked(wakeContainer).mockImplementationOnce(() => new Promise((resolve) => (wake = () => resolve(true))));
-    const outcome = await Promise.race([
-      answer('a'),
-      new Promise((resolve) => setTimeout(() => resolve('still waiting'), 300)),
-    ]);
-    wake?.();
-    expect(outcome).toBe('accepted');
   });
 });
