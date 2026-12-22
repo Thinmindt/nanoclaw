@@ -14,8 +14,9 @@
 // edits to rules it doesn't own (someone's unpublished dashboard work). Publish or discard those first,
 // or pass --force to publish them along with this change.
 //
-// Written against OneCLI 1.42's REST API (agents, secrets, connections, policy). OneCLI 1.43+ removes the
-// agent secret-assignment API, so re-check this script before upgrading OneCLI past the pin.
+// Written against OneCLI 1.42's REST API (agents, secrets, connections, policy). OneCLI 1.43 removed the
+// per-agent secret and connection lists it sets, so there it refuses before changing anything; --remove
+// works on both.
 //
 // Usage, from the NanoClaw project root:  node .claude/skills/add-calendar-tool/setup-gateway.mjs [--force]
 // Undo:                                   node .claude/skills/add-calendar-tool/setup-gateway.mjs --remove [--force]
@@ -91,6 +92,16 @@ if (process.argv.includes('--remove')) {
   if (agent) await call('DELETE', `/v1/agents/${agent.id}`);
   console.log(`removed the calendar tool's rules${agent ? ` and gateway agent ${identifier}` : ''}`);
   process.exit(0);
+}
+
+// OneCLI 1.43 answers 410 Gone for the per-agent lists set below, whatever the agent id; 1.42 answers
+// 404 for an unknown one. Refuse before the first write, so the agent is never left half set up.
+if ((await fetch(`${base}/v1/agents/any/connections`, { headers: auth })).status === 410) {
+  console.error(
+    `This script needs OneCLI 1.42: the gateway at ${base} no longer has the per-agent secret and connection ` +
+      'lists (removed in 1.43). Nothing was changed.',
+  );
+  process.exit(1);
 }
 
 if (!agent) {
