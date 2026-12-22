@@ -24,7 +24,8 @@ export function decide(body) {
   const [, from, text = ''] = [...user.matchAll(/<message [^>]*from="([^"]+)"[^>]*>([^<]*)<\/message>/g)].at(-1) ?? [];
   let m;
   if ((m = text.match(/^dev-copy answer (\w+) reply=([\w.-]+)$/))) return say(m[2], `dev-copy relayed ${m[1]}`);
-  if ((m = text.match(/^dev-copy question (\w+) reply=([\w.-]+)$/))) return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
+  if ((m = text.match(/^dev-copy question (\w+) reply=([\w.-]+)$/)))
+    return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
   if ((m = text.match(/^dev-copy ask ([\w.-]+) (\w+)$/))) return say(m[1], `dev-copy question ${m[2]} reply=${from}`);
   if ((m = text.match(/^dev-copy ping (\w+)$/))) return say(from, `dev-copy pong ${m[1]}`);
   if ((m = user.match(/dev-copy task (\w+) to=([\w.-]+)/))) {

@@ -12,7 +12,10 @@ import { parse } from 'yaml';
 type Step = { uses?: string; run?: string; shell?: string; with?: Record<string, unknown> };
 
 const text = readFileSync(new URL('../../.github/workflows/dev-copy.yml', import.meta.url), 'utf8');
-const workflow = parse(text) as { permissions: unknown; jobs: Record<string, { permissions?: unknown; steps: Step[] }> };
+const workflow = parse(text) as {
+  permissions: unknown;
+  jobs: Record<string, { permissions?: unknown; steps: Step[] }>;
+};
 const job = workflow.jobs.check;
 
 describe('dev-copy workflow', () => {
@@ -35,7 +38,8 @@ describe('dev-copy workflow', () => {
   it('refuses anything but a full commit id first, in node, and puts no expression in a shell', () => {
     const [first, ...rest] = job.steps;
     expect(first.shell).toBe('node {0}');
-    const refused = (commit: string) => spawnSync(process.execPath, ['-e', first.run!], { env: { COMMIT: commit } }).status;
+    const refused = (commit: string) =>
+      spawnSync(process.execPath, ['-e', first.run!], { env: { COMMIT: commit } }).status;
     expect(refused('0123456789abcdef0123456789abcdef01234567')).toBe(0);
     for (const commit of ['main', '0123456', '0123456789ABCDEF0123456789ABCDEF01234567', '$(id)', '']) {
       expect([commit, refused(commit)]).toEqual([commit, 1]);
