@@ -184,15 +184,16 @@ function allowsReadWrite(root: Row): boolean {
 }
 
 /**
- * The name of the rules that hold a selective agent's grants: gateway 1.42 writes one allow rule per
- * secret and connection in its per-agent lists, and 1.43 keeps the rules but drops the lists (410).
+ * The source of the rules that hold a selective agent's grants: gateway 1.42 writes one allow rule per
+ * secret and connection in its per-agent lists, named "Equipment access", and 1.43 keeps the rules but
+ * drops the lists (410). Only the gateway sets this source; a rule's name is free text.
  */
-const EQUIPMENT = 'Equipment access';
+const EQUIPMENT = 'equipment';
 
 /** A selective agent's secret and connection ids, from the published `EQUIPMENT` rules that name it. */
 function grantsOf(agentId: unknown, rules: Row[]) {
   const targets = rules
-    .filter((r) => r.name === EQUIPMENT && (r.identities as Row[]).some((i) => i.id === agentId))
+    .filter((r) => r.source === EQUIPMENT && (r.identities as Row[]).some((i) => i.id === agentId))
     .flatMap((r) => r.targets as Row[]);
   return {
     secretIds: targets.filter((t) => t.kind === 'secret').map((t) => t.secretId),

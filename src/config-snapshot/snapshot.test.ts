@@ -97,6 +97,15 @@ const RULES = [
   equipment('r-3', 'gw-1', { kind: 'secret', secretId: 'sec-2', secretScope: 'project' }),
   equipment('r-4', 'gw-1', { kind: 'connection', connectionId: 'conn-1', tools: [] }),
   equipment('r-5', 'gw-2', { kind: 'secret', secretId: 'sec-3', secretScope: 'project' }),
+  // Named by hand like the gateway's own: no grant, since only the gateway sets source "equipment".
+  {
+    ...RULE,
+    id: 'r-6',
+    logicalId: 'l-r-6',
+    name: 'Equipment access',
+    action: 'block',
+    targets: [{ kind: 'secret', secretId: 'sec-9', secretScope: 'project' }],
+  },
 ];
 const GATEWAY_AGENTS = [
   {

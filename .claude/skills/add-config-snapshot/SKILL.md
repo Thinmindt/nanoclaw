@@ -16,14 +16,16 @@ agent already reads.
   the way the host decides it (`allowReadWrite`, else not `readOnly`, else read-only); the env
   flags that decide which groups may use a host tool (`CALENDAR_TOOL_AGENT_GROUPS`,
   `GITHUB_STATUS_AGENT_GROUPS`, `PLAYGROUND_AGENT_GROUPS`, each a list of group ids); the gateway's
-  agents (id, identifier, name, and the ids of the secrets and connections each holds);
+  agents (id, identifier, name, secret mode, and for an agent in `selective` mode the ids of the
+  secrets and connections the gateway's own `Equipment access` rules grant it; an agent in `all`
+  mode gets every secret and shows only its mode);
   the gateway's published rules exactly as its list endpoint returns them; and `upgradeMarker`,
   whether the upgrade marker (`data/upgrade-state.json`) matches the checkout's version, commit and
   tree the way the startup tripwire compares them: `current` is `yes`, `no` (the next start will
   refuse) or `unknown` (git could not name the checkout; read it as no), with `checkoutCommit` and
   `markerCommit`.
 - **What it reads:** the central DB, opened read-only; the mount allowlist; the gateway's agent
-  list, each agent's secret and connection ids, and its published rule list; the add-onecli skill's
+  list and its published rule list; the add-onecli skill's
   `versions.json` for the gateway pin; the upgrade marker, `package.json`'s version and
   `git rev-parse` of `HEAD` and its tree; and the env file, for those three flags and the gateway key
   `ONECLI_API_KEY`. When the key is set, every gateway call sends it as a Bearer header, which a
