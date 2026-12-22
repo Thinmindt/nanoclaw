@@ -43,6 +43,13 @@ describe('stub model', () => {
     expect(decide(turn(text))).toEqual({ text: '<message to="term">dev-copy pong a1</message>' });
   });
 
+  // Seen when an agent reached the stub without the gateway: the turn came as one string, the
+  // stub could not read it, and the check took the 500s for "no answer".
+  it('reads a user turn whose content is one string', () => {
+    const body = { messages: [{ role: 'user', content: '<message from="term">dev-copy ping a1</message>' }] };
+    expect(decide(body)).toEqual({ text: '<message to="term">dev-copy pong a1</message>' });
+  });
+
   it('records a request it cannot read, answers 500 and keeps serving', async () => {
     const log = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'dev-copy-stub-')), 'requests.jsonl');
     const port = await allocateFreePort('127.0.0.1');
@@ -59,7 +66,7 @@ describe('stub model', () => {
       const post = (body: unknown) =>
         fetch(`http://127.0.0.1:${port}/v1/messages`, { method: 'POST', body: JSON.stringify(body) });
 
-      expect((await post({ messages: [{ role: 'user', content: 'a string' }] })).status).toBe(500);
+      expect((await post({})).status).toBe(500);
       expect((await post(turn('<message from="term">dev-copy ping a1</message>'))).status).toBe(200);
       const [first] = fs.readFileSync(log, 'utf8').split('\n');
       expect(JSON.parse(first)).toMatchObject({ path: '/v1/messages', error: expect.any(String) });
