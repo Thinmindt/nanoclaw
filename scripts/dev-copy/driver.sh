@@ -87,8 +87,9 @@ if [ -n "$patch" ]; then git -C "$src" apply "$here/broken/$patch.patch"; fi
 cd "$src"
 
 # Each limit leaves room for a slow machine: a minute or more where the first runs took
-# seconds, several where they took one. With every other limit below and the failure report's,
-# they come to under 37 minutes, inside the job's 40, so a step's own limit fires first.
+# seconds, several where they took one. With every other limit in this file they come to 35.5
+# minutes, plus 30s for each agent container the failure report reads: inside the job's 40, so
+# a step's own limit fires first.
 run install 180 pnpm install --frozen-lockfile
 run build 120 pnpm run build
 run setup-environment 60 "${setup[@]}" environment
