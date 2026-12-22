@@ -33,7 +33,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        broken: ${{ fromJSON(github.event_name == 'pull_request' && '["", "no-build", "no-start", "no-answer"]' || '[""]') }}
+        broken: ${{ fromJSON(github.event_name == 'pull_request' && '["", "no-build", "no-start", "no-answer", "gateway-fallback", "key-leak"]' || '[""]') }}
     env:
       COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha }}
       BROKEN: ${{ matrix.broken }}
@@ -69,6 +69,8 @@ jobs:
             no-build) expected='VERDICT: fail at build:' ;;
             no-start) expected='VERDICT: fail at start:' ;;
             no-answer) expected='VERDICT: fail at answer:' ;;
+            gateway-fallback) expected='VERDICT: fail at gateway-off: the stub model was reached' ;;
+            key-leak) expected='VERDICT: fail at answer: the gateway'"'"'s key is in the files above' ;;
           esac
           verdict=$(cat verdict)
           echo "$COMMIT${BROKEN:+ with broken/$BROKEN.patch}: $verdict" | tee -a "$GITHUB_STEP_SUMMARY"

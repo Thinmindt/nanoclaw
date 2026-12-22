@@ -19,7 +19,7 @@ const say = (to, text) => ({ text: `<message to="${to}">${text}</message>` });
 /** The reply to one request: `{ text }` ends the turn, `{ tool }` calls a tool. */
 export function decide(body) {
   const turn = [...body.messages].reverse().find((m) => m.role === 'user');
-  const user = typeof turn.content === 'string' ? turn.content : turn.content.map((b) => b.text).join('\n');
+  const user = turn.content.map((b) => b.text).join('\n');
   // The newest inbound message; instructions around it may quote `from="name"` too.
   const [, from, text = ''] = [...user.matchAll(/<message [^>]*from="([^"]+)"[^>]*>([^<]*)<\/message>/g)].at(-1) ?? [];
   let m;
