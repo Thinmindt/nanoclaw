@@ -422,7 +422,8 @@ export async function processQuery(
   // pushed while an answer is still streaming waits its turn — the in-flight
   // answer keeps the destination it started with. Pushed routes queue in
   // push order (including retries) and advance at every result, mirroring
-  // archivePrompts. An empty initial prompt (a pre-warmed query) starts idle.
+  // archivePrompts; a result that answers folded pushes advances past them
+  // too. An empty initial prompt (a pre-warmed query) starts idle.
   let answering = initialPrompt !== '';
   // The messages_in rows the turn being answered carries. Acked when that
   // turn answers, not when they are pushed (docs/db-session.md, processing_ack).
@@ -435,6 +436,16 @@ export async function processQuery(
     nudgedWindow?: SeqWindow;
   };
   const queuedTurns: QueuedTurn[] = [];
+  // The queued turns the current result answered too (folded into the running
+  // turn), each with its own rows and route. Settled with that turn, and
+  // dropped from queuedTurns at the turn boundary.
+  let foldedTurns: QueuedTurn[] = [];
+  // Set once the turn's result has settled its rows, so a throw after that
+  // (a notice write) does not settle them again when the stream ends.
+  let turnSettled = false;
+  // Routes this turn's failure notice reached, so the catch below never
+  // notices them again when a later notice write throws.
+  let noticedFailure: RoutingContext[] = [];
   // On a wrap-nudge retry: the rows the nudged turn wrote. The turn boundary
   // moved past them, so both doors check retry blocks against this window and
   // skip exact repeats. Follow-ups queued in between keep their own window.
@@ -451,6 +462,7 @@ export async function processQuery(
     nudgedWindow = next.nudgedWindow;
     publishReplyRoute(routing);
     answering = true;
+    turnSettled = false;
   };
   // A retry is another provider input, behind any follow-ups already pushed.
   // Preserve its original route, prompt and retry guards until it is answered.
@@ -464,10 +476,28 @@ export async function processQuery(
   // stuck-row retry runs them again. A turn that sent something (a chat row,
   // a card or a question) is acked, so nothing it said is said twice. Read
   // before a failure notice writes its own row. A retry carries no rows, so it
-  // leaves nothing claimed.
-  const settleFailedTurn = (): void => {
-    if (sentSince(turnStartSeq)) markCompleted(turnIds);
-    else if (turnIds.length > 0) log(`Turn failed before sending anything — ${turnIds.length} message(s) left claimed`);
+  // leaves nothing claimed. The turns folded into it share its fate. A usage
+  // cap (`quota`) fails each task run among them at once, sent or not, so the
+  // host counts the run and retries nothing.
+  const settleFailedTurn = (quota = false): void => {
+    turnSettled = true;
+    const capStopped = (turn: { routing: RoutingContext }) => quota && turn.routing.taskRun === true;
+    const turns = [{ ids: turnIds, routing }, ...foldedTurns];
+    turns.filter(capStopped).forEach((turn) => turn.ids.forEach(markFailed));
+    const keptIds = turns.filter((turn) => !capStopped(turn)).flatMap((turn) => turn.ids);
+    if (sentSince(turnStartSeq)) {
+      markCompleted(keptIds);
+      return;
+    }
+    // A folded turn was never claimed (a queued turn is claimed when it
+    // starts). Claim its rows, then touch the heartbeat strictly later: the
+    // host kills a container over a claim no heartbeat postdates
+    // (src/reconcile-session.ts), comparing by the millisecond.
+    markProcessing(foldedTurns.filter((turn) => !capStopped(turn)).flatMap((turn) => turn.ids));
+    const claimedAt = Date.now();
+    while (Date.now() <= claimedAt);
+    touchHeartbeat();
+    if (keptIds.length > 0) log(`Turn failed before sending anything — ${keptIds.length} message(s) left claimed`);
   };
 
   // Concurrent polling: push follow-ups into the active query. While a steering
@@ -652,12 +682,27 @@ export async function processQuery(
         // result (a rate limit, a 5xx) is settled below, before its notice.
         // A usage cap fails a task run at once: its rows are acked failed, so
         // the host counts the run and retries nothing.
+        // A provider may fold pushes into the running turn and answer them all
+        // with this one result. Their queued turns are settled with it and
+        // dropped at the turn boundary below, or every later answer lands one
+        // turn behind and the folded rows wait for a turn that never comes.
+        foldedTurns = queuedTurns.slice(0, (event.answeredInputs ?? 1) - 1);
+        const folded = foldedTurns.length;
+        if (folded > 0) {
+          log(`Result answered ${folded} queued turn(s) folded into this one`);
+          archivePrompts.splice(0, folded + 1, archivePrompts.slice(0, folded + 1).join('\n\n'));
+        }
         const resultText = event.text ?? '';
         // Only a live turn: a turn the SDK starts on its own after an answered
-        // one would otherwise fail rows already acked.
-        const capStop = answering && routing.taskRun === true && event.classification === 'quota';
+        // one, or after a failed one whose rows wait for the host's retry,
+        // would otherwise settle rows that are not its own.
+        const quota = answering && event.classification === 'quota';
+        const capStop = quota && routing.taskRun === true;
         const failed = event.isError === true;
-        if (!failed) markCompleted(turnIds);
+        if (!failed && answering) {
+          markCompleted([...turnIds, ...foldedTurns.flatMap((turn) => turn.ids)]);
+          turnSettled = true;
+        }
         if (resultText || failed) {
           const { hasUnwrapped, taskBlocks, undelivered } = await dispatchResultText(resultText, routing, {
             midTurnSent,
@@ -682,16 +727,27 @@ export async function processQuery(
             : [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
           if (routing.taskRun && !taskBlockNudged) await autoAppendTaskLog(archivedResult);
           if (failed) {
-            if (capStop) turnIds.forEach(markFailed);
-            else settleFailedTurn();
+            settleFailedTurn(quota);
             // A failed turn needs a visible notice even after a partial reply.
             // Only the provider's dedicated error field is channel content;
             // unwrapped model output and raw diagnostics remain private.
             const notice = event.error ?? GENERIC_FAILURE_NOTICE;
-            if (sendsFailureNotice(routing)) await deliverErrorResult(routing, notice);
-            // Keep the reason in the runner log, since the skipped notice may
-            // be the only place it would have been recorded.
-            else log(`Error result — notice not sent on this route: ${notice}`);
+            if (sendsFailureNotice(routing)) {
+              await deliverErrorResult(routing, notice);
+              noticedFailure.push(routing);
+            } else {
+              // Keep the reason in the runner log, since the skipped notice may
+              // be the only place it would have been recorded.
+              log(`Error result — notice not sent on this route: ${notice}`);
+            }
+            // Requests folded into the failed turn failed with it.
+            const noticed = [routing];
+            for (const { routing: target } of foldedTurns) {
+              if (!sendsFailureNotice(target) || noticed.some((prior) => sameNoticeRoute(prior, target))) continue;
+              noticed.push(target);
+              await deliverErrorResult(target, notice);
+              noticedFailure.push(target);
+            }
           }
           // An unwrapped final text only warrants the wrap-nudge when no
           // <message> block was delivered this turn. If a reply already went
@@ -752,6 +808,9 @@ export async function processQuery(
         turnStartSeq = maxOutboundSeq();
         midTurnTail = '';
         nudgedWindow = undefined;
+        queuedTurns.splice(0, foldedTurns.length);
+        foldedTurns = [];
+        noticedFailure = [];
         const next = queuedTurns.shift();
         if (next) adoptTurn(next);
         else {
@@ -772,11 +831,12 @@ export async function processQuery(
   // The stream ended with a turn still unanswered: an error, or a stream that
   // closed with no result. A cancel (a slash command, a stopped loop) acks the
   // cancelled turn and those queued behind it, as before. Otherwise the turn
-  // is settled like a failed result, and queued turns, which never started
-  // and so were never claimed, are still pending for the outer loop.
+  // is settled like a failed result, unless its result already settled it,
+  // and queued turns, which never started and so were never claimed, are
+  // still pending for the outer loop.
   const cancelled = endedForCommand || signal?.aborted;
   if (cancelled) markCompleted([...(answering ? turnIds : []), ...queuedTurns.flatMap((turn) => turn.ids)]);
-  else if (answering) settleFailedTurn();
+  else if (answering && !turnSettled) settleFailedTurn();
   if (!streamError) return { continuation: queryContinuation };
 
   const err = streamError.error;
@@ -791,11 +851,16 @@ export async function processQuery(
     // Completed turns are no longer answering or queued. Preserve partial
     // output from unfinished turns and report that the run did not finish.
     // A queued follow-up is still pending and the next batch answers it, so
-    // only queued retries, whose rows were acked, get a notice. Retrying the
-    // same route needs only one notice.
+    // only queued retries, whose rows were acked, and turns folded into the
+    // failed one get a notice. One notice per route, and none again where the
+    // failed result's own notice already went.
     const retries = queuedTurns.filter((turn) => turn.ids.length === 0);
-    const failedRoutes = [...(answering ? [routing] : []), ...retries.map((turn) => turn.routing)];
-    const noticed: RoutingContext[] = [];
+    const failedRoutes = [
+      ...(answering ? [routing] : []),
+      ...foldedTurns.map((turn) => turn.routing),
+      ...retries.map((turn) => turn.routing),
+    ];
+    const noticed: RoutingContext[] = [...noticedFailure];
     for (const target of failedRoutes) {
       if (!sendsFailureNotice(target)) continue;
       if (noticed.some((prior) => sameNoticeRoute(prior, target))) continue;
