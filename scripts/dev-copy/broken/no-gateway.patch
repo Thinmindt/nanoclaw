@@ -1,9 +1,0 @@
-diff --git a/src/gateway-providers/onecli.ts b/src/gateway-providers/onecli.ts
-index 4e69c356..0e18f159 100644
---- a/src/gateway-providers/onecli.ts
-+++ b/src/gateway-providers/onecli.ts
-@@ -119,3 +119,3 @@ export function withProviderEnv(contribution: OneCLIContribution, baseUrl = anth
-     ...contribution,
--    env: { ...contribution.env, ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: 'gateway-managed' },
-+    env: { ...contribution.env, ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_AUTH_TOKEN: 'gateway-managed', NO_PROXY: 'host.docker.internal', no_proxy: 'host.docker.internal' }, // Broken on purpose: model calls skip the gateway.
-   };
