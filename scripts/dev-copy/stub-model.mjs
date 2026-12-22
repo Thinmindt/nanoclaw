@@ -24,10 +24,10 @@ export function decide(body) {
   const user = blocks.map((b) => b.text ?? '').join('\n');
   const from = user.match(/from="([^"]+)"/)?.[1];
   let m;
-  if ((m = user.match(/dev-copy answer (\w+) reply=(\S+)/))) return say(m[2], `dev-copy relayed ${m[1]}`);
-  if ((m = user.match(/dev-copy question (\w+) reply=(\S+)/))) return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
-  if ((m = user.match(/dev-copy ask (\S+) (\w+)/))) return say(m[1], `dev-copy question ${m[2]} reply=${from}`);
-  if ((m = user.match(/dev-copy task (\w+) to=(\S+)/))) {
+  if ((m = user.match(/dev-copy answer (\w+) reply=([\w.-]+)/))) return say(m[2], `dev-copy relayed ${m[1]}`);
+  if ((m = user.match(/dev-copy question (\w+) reply=([\w.-]+)/))) return say(from, `dev-copy answer ${m[1]} reply=${m[2]}`);
+  if ((m = user.match(/dev-copy ask ([\w.-]+) (\w+)/))) return say(m[1], `dev-copy question ${m[2]} reply=${from}`);
+  if ((m = user.match(/dev-copy task (\w+) to=([\w.-]+)/))) {
     return { tool: { name: 'mcp__nanoclaw__send_message', input: { to: m[2], text: `dev-copy task fired ${m[1]}` } } };
   }
   if ((m = user.match(/dev-copy ping (\w+)/))) return say(from, `dev-copy pong ${m[1]}`);
