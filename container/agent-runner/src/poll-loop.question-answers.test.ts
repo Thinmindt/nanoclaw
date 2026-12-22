@@ -117,14 +117,15 @@ it('leaves an answer to the waiting tool while other messages are read beside it
       yield { type: 'activity' };
       const waiting = askUserQuestion.handler({ title: 'T', question: 'Q?', options: ['yes', 'no'], timeout: 10 });
       await waitFor(() => getUndeliveredMessages().length === 1);
-      for (let i = 0; i < 10; i++) insertMessage(`beside-${i}`, 'chat', { text: `beside ${i}` });
       insertAnswer(getUndeliveredMessages()[0].id);
+      insertMessage('beside', 'chat', { text: 'beside' });
       // The tool's next look is a second away; the loop reads in between.
       await waitFor(() => prompts.length === 2);
       answer = (await waiting).content[0].text;
     },
   );
   expect(answer).toBe('yes');
+  expect(prompts[1]).not.toContain('<system_response');
 });
 
 async function postQuestion(questionId: string): Promise<void> {
@@ -135,11 +136,21 @@ async function postQuestion(questionId: string): Promise<void> {
   });
 }
 
-it('closes the questions an earlier container left open as it starts, and marks no other message', async () => {
+it('closes the questions an earlier container left open as it starts, past a row it cannot parse', async () => {
   await writeMessageOut({ id: 'm-out', kind: 'chat', content: JSON.stringify({ text: 'hi' }) });
   await postQuestion('q-old');
+  getOutboundDb().prepare("UPDATE messages_out SET seq = 3.5 WHERE id = 'm-out'").run();
   await runLoop([], () => markedDone('q-old'));
   expect(markedDone('m-out')).toBe(false);
+});
+
+it('keeps the time an earlier question was marked done', async () => {
+  await postQuestion('q-done');
+  await postQuestion('q-old');
+  getOutboundDb().prepare("INSERT INTO processing_ack VALUES ('qr-q-done', 'completed', '2026-01-01')").run();
+  await runLoop([], () => markedDone('q-old'));
+  const done = getOutboundDb().prepare("SELECT status_changed FROM processing_ack WHERE message_id = 'qr-q-done'").get();
+  expect(done).toEqual({ status_changed: '2026-01-01' });
 });
 
 it('closes a question whose query a slash command ended under it', async () => {

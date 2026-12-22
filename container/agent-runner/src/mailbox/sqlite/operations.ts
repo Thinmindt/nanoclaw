@@ -94,6 +94,15 @@ export function sqliteMarkScriptSkipped(skips: Array<{ id: string; reason: strin
   })();
 }
 
+export function sqliteCloseQuestions(): void {
+  getOutboundDb()
+    .prepare(
+      `INSERT OR IGNORE INTO processing_ack (message_id, status, status_changed)
+       SELECT 'qr-' || id, 'completed', ? FROM messages_out WHERE content LIKE '%"type":"ask_question"%'`,
+    )
+    .run(new Date().toISOString());
+}
+
 export function sqliteGetMessageIn(id: string): MessageInRow | undefined {
   return readInbound(
     (inbound) => inbound.prepare('SELECT * FROM messages_in WHERE id = ?').get(id) as MessageInRow | undefined,

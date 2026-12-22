@@ -4,7 +4,6 @@
 import { getConfig } from '../config.js';
 import { getAgentMailbox } from '../mailbox/index.js';
 import type { InboundMessage } from '../mailbox/types.js';
-import { getUndeliveredMessages } from './messages-out.js';
 
 export interface MessageInRow {
   id: string;
@@ -114,19 +113,13 @@ export function findQuestionResponse(questionId: string): MessageInRow | undefin
   return message && messageRow(message);
 }
 
-/** The id the host stores a question's answer under (src/modules/interactive/index.ts). */
-export function questionAnswerId(questionId: string): string {
-  return `qr-${questionId}`;
-}
-
 /**
  * Marks every question asked so far done, so a later tap says it is no longer
  * available. Only for when no question tool can be waiting: its container was
  * replaced, or its query ended under it.
  */
 export function closeAbandonedQuestions(): void {
-  const questions = getUndeliveredMessages().filter((message) => message.content.includes('"type":"ask_question"'));
-  markCompleted(questions.map((message) => questionAnswerId(message.id)));
+  getAgentMailbox().operations.closeQuestions();
 }
 
 export function findCliResponse(requestId: string): MessageInRow | undefined {

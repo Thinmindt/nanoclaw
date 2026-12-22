@@ -267,7 +267,7 @@ One-shot and recurring tasks use the same tables — no separate scheduler.
 **Recurring:** Same, plus a `recurrence` cron expression. After the host marks a row as handled/delivered, if `recurrence` is set, it inserts a new row with `process_after`/`deliver_after` advanced to the next cron occurrence. Next time is computed from the scheduled time (not wall clock) to prevent drift.
 
 **Host sweep** (every ~60s across all sessions, up to 8 reconciled concurrently through the keyed workqueue):
-- `inbound.db` → `messages_in WHERE status = 'pending' AND (process_after IS NULL OR process_after <= now())` → wake agent
+- `inbound.db` → `messages_in WHERE status = 'pending' AND kind != 'system' AND trigger = 1 AND (process_after IS NULL OR process_after <= now())` → wake agent
 - A `processing_ack` (in `outbound.db`) whose claim, or the `.heartbeat` mtime, is older than the stale threshold → stale detection, increment tries, reschedule `process_after` with backoff
 - `outbound.db` → due `messages_out` rows not yet in the host's `delivered` table (in `inbound.db`) → deliver
 - After completing/delivering a row with `recurrence`, insert next occurrence

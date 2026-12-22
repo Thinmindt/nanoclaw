@@ -7,7 +7,7 @@
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { findQuestionResponse, getMessageIn, markCompleted, questionAnswerId } from '../db/messages-in.js';
+import { findQuestionResponse, getMessageIn, markCompleted } from '../db/messages-in.js';
 import { getDeliveryStatus, writeMessageOut } from '../db/messages-out.js';
 import { getSessionRouting, resolveDestinationThread } from '../db/session-routing.js';
 import { getCurrentReplyRoute } from '../db/session-state.js';
@@ -161,10 +161,10 @@ export const MAX_CARD_QUESTION_LENGTH = 2000;
  * (findQuestionResponse would skip the marked row).
  */
 function giveUp(questionId: string, reason: string) {
-  const answerId = questionAnswerId(questionId);
+  const answerId = `qr-${questionId}`; // as the host stores it (src/modules/interactive/index.ts)
   markCompleted([answerId]);
   const answer = getMessageIn(answerId);
-  log(`ask_user_question gave up${answer ? ', answered at the last moment' : ''}: ${questionId} (${reason})`);
+  log(`ask_user_question gave up: ${questionId} (${reason})`);
   return answer ? ok(JSON.parse(answer.content).selectedOption) : err(reason);
 }
 

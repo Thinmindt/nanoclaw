@@ -425,6 +425,7 @@ Everything below is handled by the agent-runner, not the provider.
 │                                         │
 │  1. Query messages_in for pending rows  │
 │     WHERE status = 'pending'            │
+│     AND kind != 'system'                │
 │     AND (process_after IS NULL          │
 │          OR process_after <= now())     │
 │                                         │

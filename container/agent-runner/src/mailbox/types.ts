@@ -53,6 +53,8 @@ export interface MailboxOperations {
   markScriptSkipped(skips: Array<{ id: string; reason: string }>): void;
   getMessageIn(id: string): InboundMessage | undefined;
   findQuestionResponse(questionId: string): InboundMessage | undefined;
+  /** Marks the answer id (`qr-<question id>`) of every question asked so far completed; a mark already there stays. */
+  closeQuestions(): void;
   findCliResponse(requestId: string): InboundMessage | undefined;
   writeMessageOut(message: OutboundMessageDraft): Promise<number>;
   getMessageIdBySeq(sequence: number): string | null;

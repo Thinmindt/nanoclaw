@@ -6,6 +6,7 @@ import {
   sqliteSetContainerToolInFlight,
 } from './connection.js';
 import {
+  sqliteCloseQuestions,
   sqliteDeleteState,
   sqliteFindByName,
   sqliteFindByRouting,
@@ -232,4 +233,5 @@ export class SqliteAgentMailbox implements AgentMailbox {
 
   clearContainerToolInFlight = sqliteClearContainerToolInFlight;
   clearStaleProcessingAcks = sqliteClearStaleProcessingAcks;
+  closeQuestions = sqliteCloseQuestions;
 }
