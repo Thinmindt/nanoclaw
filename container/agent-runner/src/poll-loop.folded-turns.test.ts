@@ -9,7 +9,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-import { afterEach, beforeEach, expect, it, setDefaultTimeout, spyOn } from 'bun:test';
+import { afterEach, beforeEach, expect, it, setDefaultTimeout, setSystemTime, spyOn } from 'bun:test';
 
 import { FAILURE_NOTICE_FIELD } from './formatter.js';
 import { getAgentMailbox } from './mailbox/index.js';
@@ -86,6 +86,8 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2500): Promise<void
 
 /** The prompt each exchange was archived with, as the ids of the messages it carries. */
 let archived: string[][] = [];
+/** The prompt each query started with, as the ids of the messages it carries. */
+let queried: string[][] = [];
 const IDS = ['request-a', 'request-b', 'request-c'];
 
 /**
@@ -103,12 +105,15 @@ async function runLoop(
     registerMemorySessionHook: () => {},
     isSessionInvalid: () => false,
     onExchangeComplete: (exchange) => archived.push(IDS.filter((id) => exchange.prompt.includes(id))),
-    query: () => ({
-      events: queries++ === 0 ? events(pushes) : (async function* () {})(),
-      push: (prompt) => pushes.push(prompt),
-      end: () => {},
-      abort: () => {},
-    }),
+    query: (input) => {
+      queried.push(IDS.filter((id) => input.prompt.includes(id)));
+      return {
+        events: queries++ === 0 ? events(pushes) : (async function* () {})(),
+        push: (prompt) => pushes.push(prompt),
+        end: () => {},
+        abort: () => {},
+      };
+    },
   };
   const loop = runPollLoop({
     provider,
@@ -133,6 +138,7 @@ beforeEach(() => {
   prevHeartbeat = process.env.NANOCLAW_HEARTBEAT_PATH;
   process.env.NANOCLAW_HEARTBEAT_PATH = path.join(tmp, 'heartbeat');
   archived = [];
+  queried = [];
   initTestSessionDb();
   getInboundDb().exec(
     `INSERT INTO destinations (name, display_name, type, channel_type, platform_id)
@@ -326,25 +332,37 @@ it('keeps them claimed, and notices no thread again, when a turn the SDK starts 
   ]);
 });
 
-it('handles a silently failed folded turn at once when the wall clock stands still', async () => {
+it('handles a silently failed folded turn at once when the wall clock stands still, and later stamps keep the heartbeat after its claims', async () => {
   insertMessage('request-a', 'thread-1');
   const seen: unknown[] = [];
   await runLoop(
     async function* (pushes) {
       insertMessage('request-b', 'thread-2');
       await waitFor(() => pushes.length === 1);
-      const clock = spyOn(Date, 'now').mockReturnValue(Date.now());
+      const now = Date.now();
+      setSystemTime(now);
+      // A wait on the stopped clock would spin: reads past a bound fail by name.
+      let reads = 0;
+      const clock = spyOn(Date, 'now').mockImplementation(() => {
+        if (++reads > 10_000) throw new Error('waited on a stalled clock');
+        return now;
+      });
       const started = performance.now();
       try {
         yield { ...FAILED, answeredInputs: 2 };
+        seen.push(performance.now() - started < 1000);
+        // Each event stamps the heartbeat, here in the claim's own millisecond.
+        yield { type: 'text', text: '<internal>still working</internal>' };
+        seen.push(claimsNoHeartbeatPostdates());
       } finally {
         clock.mockRestore();
+        setSystemTime();
       }
-      seen.push(performance.now() - started < 1000, ['request-a', 'request-b'].map(ackStatus));
+      seen.push(['request-a', 'request-b'].map(ackStatus));
     },
-    () => seen.length > 0,
+    () => seen.length > 2,
   );
-  expect(seen).toEqual([true, ['processing', 'processing']]);
+  expect(seen).toEqual([true, [], ['processing', 'processing']]);
 });
 
 const CAP = { type: 'result', text: null, isError: true, classification: 'quota', cause: 'Out of credits' } as const;
@@ -381,16 +399,13 @@ it('under a usage cap, fails a task run folded into a chat turn and does not ret
   expect(seen).toEqual([['processing', 'failed'], 1, ['thread-1']]);
 });
 
-/** Make the first ack write of `status` throw, as a locked database does. */
-function failAck(status: string) {
+/** Make the ack write of `status` numbered `n` (from 1) throw, as a locked database does. */
+function failAck(status: string, n = 1) {
   const operations = getAgentMailbox().operations;
   const mark = operations.markMessages.bind(operations);
-  let thrown = false;
+  let writes = 0;
   return spyOn(operations, 'markMessages').mockImplementation((ids, to) => {
-    if (to === status && !thrown) {
-      thrown = true;
-      throw new Error('database is locked');
-    }
+    if (to === status && ++writes === n) throw new Error('database is locked');
     return mark(ids, to);
   });
 }
@@ -444,6 +459,51 @@ it('settles a failed folded turn when the stream ends if its ack write threw', a
     spy.mockRestore();
   }
   expect(['request-a', 'request-b'].map(ackStatus)).toEqual(['completed', 'completed']);
+});
+
+it('claims a silently failed folded turn when the stream ends if its claim write threw', async () => {
+  insertMessage('request-a', 'thread-1');
+  const spy = failAck('processing', 2); // the first is the turn's own claim
+  const end = performance.now() + 2 * THREE_POLLS;
+  try {
+    await runLoop(
+      async function* (pushes) {
+        insertMessage('request-b', 'thread-2');
+        await waitFor(() => pushes.length === 1);
+        yield { ...FAILED, answeredInputs: 2 };
+      },
+      () => performance.now() > end,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+  // Left pending, B would start a query of its own before the host retries A.
+  expect([['request-a', 'request-b'].map(ackStatus), claimsNoHeartbeatPostdates(), notices(), queried]).toEqual([
+    ['processing', 'processing'],
+    [],
+    ['thread-1', 'thread-2'],
+    [['request-a']],
+  ]);
+});
+
+it('completes an answered folded turn when the stream ends if its ack write threw', async () => {
+  insertMessage('request-a', 'thread-1');
+  const spy = failAck('completed');
+  const end = performance.now() + 2 * THREE_POLLS;
+  try {
+    await runLoop(
+      async function* (pushes) {
+        insertMessage('request-b', 'thread-2');
+        await waitFor(() => pushes.length === 1);
+        yield { type: 'text', text: '<message to="main">Answered A and B</message>' };
+        yield { type: 'result', text: '', answeredInputs: 2 };
+      },
+      () => performance.now() > end,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+  expect([['request-a', 'request-b'].map(ackStatus), queried]).toEqual([['completed', 'completed'], [['request-a']]]);
 });
 
 /** Make the outbound write numbered `n` (from 1) throw, as a locked database does. */

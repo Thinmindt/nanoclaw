@@ -440,9 +440,11 @@ export async function processQuery(
   // turn), each with its own rows and route. Settled with that turn, and
   // dropped from queuedTurns at the turn boundary.
   let foldedTurns: QueuedTurn[] = [];
-  // Set once the turn's rows are settled, so a throw after that (a notice
-  // write) does not settle them again when the stream ends: a second settle
-  // would read the notice as something the turn sent.
+  // Set once a turn's rows are acked, or a silent failed turn's claimed, so a
+  // throw after that (a notice write) does not settle them again when the
+  // stream ends: a second settle would read the notice as something the turn
+  // sent. A failed turn that sent something is left unset: settled again, it
+  // writes the same acks.
   let turnSettled = false;
   // Whether a usage cap stopped the turn: a settle retried at the stream end
   // must fail its task runs as the result did.
@@ -696,7 +698,7 @@ export async function processQuery(
           archivePrompts.splice(0, folded + 1, archivePrompts.slice(0, folded + 1).join('\n\n'));
         }
         const resultText = event.text ?? '';
-        turnCapped = event.classification === 'quota';
+        turnCapped = answering && event.classification === 'quota';
         const capStop = turnCapped && routing.taskRun === true;
         const failed = event.isError === true;
         // Only a live turn settles rows: a turn the SDK starts on its own after
