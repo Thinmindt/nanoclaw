@@ -139,9 +139,12 @@ wait_for 120 "the one-shot task did not report" said "dev-copy task fired $n"
 
 current=gateway-off
 timeout 30 docker stop onecli >/dev/null
+before=$(grep -c '' "$logs/stub-requests.jsonl")
 say "dev-copy ping off$n"
 sleep 60
 if said "dev-copy pong off$n"; then fail "an answer came with the gateway stopped"; fi
-echo "With the gateway stopped, no answer in 60s."
+# The stub logs every request, readable or not: one it could not answer still counts.
+[ "$(grep -c '' "$logs/stub-requests.jsonl")" = "$before" ] || fail "the stub model was reached with the gateway stopped"
+echo "With the gateway stopped, no answer in 60s and no request reached the stub model."
 
 verdict pass
