@@ -71,6 +71,19 @@ function deliveredRow(
   return row;
 }
 
+/** The failure notices in the session's inbound mailbox. */
+function notices(): Array<{ kind: string; trigger: number; text: string }> {
+  const db = new Database(inboundDbPath(session.agent_group_id, session.id), { readonly: true });
+  const rows = db
+    .prepare(
+      `SELECT kind, trigger, json_extract(content, '$.text') AS text FROM messages_in
+       WHERE json_extract(content, '$.failureNotice') = 1`,
+    )
+    .all() as Array<{ kind: string; trigger: number; text: string }>;
+  db.close();
+  return rows;
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   let reject!: (err: unknown) => void;
@@ -188,6 +201,7 @@ describe('delivery deadline', () => {
 
     await deliverSessionMessages(session);
     expect(calls).toEqual(['out-slow']);
+    expect(notices()).toEqual([]);
   });
 
   it("a late success of the session's first reply still carries firstDelivery to post-delivery hooks", async () => {
@@ -300,6 +314,40 @@ describe('delivery deadline', () => {
 
     await deliverSessionMessages(session);
     expect(calls).toEqual(['out-wedged', 'out-wedged']);
+  });
+
+  it.each([
+    {
+      row: 'a message',
+      kind: 'chat',
+      content: { text: 'porch light report' },
+      line:
+        'No result after 60 minutes: your message "porch light report" to telegram/telegram:123 was given up. ' +
+        'It may still arrive, so sending it again could deliver it twice.',
+    },
+    {
+      row: 'a host action',
+      kind: 'system',
+      content: { action: 'test_hung_build' },
+      line:
+        'No result after 60 minutes: a host action (test_hung_build) to telegram/telegram:123 was given up. ' +
+        'It may still finish.',
+    },
+  ])('$row given up after the window leaves its session one quiet line', async ({ kind, content, line }) => {
+    registerDeliveryAction('test_hung_build', () => new Promise<void>(() => {}), unguarded('test fixture'));
+    insertOutbound(session, 'out-wedged', kind, content);
+    recordingAdapter(() => new Promise<string>(() => {}));
+    vi.spyOn(log, 'warn').mockImplementation(() => {});
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    const drain = track(deliverSessionMessages(session));
+    await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+    await drain.promise;
+    expect(notices()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+
+    await vi.waitFor(() => expect(notices()).toEqual([{ kind: 'chat', trigger: 0, text: line }]));
+    expect(deliveredRow(session, 'out-wedged')?.status).toBe('failed');
   });
 
   it('a send that lands after the give-up leaves the row failed and runs no follow-through', async () => {

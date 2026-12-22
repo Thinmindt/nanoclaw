@@ -50,7 +50,7 @@ const MAX_DELIVERY_ATTEMPTS = 3;
 const DELIVERY_CONCURRENCY = 8;
 
 /** How long a drain waits on one send. Past it the row is parked (overdueDeliveries) and the drain returns. */
-const DELIVERY_DEADLINE_MS = 60_000;
+export const DELIVERY_DEADLINE_MS = 60_000;
 /**
  * How long a poll tick waits on one session's drain. A slower drain finishes in the background, still holding
  * inflightDeliveries, so later ticks skip that session; backgroundDrains caps how many.
@@ -125,8 +125,8 @@ const inflightDeliveries = new Set<string>();
 /**
  * Per session, ids of rows whose send passed its deadline and has not settled. Drains skip them, so a send that
  * may still land is not repeated once its row is recorded: a late success marks the row delivered, a late failure
- * counts an attempt and the next tick retries, and at OVERDUE_GIVE_UP_MS the row is marked failed (it stays failed
- * if the send lands later). A row leaves only after that bookkeeping. Later rows keep going meanwhile, so a parked
+ * counts an attempt and the next tick retries, and at OVERDUE_GIVE_UP_MS the row is given up (it stays failed if
+ * the send lands later). A row leaves only after that bookkeeping. Later rows keep going meanwhile, so a parked
  * row can land after them, the same reordering a failed-then-retried row already has.
  */
 const overdueDeliveries = new Map<string, Set<string>>();
@@ -379,8 +379,8 @@ async function drainSession(session: Session): Promise<void> {
   }
 }
 
-/** True when `promise` settles, either way, within `ms`. Never rejects. */
-async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
+/** True when `promise` settles, either way, within `ms`. Never rejects; a later rejection goes unreported here. */
+export async function settlesWithin(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<false>((resolve) => {
     timer = setTimeout(() => resolve(false), ms);
@@ -467,9 +467,11 @@ async function failDelivery(
     /* eslint-enable no-catch-all/no-catch-all */
     return;
   }
+  const notDelivered = (attempts: number) => (what: string) =>
+    `Not delivered: ${what} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
   if (err instanceof Undeliverable) {
     log.error('Message cannot be delivered, giving up', { messageId: msg.id, sessionId: session.id, err });
-    await giveUp(msg, session, agentGroup, 1, err);
+    await giveUp(msg, session, agentGroup, notDelivered(1));
     return;
   }
   const attempts = await recordAttemptRow(msg.id, session.id, err);
@@ -480,7 +482,7 @@ async function failDelivery(
       attempts,
       err,
     });
-    await giveUp(msg, session, agentGroup, attempts, err);
+    await giveUp(msg, session, agentGroup, notDelivered(attempts));
   } else {
     log.warn('Message delivery failed, will retry', {
       messageId: msg.id,
@@ -541,20 +543,20 @@ function describeOutbound(msg: OutboundMessage): string {
 class Undeliverable extends Error {}
 
 /**
- * Never throws. Marks the row failed, then leaves the sending session one line saying which message it was. Only a
- * recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into an existing
- * mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active stays).
+ * Never throws. Marks the row failed, then leaves the sending session one line, which `line` writes around what the
+ * row was. Only a recorded mark is told: an unrecorded row comes back next tick and is told then. The line goes into
+ * an existing mailbox only, so a deleted session is never re-created, and it is no inbound activity (last_active
+ * stays).
  */
 async function giveUp(
   msg: OutboundMessage,
   session: Session,
   agentGroup: AgentGroup,
-  attempts: number,
-  err: unknown,
+  line: (what: string) => string,
 ): Promise<void> {
   if (!(await markFailed(msg, session, agentGroup))) return;
   try {
-    const text = `Not delivered: ${describeOutbound(msg)}${routeClause(' to ', msg)} was given up (attempts: ${attempts}, last error: ${String(err)}).`;
+    const text = line(`${describeOutbound(msg)}${routeClause(' to ', msg)}`);
     await tellGiveUp(session, text, (notice) =>
       withExistingMailboxSession(agentGroup.id, session.id, (mailbox) => mailbox.insertMessage(notice)),
     );
@@ -631,20 +633,27 @@ function parkOverdueDelivery(
   else log.warn('Message delivery passed its deadline, parked until the send settles', context);
 
   let gaveUp = false;
-  const giveUp = setTimeout(() => {
+  const giveUpTimer = setTimeout(() => {
     gaveUp = true;
     log.error('Parked delivery never settled, marking it failed', {
       messageId: msg.id,
       sessionId: session.id,
       giveUpMs: OVERDUE_GIVE_UP_MS,
     });
-    void markFailed(msg, session, agentGroup).finally(() => unparkDelivery(session.id, msg.id));
+    const mayStill = msg.kind === 'system' ? 'finish' : 'arrive, so sending it again could deliver it twice';
+    void giveUp(
+      msg,
+      session,
+      agentGroup,
+      (what) =>
+        `No result after ${OVERDUE_GIVE_UP_MS / 60_000} minutes: ${what} was given up. It may still ${mayStill}.`,
+    ).finally(() => unparkDelivery(session.id, msg.id));
   }, OVERDUE_GIVE_UP_MS);
-  giveUp.unref();
+  giveUpTimer.unref();
 
   // After the give-up the row is recorded and unparked there, so a settle changes nothing.
   void send
-    .finally(() => clearTimeout(giveUp))
+    .finally(() => clearTimeout(giveUpTimer))
     .then(async (platformMsgId) => {
       if (gaveUp) {
         log.warn('Parked send landed after the give-up, the row stays marked failed', {
