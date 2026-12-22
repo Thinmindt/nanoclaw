@@ -33,10 +33,8 @@ fail() {
   echo "::endgroup::"
   verdict "fail at $current: $1"
   for f in "$logs/$current.log" "$src/logs/nanoclaw.error.log" "$src/logs/nanoclaw.log"; do
-    if [ -f "$f" ]; then
-      echo "--- last lines of $f"
-      tail -n 40 "$f"
-    fi
+    echo "--- last lines of $f"
+    tail -n 40 "$f"
   done
   echo "--- the stub model's last requests"
   jq -c --arg key "Bearer $key" '.authorization |= (if . == $key then "the gateway key" else . end)' \
@@ -89,8 +87,6 @@ echo "Commit under test: $(git -C "$src" rev-parse HEAD)${patch:+, with broken/$
 if [ -n "$patch" ]; then git -C "$src" apply "$here/broken/$patch.patch"; fi
 cd "$src"
 
-node "$here/stub-model.mjs" "$stub_port" "$logs/stub-requests.jsonl" &
-
 # Each limit is a few times what the step took on the first runs (docs/dev-copy.md). Together
 # they come to 34 minutes, under the job's 40, so a step's own limit always fires first.
 run install 240 pnpm install --frozen-lockfile
@@ -98,6 +94,7 @@ run build 120 pnpm run build
 run setup-environment 60 "${setup[@]}" environment
 run setup-container 360 "${setup[@]}" container
 run setup-gateway 240 "${setup[@]}" gateway onecli
+node "$here/stub-model.mjs" "$stub_port" "$logs/stub-requests.jsonl" &
 export NANOCLAW_ANTHROPIC_BASE_URL="http://host.docker.internal:$stub_port" NANOCLAW_ANTHROPIC_AUTH_TOKEN="$key"
 run setup-gateway-auth 60 "${setup[@]}" gateway-auth claude
 unset NANOCLAW_ANTHROPIC_BASE_URL NANOCLAW_ANTHROPIC_AUTH_TOKEN
