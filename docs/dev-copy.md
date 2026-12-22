@@ -18,7 +18,9 @@ gh workflow run dev-copy.yml --repo <owner>/<repo> --ref main -f commit=$(git re
 ```
 
 or **Actions → dev-copy → Run workflow** on GitHub. Anything but a full commit id is refused
-before the job does anything else. The run takes about 20 minutes and stops at 40.
+before the job does anything else. The first runs took about 5 minutes; a broken version
+that waits out a limit takes up to 7. The job stops at 40 minutes, but each step's own limit
+fires first: the limits are a few times each step's time on those runs and add up to 34.
 
 ## When to use it
 
@@ -47,7 +49,8 @@ need it.
    the stub.
 
 The run ends with one line: `VERDICT: pass`, or `VERDICT: fail at <step>: <reason>` followed by
-the last lines of that step's output and of the host log.
+the last lines of that step's output and of the host log, the stub's last requests and the
+agent containers' logs. A step stopped at its time limit exits 124.
 
 ## What a green run does not cover
 

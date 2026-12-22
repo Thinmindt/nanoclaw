@@ -18,10 +18,8 @@ const say = (to, text) => ({ text: `<message to="${to}">${text}</message>` });
 
 /** The reply to one request: `{ text }` ends the turn, `{ tool }` calls a tool. */
 export function decide(body) {
-  const turn = [...(body.messages ?? [])].reverse().find((m) => m.role === 'user');
-  const blocks = typeof turn?.content === 'string' ? [{ type: 'text', text: turn.content }] : (turn?.content ?? []);
-  if (blocks.some((b) => b.type === 'tool_result')) return { text: '<internal>sent</internal>' };
-  const user = blocks.map((b) => b.text ?? '').join('\n');
+  const turn = [...body.messages].reverse().find((m) => m.role === 'user');
+  const user = turn.content.map((b) => b.text).join('\n');
   // The newest inbound message; instructions around it may quote `from="name"` too.
   const [, from, text = ''] = [...user.matchAll(/<message [^>]*from="([^"]+)"[^>]*>([^<]*)<\/message>/g)].at(-1) ?? [];
   let m;
@@ -75,16 +73,11 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       let raw = '';
       req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
-        const record = { path: req.url, authorization: req.headers.authorization };
-        if (req.method !== 'POST' || new URL(req.url, 'http://stub').pathname !== '/v1/messages') {
-          fs.appendFileSync(requestLog, JSON.stringify(record) + '\n');
-          res.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":1}');
-          return;
-        }
         const body = JSON.parse(raw);
         const reply = decide(body);
-        const asked = JSON.stringify(body.messages?.at(-1)?.content).slice(-400);
-        fs.appendFileSync(requestLog, JSON.stringify({ ...record, asked, reply }) + '\n');
+        const asked = JSON.stringify(body.messages.at(-1).content).slice(-400);
+        const record = { path: req.url, authorization: req.headers.authorization, asked, reply };
+        fs.appendFileSync(requestLog, JSON.stringify(record) + '\n');
         res.writeHead(200, { 'content-type': 'text/event-stream' }).end(sse(reply));
       });
     })
