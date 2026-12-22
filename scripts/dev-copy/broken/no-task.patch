@@ -1,0 +1,8 @@
+diff --git a/src/mailbox/sqlite/tasks.ts b/src/mailbox/sqlite/tasks.ts
+index 3397529a..1a8b8e9c 100644
+--- a/src/mailbox/sqlite/tasks.ts
++++ b/src/mailbox/sqlite/tasks.ts
+@@ -37,2 +37,3 @@ export function insertTaskRow(db: Database.Database, row: TaskWrite, sequence =
+     onWake: record.onWake ? 1 : 0,
++    processAfter: '2999-01-01T00:00:00.000Z', // Broken on purpose: no task comes due.
+   });

@@ -31,8 +31,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
+      fail-fast: false
       matrix:
-        broken: ${{ fromJSON(github.event_name == 'pull_request' && '["", "stale"]' || '[""]') }}
+        broken: ${{ fromJSON(github.event_name == 'pull_request' && '["", "no-build", "no-start", "no-answer", "no-gateway", "key-leak", "no-relay", "no-task"]' || '[""]') }}
     env:
       COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha }}
       BROKEN: ${{ matrix.broken }}
@@ -67,7 +68,9 @@ jobs:
             no-build) expected='VERDICT: fail at build:' ;;
             no-start) expected='VERDICT: fail at start:' ;;
             no-answer) expected='VERDICT: fail at answer:' ;;
-            stale) expected='VERDICT: fail at start:' ;;
+            no-gateway | key-leak) expected='VERDICT: fail at answer:' ;;
+            no-relay) expected='VERDICT: fail at agent-to-agent:' ;;
+            no-task) expected='VERDICT: fail at task:' ;;
           esac
           verdict=$(cat verdict)
           echo "$COMMIT${BROKEN:+ with broken/$BROKEN.patch}: $verdict" | tee -a "$GITHUB_STEP_SUMMARY"

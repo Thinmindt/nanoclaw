@@ -1,0 +1,8 @@
+diff --git a/src/modules/agent-to-agent/agent-route.ts b/src/modules/agent-to-agent/agent-route.ts
+index e39fbce9..0113803a 100644
+--- a/src/modules/agent-to-agent/agent-route.ts
++++ b/src/modules/agent-to-agent/agent-route.ts
+@@ -215,2 +215,3 @@ export async function routeAgentMessage(
+   const targetAgentGroupId = msg.platform_id;
++  if (targetAgentGroupId) return; // Broken on purpose: agent-to-agent messages go nowhere.
+   if (!targetAgentGroupId) {
