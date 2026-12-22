@@ -40,6 +40,8 @@ type Block = { type: 'text'; text: string } | { type: 'tool_use'; id: string; na
 
 let requests: string[] = [];
 let script: Array<{ name: string; input: unknown }> = [];
+/** A request carrying this text is refused with a 400, which the CLI does not retry. */
+let refuse: string | undefined;
 
 function sse(blocks: Block[], stopReason: string): string {
   const events: unknown[] = [
@@ -106,6 +108,12 @@ function serveStub(): ReturnType<typeof Bun.serve> {
       if (new URL(request.url).pathname !== '/v1/messages') return Response.json({});
       const text = await request.text();
       requests.push(text);
+      if (refuse && text.includes(refuse)) {
+        return Response.json(
+          { type: 'error', error: { type: 'invalid_request_error', message: 'stub refusal' } },
+          { status: 400 },
+        );
+      }
       return reply(JSON.parse(text) as Body);
     },
   });
@@ -270,11 +278,16 @@ async function session(
 /**
  * The first result of a session whose model calls a slow tool, and the
  * requests it sent. With `push`, a second prompt goes in once the model has
- * been asked, so it arrives while the tool runs.
+ * been asked, so it arrives while the tool runs. With `refused`, the model
+ * refuses the request that carries the pushed prompt.
  */
-async function firstResultOfSlowTurn(push: boolean): Promise<{ requests: string[]; answeredInputs?: number }> {
+async function firstResultOfSlowTurn(
+  push: boolean,
+  refused = false,
+): Promise<{ requests: string[]; answeredInputs?: number; isError?: boolean }> {
   requests = [];
   script = [{ name: 'Bash', input: { command: 'sleep 3', description: 'wait' } }];
+  refuse = refused ? 'FOLDED_PROMPT' : undefined;
   const query = seatProvider(newSeat()).query({ prompt: 'SLOW_PROMPT', cwd });
   let pushed = !push;
   try {
@@ -283,7 +296,9 @@ async function firstResultOfSlowTurn(push: boolean): Promise<{ requests: string[
         query.push('FOLDED_PROMPT');
         pushed = true;
       }
-      if (event.type === 'result') return { requests: [...requests], answeredInputs: event.answeredInputs };
+      if (event.type === 'result') {
+        return { requests: [...requests], answeredInputs: event.answeredInputs, isError: event.isError };
+      }
     }
     throw new Error('stream ended with no result');
   } finally {
@@ -446,5 +461,15 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     expect([loaded(folded.requests, 'FOLDED_PROMPT'), folded.answeredInputs]).toEqual([true, 2]);
     const alone = await firstResultOfSlowTurn(false);
     expect(alone.answeredInputs).toBeUndefined();
+  }, 120_000);
+
+  // The runner settles a failed fold on the same count.
+  it('counts a folded prompt on the result of a turn the model then refuses', async () => {
+    const refused = await firstResultOfSlowTurn(true, true);
+    expect([loaded(refused.requests, 'FOLDED_PROMPT'), refused.isError, refused.answeredInputs]).toEqual([
+      true,
+      true,
+      2,
+    ]);
   }, 120_000);
 });
