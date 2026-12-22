@@ -12,11 +12,17 @@ export function heartbeatPath(): string {
   return process.env.NANOCLAW_HEARTBEAT_PATH || DEFAULT_HEARTBEAT_PATH;
 }
 
-export function touchHeartbeat(): void {
+// The latest stamp: a later touch never stamps earlier, so a stamp set past
+// a claim (poll-loop.ts) stays past it.
+let lastStampMs = 0;
+
+/** Stamp the heartbeat with `at`, now by default. A missing file is created, stamped now. */
+export function touchHeartbeat(at = new Date()): void {
   const heartbeat = heartbeatPath();
-  const now = new Date();
+  lastStampMs = Math.max(lastStampMs, at.getTime());
+  const stamp = new Date(lastStampMs);
   try {
-    fs.utimesSync(heartbeat, now, now);
+    fs.utimesSync(heartbeat, stamp, stamp);
   } catch {
     try {
       fs.writeFileSync(heartbeat, '');

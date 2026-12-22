@@ -40,6 +40,8 @@ type Block = { type: 'text'; text: string } | { type: 'tool_use'; id: string; na
 
 let requests: string[] = [];
 let script: Array<{ name: string; input: unknown }> = [];
+/** A request carrying this text is refused with a 400, which the CLI does not retry. */
+let refuse: string | undefined;
 
 function sse(blocks: Block[], stopReason: string): string {
   const events: unknown[] = [
@@ -106,6 +108,12 @@ function serveStub(): ReturnType<typeof Bun.serve> {
       if (new URL(request.url).pathname !== '/v1/messages') return Response.json({});
       const text = await request.text();
       requests.push(text);
+      if (refuse && text.includes(refuse)) {
+        return Response.json(
+          { type: 'error', error: { type: 'invalid_request_error', message: 'stub refusal' } },
+          { status: 400 },
+        );
+      }
       return reply(JSON.parse(text) as Body);
     },
   });
@@ -225,14 +233,8 @@ function newSeat(settings = SEAT_SETTINGS): string {
   return home;
 }
 
-async function session(
-  prompts: string[],
-  steps: typeof script,
-  home = newSeat(),
-  continuation?: string,
-): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
-  requests = [];
-  script = steps;
+/** The provider as the runner builds it, pointed at the stub and the seat's home. */
+function seatProvider(home: string) {
   const provider = createProvider('claude', {
     env: {
       ...process.env,
@@ -248,8 +250,18 @@ async function session(
   process.env.CLAUDE_CONFIG_DIR = home;
   registerProviderMemorySessionHook('claude', provider, memoryHook);
   process.env.CLAUDE_CONFIG_DIR = previousHome;
+  return provider;
+}
 
-  const query = provider.query({ prompt: prompts[0], cwd, continuation });
+async function session(
+  prompts: string[],
+  steps: typeof script,
+  home = newSeat(),
+  continuation?: string,
+): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
+  requests = [];
+  script = steps;
+  const query = seatProvider(home).query({ prompt: prompts[0], cwd, continuation });
   const results: Array<{ isError?: boolean }> = [];
   for await (const event of query.events) {
     if (event.type === 'init') continuation = event.continuation;
@@ -261,6 +273,38 @@ async function session(
   query.end();
   query.abort();
   return { requests: [...requests], results, continuation };
+}
+
+/**
+ * The first result of a session whose model calls a slow tool, and the
+ * requests it sent. With `push`, a second prompt goes in once the model has
+ * been asked, so it arrives while the tool runs. With `refused`, the model
+ * refuses the request that carries the pushed prompt.
+ */
+async function firstResultOfSlowTurn(
+  push: boolean,
+  refused = false,
+): Promise<{ requests: string[]; answeredInputs?: number; isError?: boolean }> {
+  requests = [];
+  script = [{ name: 'Bash', input: { command: 'sleep 3', description: 'wait' } }];
+  refuse = refused ? 'FOLDED_PROMPT' : undefined;
+  const query = seatProvider(newSeat()).query({ prompt: 'SLOW_PROMPT', cwd });
+  let pushed = !push;
+  try {
+    for await (const event of query.events) {
+      if (!pushed && requests.some((b) => b.includes('SLOW_PROMPT'))) {
+        query.push('FOLDED_PROMPT');
+        pushed = true;
+      }
+      if (event.type === 'result') {
+        return { requests: [...requests], answeredInputs: event.answeredInputs, isError: event.isError };
+      }
+    }
+    throw new Error('stream ended with no result');
+  } finally {
+    query.end();
+    query.abort();
+  }
 }
 
 const loaded = (bodies: string[], marker: string) => bodies.some((b) => b.includes(marker));
@@ -407,5 +451,25 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {
     const { results } = await session(['CORRUPT'], [], newSeat('{"hooks":'));
     expect(results[0].isError).toBeFalsy();
+  }, 120_000);
+
+  // The CLI folds a prompt pushed during a tool call into the running turn and
+  // answers both with one result; the poll loop settles both on that count.
+  // A CLI that stops listing the inputs it answered fails here.
+  it('counts a prompt pushed while a tool runs as answered by the running turn', async () => {
+    const folded = await firstResultOfSlowTurn(true);
+    expect([loaded(folded.requests, 'FOLDED_PROMPT'), folded.answeredInputs]).toEqual([true, 2]);
+    const alone = await firstResultOfSlowTurn(false);
+    expect(alone.answeredInputs).toBeUndefined();
+  }, 120_000);
+
+  // The runner settles a failed fold on the same count.
+  it('counts a folded prompt on the result of a turn the model then refuses', async () => {
+    const refused = await firstResultOfSlowTurn(true, true);
+    expect([loaded(refused.requests, 'FOLDED_PROMPT'), refused.isError, refused.answeredInputs]).toEqual([
+      true,
+      true,
+      2,
+    ]);
   }, 120_000);
 });
