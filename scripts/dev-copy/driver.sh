@@ -38,6 +38,12 @@ fail() {
       tail -n 40 "$f"
     fi
   done
+  echo "--- requests the stub model saw, by path"
+  jq -r .path "$logs/stub-requests.jsonl" 2>/dev/null | sort | uniq -c || true
+  for c in $(docker ps -aq --filter name=nanoclaw-v2- 2>/dev/null); do
+    echo "--- last lines of agent container $c"
+    docker logs --tail 40 "$c" 2>&1 || true
+  done
   exit 1
 }
 
