@@ -792,23 +792,13 @@ export async function processQuery(
     // output from unfinished turns and report that the run did not finish.
     // A queued follow-up is still pending and the next batch answers it, so
     // only queued retries, whose rows were acked, get a notice. Retrying the
-    // same route needs only one notice. The host picks an a2a reply's session
-    // by in_reply_to, so agent routes also compare it.
+    // same route needs only one notice.
     const retries = queuedTurns.filter((turn) => turn.ids.length === 0);
     const failedRoutes = [...(answering ? [routing] : []), ...retries.map((turn) => turn.routing)];
     const noticed: RoutingContext[] = [];
     for (const target of failedRoutes) {
       if (!sendsFailureNotice(target)) continue;
-      if (
-        noticed.some(
-          (prior) =>
-            prior.platformId === target.platformId &&
-            prior.channelType === target.channelType &&
-            prior.threadId === target.threadId &&
-            (target.channelType !== 'agent' || prior.inReplyTo === target.inReplyTo),
-        )
-      )
-        continue;
+      if (noticed.some((prior) => sameNoticeRoute(prior, target))) continue;
       noticed.push(target);
       try {
         await deliverErrorResult(target, GENERIC_FAILURE_NOTICE);
@@ -867,6 +857,20 @@ function usageCapLine(event: Extract<ProviderEvent, { type: 'result' }>): string
  */
 function sendsFailureNotice(routing: RoutingContext): boolean {
   return !routing.taskRun && !!routing.platformId && !!routing.channelType && !routing.failureNoticeWake;
+}
+
+/**
+ * Would a failure notice on `b` repeat one already sent on `a`? One notice
+ * per thread is enough; the host picks an a2a reply's session by
+ * in_reply_to, so agent routes also compare it.
+ */
+function sameNoticeRoute(a: RoutingContext, b: RoutingContext): boolean {
+  return (
+    a.platformId === b.platformId &&
+    a.channelType === b.channelType &&
+    a.threadId === b.threadId &&
+    (b.channelType !== 'agent' || a.inReplyTo === b.inReplyTo)
+  );
 }
 
 /** Send the dedicated provider error or a generic failure notice. */

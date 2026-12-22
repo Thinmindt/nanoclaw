@@ -225,14 +225,8 @@ function newSeat(settings = SEAT_SETTINGS): string {
   return home;
 }
 
-async function session(
-  prompts: string[],
-  steps: typeof script,
-  home = newSeat(),
-  continuation?: string,
-): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
-  requests = [];
-  script = steps;
+/** The provider as the runner builds it, pointed at the stub and the seat's home. */
+function seatProvider(home: string) {
   const provider = createProvider('claude', {
     env: {
       ...process.env,
@@ -248,8 +242,18 @@ async function session(
   process.env.CLAUDE_CONFIG_DIR = home;
   registerProviderMemorySessionHook('claude', provider, memoryHook);
   process.env.CLAUDE_CONFIG_DIR = previousHome;
+  return provider;
+}
 
-  const query = provider.query({ prompt: prompts[0], cwd, continuation });
+async function session(
+  prompts: string[],
+  steps: typeof script,
+  home = newSeat(),
+  continuation?: string,
+): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
+  requests = [];
+  script = steps;
+  const query = seatProvider(home).query({ prompt: prompts[0], cwd, continuation });
   const results: Array<{ isError?: boolean }> = [];
   for await (const event of query.events) {
     if (event.type === 'init') continuation = event.continuation;
