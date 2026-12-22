@@ -3,8 +3,8 @@
  * the Project Manager to read (the `add-config-snapshot` skill).
  *
  * Inputs: the central DB opened read-only, the mount allowlist, the gateway's agent list with each
- * agent's secret and connection ids (`/v1/agents/<id>/secrets` and `/connections`), its published
- * rule list, and from the env file only the access flags in `ENV_FLAGS`, through `readEnvFile`,
+ * agent's secret mode, its published rule list (which also gives each selective agent's secret and
+ * connection ids, see `EQUIPMENT`), and from the env file only the access flags in `ENV_FLAGS`, through `readEnvFile`,
  * which returns just the keys asked for; and the upgrade marker with the checkout's version, commit and
  * tree, so a reader learns when the host would refuse its next start. The gateway key, `ONECLI_API_KEY`, is read on its own and
  * only sent to the gateway; it is never in the snapshot. Never the gateway's secrets or connections lists.
@@ -97,9 +97,10 @@ export const ALLOWED_KEYS = new Set([
   'gatewayAgents[].id',
   'gatewayAgents[].identifier',
   'gatewayAgents[].name',
+  'gatewayAgents[].secretMode',
   'gatewayAgents[].secretIds',
   'gatewayAgents[].connectionIds',
-  // The published rules exactly as gateway 1.42.0's list endpoint returns them.
+  // The published rules exactly as the list endpoint of gateway 1.42.0 and 1.43.3 returns them.
   'gatewayRules',
   ...[
     'id',
@@ -182,19 +183,37 @@ function allowsReadWrite(root: Row): boolean {
   return false;
 }
 
+/**
+ * The source of the rules that hold a selective agent's grants: gateway 1.42 writes one allow rule per
+ * secret and connection in its per-agent lists, named "Equipment access", and 1.43 keeps the rules but
+ * drops the lists (410). Only the gateway sets this source; a rule's name is free text.
+ */
+const EQUIPMENT = 'equipment';
+
+/** A selective agent's secret and connection ids, from the published `EQUIPMENT` rules that name it. */
+function grantsOf(agentId: unknown, rules: Row[]) {
+  const targets = rules
+    .filter((r) => r.source === EQUIPMENT && (r.identities as Row[]).some((i) => i.id === agentId))
+    .flatMap((r) => r.targets as Row[]);
+  return {
+    secretIds: targets.filter((t) => t.kind === 'secret').map((t) => t.secretId),
+    connectionIds: targets.filter((t) => t.kind === 'connection').map((t) => t.connectionId),
+  };
+}
+
 async function readGateway(gatewayUrl: string, apiKey: string | undefined): Promise<Row> {
   const get = <T>(path: string) => getJson<T>(gatewayUrl + path, apiKey);
   const agents = await get<Row[]>('/v1/agents');
-  const gatewayAgents = await Promise.all(
-    agents.map(async (a) => ({
-      id: field(a, 'id'),
-      identifier: field(a, 'identifier'),
-      name: field(a, 'name'),
-      secretIds: await get(`/v1/agents/${a.id}/secrets`),
-      connectionIds: (await get<Row[]>(`/v1/agents/${a.id}/connections`)).map((c) => field(c, 'appConnectionId')),
-    })),
-  );
-  return { gatewayAgents, gatewayRules: await get('/v1/policy/rules?status=published') };
+  const gatewayRules = await get<Row[]>('/v1/policy/rules?status=published');
+  const gatewayAgents = agents.map((a) => ({
+    id: field(a, 'id'),
+    identifier: field(a, 'identifier'),
+    name: field(a, 'name'),
+    secretMode: field(a, 'secretMode'),
+    // An agent in all mode gets every secret and has no such rules; its mode alone says what it holds.
+    ...(a.secretMode === 'selective' ? grantsOf(a.id, gatewayRules) : {}),
+  }));
+  return { gatewayAgents, gatewayRules };
 }
 
 interface CodeIdentity {

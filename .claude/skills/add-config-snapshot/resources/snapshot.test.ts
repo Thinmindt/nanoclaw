@@ -35,7 +35,17 @@ const AGENT = {
   isDefault: false,
   secretMode: 'selective',
   createdAt: '2026-11-01T00:00:00.000Z',
-  _count: { agentSecrets: 1, agentAppConnections: 1 },
+  _count: { agentSecrets: 2, agentAppConnections: 1 },
+};
+// A second selective agent with grants of its own, and the gateway's default agent in all mode, which
+// gets every secret and so has no "Equipment access" rules on 1.42.
+const AGENT_2 = { ...AGENT, id: 'gw-2', name: 'Architect', identifier: 'architect' };
+const AGENT_ALL = { ...AGENT, id: 'gw-3', name: 'Default Agent', identifier: 'default', secretMode: 'all' };
+// Each agent's per-agent lists as gateway 1.42 serves them: what main copied into the export.
+const LISTS: Record<string, { secrets: string[]; connections: string[] }> = {
+  'gw-1': { secrets: ['sec-1', 'sec-2'], connections: ['conn-1'] },
+  'gw-2': { secrets: ['sec-3'], connections: [] },
+  'gw-3': { secrets: [], connections: [] },
 };
 const RULE = {
   id: 'r-1',
@@ -66,17 +76,63 @@ const RULE = {
       secretId: 'sec-1',
       secretScope: null,
     },
-    { kind: 'connection', connectionId: 'conn-1', tools: [] },
+    // A connection on a rule the gateway did not write (source "api") is no grant.
+    { kind: 'connection', connectionId: 'conn-9', tools: [] },
   ],
   createdAt: '2026-11-01T00:00:00.000Z',
 };
+/** One rule per grant, the shape gateway 1.42 writes for a selective agent's lists and 1.43.3 keeps. */
+const equipment = (id: string, agentId: string, target: Record<string, unknown>) => ({
+  ...RULE,
+  id,
+  logicalId: `l-${id}`,
+  source: 'equipment',
+  name: 'Equipment access',
+  identities: [{ type: 'agent', id: agentId }],
+  targets: [target],
+});
+const RULES = [
+  RULE,
+  equipment('r-2', 'gw-1', { kind: 'secret', secretId: 'sec-1', secretScope: 'project' }),
+  equipment('r-3', 'gw-1', { kind: 'secret', secretId: 'sec-2', secretScope: 'project' }),
+  equipment('r-4', 'gw-1', { kind: 'connection', connectionId: 'conn-1', tools: [] }),
+  equipment('r-5', 'gw-2', { kind: 'secret', secretId: 'sec-3', secretScope: 'project' }),
+  // Named by hand like the gateway's own: no grant, since only the gateway sets source "equipment".
+  {
+    ...RULE,
+    id: 'r-6',
+    logicalId: 'l-r-6',
+    name: 'Equipment access',
+    action: 'block',
+    targets: [{ kind: 'secret', secretId: 'sec-9', secretScope: 'project' }],
+  },
+];
+const GATEWAY_AGENTS = [
+  {
+    id: 'gw-1',
+    identifier: 'pm',
+    name: 'PM',
+    secretMode: 'selective',
+    secretIds: ['sec-1', 'sec-2'],
+    connectionIds: ['conn-1'],
+  },
+  {
+    id: 'gw-2',
+    identifier: 'architect',
+    name: 'Architect',
+    secretMode: 'selective',
+    secretIds: ['sec-3'],
+    connectionIds: [],
+  },
+  { id: 'gw-3', identifier: 'default', name: 'Default Agent', secretMode: 'all' },
+];
 
 let dir: string;
 let paths: SnapshotPaths;
 let server: http.Server;
 let requested: string[];
 let authorizations: (string | undefined)[];
-let gateway: { agents: unknown[]; connections: unknown[]; rules: unknown[]; failing?: string };
+let gateway: { agents: unknown[]; rules: unknown[]; listsGone?: boolean; failing?: string };
 
 beforeEach(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'config-snapshot-'));
@@ -120,21 +176,26 @@ beforeEach(async () => {
     'ONECLI_API_KEY=planted-gateway-key\nCALENDAR_TOOL_AGENT_GROUPS=ag-pm\nGITHUB_STATUS_AGENT_GROUPS=ag-pm, ag-arch\n',
   );
 
-  gateway = { agents: [AGENT], connections: [{ appConnectionId: 'conn-1', sessionPolicy: {} }], rules: [RULE] };
+  gateway = { agents: [AGENT, AGENT_2, AGENT_ALL], rules: RULES };
   requested = [];
   authorizations = [];
   const routes: Record<string, () => unknown> = {
     '/v1/agents': () => gateway.agents,
-    '/v1/agents/gw-1/secrets': () => ['sec-1'],
-    '/v1/agents/gw-1/connections': () => gateway.connections,
     '/v1/policy/rules?status=published': () => gateway.rules,
   };
+  for (const [id, lists] of Object.entries(LISTS)) {
+    routes[`/v1/agents/${id}/secrets`] = () => lists.secrets;
+    routes[`/v1/agents/${id}/connections`] = () =>
+      lists.connections.map((appConnectionId) => ({ appConnectionId, sessionPolicy: {} }));
+  }
   server = http.createServer((req, res) => {
     requested.push(`${req.method} ${req.url}`);
     authorizations.push(req.headers.authorization);
     res.setHeader('content-type', 'application/json');
-    if (req.url === gateway.failing) res.statusCode = 500;
-    res.end(JSON.stringify(req.url === gateway.failing ? { error: 'boom' } : routes[req.url!]()));
+    // Gateway 1.43.3 answers 410 Gone for both per-agent lists, for any agent id.
+    const gone = gateway.listsGone && /^\/v1\/agents\/[^/]+\/(secrets|connections)$/.test(req.url!);
+    res.statusCode = req.url === gateway.failing ? 500 : gone ? 410 : 200;
+    res.end(JSON.stringify(res.statusCode === 200 ? routes[req.url!]() : { error: 'boom' }));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -202,16 +263,37 @@ describe('writeSnapshot', () => {
       envFlags: { CALENDAR_TOOL_AGENT_GROUPS: 'ag-pm', GITHUB_STATUS_AGENT_GROUPS: 'ag-pm, ag-arch' },
       // The fixture is no git checkout and has no marker.
       upgradeMarker: { current: 'no', checkoutCommit: 'unknown', markerCommit: null },
-      gatewayAgents: [{ id: 'gw-1', identifier: 'pm', name: 'PM', secretIds: ['sec-1'], connectionIds: ['conn-1'] }],
-      gatewayRules: [RULE],
+      gatewayAgents: GATEWAY_AGENTS,
+      gatewayRules: RULES,
     });
-    // The agent list, each agent's secret and connection ids, the published rules; no secrets or connections list.
-    expect(requested.sort()).toEqual([
-      'GET /v1/agents',
-      'GET /v1/agents/gw-1/connections',
-      'GET /v1/agents/gw-1/secrets',
-      'GET /v1/policy/rules?status=published',
-    ]);
+    // The agent list and the published rules; no per-agent list, no secrets or connections list.
+    expect(requested.sort()).toEqual(['GET /v1/agents', 'GET /v1/policy/rules?status=published']);
+  });
+
+  it("on 1.43.3, where both per-agent lists answer 410, still writes every agent's secrets and connections", async () => {
+    gateway.listsGone = true;
+    const snapshot = JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8'));
+    expect(snapshot.gatewayAgents).toEqual(GATEWAY_AGENTS);
+  });
+
+  it('on 1.42, gives each selective agent the secrets and connections its own lists hold, as main wrote them', async () => {
+    const snapshot = JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8'));
+    const selective = snapshot.gatewayAgents.filter((a: { secretMode: string }) => a.secretMode === 'selective');
+    expect(selective).toHaveLength(2);
+    for (const a of selective) {
+      expect(new Set(a.secretIds)).toEqual(new Set(LISTS[a.id].secrets));
+      expect(new Set(a.connectionIds)).toEqual(new Set(LISTS[a.id].connections));
+    }
+  });
+
+  it('shows an agent in all mode by its mode, never as holding nothing', async () => {
+    const snapshot = JSON.parse(fs.readFileSync(await writeSnapshot(paths, NOW), 'utf-8'));
+    expect(snapshot.gatewayAgents.find((a: { id: string }) => a.id === 'gw-3')).toEqual({
+      id: 'gw-3',
+      identifier: 'default',
+      name: 'Default Agent',
+      secretMode: 'all',
+    });
   });
 
   it('sends the gateway key from the env file as a Bearer header on every call, and no header without one', async () => {
@@ -261,11 +343,12 @@ describe('writeSnapshot', () => {
     ],
     [
       'a field the gateway no longer returns',
-      () => (gateway.connections = [{ id: 'conn-1' }]),
-      'missing field appConnectionId',
+      () => (gateway.agents = [{ ...AGENT, secretMode: undefined }]),
+      'missing field secretMode',
     ],
+    ['a gateway error on the agent list', () => (gateway.failing = '/v1/agents'), '/v1/agents → HTTP 500'],
     [
-      'a gateway error',
+      'a gateway error on the rules',
       () => (gateway.failing = '/v1/policy/rules?status=published'),
       '/v1/policy/rules?status=published → HTTP 500',
     ],
