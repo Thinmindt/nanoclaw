@@ -74,12 +74,17 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
       let raw = '';
       req.on('data', (chunk) => (raw += chunk));
       req.on('end', () => {
-        fs.appendFileSync(requestLog, JSON.stringify({ path: req.url, authorization: req.headers.authorization }) + '\n');
+        const record = { path: req.url, authorization: req.headers.authorization };
         if (req.method !== 'POST' || new URL(req.url, 'http://stub').pathname !== '/v1/messages') {
+          fs.appendFileSync(requestLog, JSON.stringify(record) + '\n');
           res.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":1}');
           return;
         }
-        res.writeHead(200, { 'content-type': 'text/event-stream' }).end(sse(decide(JSON.parse(raw))));
+        const body = JSON.parse(raw);
+        const reply = decide(body);
+        const asked = JSON.stringify(body.messages?.at(-1)?.content).slice(-400);
+        fs.appendFileSync(requestLog, JSON.stringify({ ...record, asked, reply }) + '\n');
+        res.writeHead(200, { 'content-type': 'text/event-stream' }).end(sse(reply));
       });
     })
     .listen(Number(port), '0.0.0.0');
