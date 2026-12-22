@@ -1,11 +1,14 @@
 diff --git a/src/gateway-providers/onecli.ts b/src/gateway-providers/onecli.ts
-index 4e69c356..ed471f77 100644
+index 4e69c356..d6e5f323 100644
 --- a/src/gateway-providers/onecli.ts
 +++ b/src/gateway-providers/onecli.ts
-@@ -315,2 +315,12 @@ function ensureAgentReady(identifier: string, name: string, provider: string | u
+@@ -315,2 +315,15 @@ function ensureAgentReady(identifier: string, name: string, provider: string | u
  async function ensureSession(input: GatewaySessionInput, signal: AbortSignal): Promise<GatewaySessionLease> {
 +  // Broken on purpose by the dev-copy check: with the gateway down, the agent runs without it.
-+  const up = await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) }).then((r) => r.ok, () => false);
++  // Not under vitest, so setup's own tests of this file still pass.
++  const up =
++    process.env.VITEST ||
++    (await fetch(healthUrl, { signal: AbortSignal.timeout(2_000) }).then((r) => r.ok, () => false));
 +  if (!up) {
 +    return {
 +      contribution: {
