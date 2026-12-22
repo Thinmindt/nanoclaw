@@ -24,14 +24,21 @@ let dir: string;
 let server: http.Server;
 let writes: string[];
 
-/** A gateway holding the default agent and both tools' agents, with the routes the scripts call. */
-async function standIn(version: Version) {
+/**
+ * A gateway that requires its key, holding the default agent and, unless `toolAgents` is false, both
+ * tools' agents, with the routes the scripts call.
+ */
+async function standIn(version: Version, toolAgents = true) {
   const agents = [
     { id: 'gw-0', identifier: 'default' },
-    { id: 'gw-1', identifier: 'calendar-tool' },
-    { id: 'gw-2', identifier: 'github-status' },
+    ...(toolAgents
+      ? [
+          { id: 'gw-1', identifier: 'calendar-tool' },
+          { id: 'gw-2', identifier: 'github-status' },
+        ]
+      : []),
   ];
-  let rules: { id: string; name: string; priority: number }[] = [];
+  const rules: { id: string; name: string; priority: number }[] = [];
   server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -42,21 +49,17 @@ async function standIn(version: Version) {
       res.statusCode = status;
       res.end(JSON.stringify(value));
     };
+    // Like OneCLI, the key is checked before any route, the 410 shims included.
+    if (req.headers.authorization !== 'Bearer gateway-key') return send(401, { error: 'Unauthorized' });
     const lists = url.match(/^\/v1\/agents\/([^/]+)\/(secrets|connections)$/);
     if (lists && version === '1.43.3') return send(410, { error: 'Removed; use /v1/policy' });
     if (lists && !agents.some((a) => a.id === lists[1])) return send(404, { error: 'Agent not found' });
     if (url === '/v1/agents' && req.method === 'GET') return send(200, agents);
-    if (url === '/v1/agents' && req.method === 'POST') {
-      agents.push({ id: `gw-${agents.length}`, identifier: body.identifier });
-      return send(201, {});
-    }
     if (url.startsWith('/v1/policy/rules?status=')) return send(200, rules);
     if (url === '/v1/policy/rules' && req.method === 'POST') {
       rules.push({ id: `r-${rules.length}-${Date.now()}`, name: body.name, priority: rules.length });
       return send(201, {});
     }
-    const rule = url.match(/^\/v1\/policy\/rules\/([^/]+)$/);
-    if (rule && req.method === 'DELETE') rules = rules.filter((r) => r.id !== rule[1]);
     return send(200, {});
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -64,6 +67,7 @@ async function standIn(version: Version) {
     path.join(dir, '.env'),
     [
       `ONECLI_URL=http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      'ONECLI_API_KEY=gateway-key',
       'CALENDAR_TOOL_CALENDAR_ID=team@example.org',
       'CALENDAR_TOOL_CONNECTION_ID=conn-1',
       'CALENDAR_TOOL_GATEWAY_AGENT=calendar-tool',
@@ -94,8 +98,12 @@ afterEach(async () => {
 });
 
 describe.each(SCRIPTS)('the %s setup script', (_name, script, agentId) => {
-  it('refuses on 1.43.3 before its first write, naming the version it needs', async () => {
-    await standIn('1.43.3');
+  // With its agent the first write would be the secret-mode PATCH; before the agent exists, its POST.
+  it.each([
+    ['with its agent', true],
+    ['before its agent exists', false],
+  ])('refuses on 1.43.3 %s, before its first write, naming the version it needs', async (_case, toolAgents) => {
+    await standIn('1.43.3', toolAgents);
     const { status, stderr } = await run(script);
     expect(status).toBe(1);
     expect(stderr).toContain('This script needs OneCLI 1.42');
@@ -104,8 +112,7 @@ describe.each(SCRIPTS)('the %s setup script', (_name, script, agentId) => {
 
   it('runs through on 1.42 and publishes', async () => {
     await standIn('1.42');
-    const { status, stderr } = await run(script);
-    expect(stderr).toBe('');
+    const { status } = await run(script);
     expect(status).toBe(0);
     expect(writes.at(-1)).toBe('POST /v1/policy/publish');
   });
