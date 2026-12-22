@@ -58,13 +58,12 @@ if (repos.length === 0) {
   process.exit(1);
 }
 
+const auth = env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {};
+
 async function call(method, path, body) {
   const res = await fetch(base + path, {
     method,
-    headers: {
-      'content-type': 'application/json',
-      ...(env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {}),
-    },
+    headers: { 'content-type': 'application/json', ...auth },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();

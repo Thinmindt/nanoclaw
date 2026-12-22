@@ -41,13 +41,12 @@ const base = env.ONECLI_URL.replace(/\/+$/, '');
 const calendarId = env.CALENDAR_TOOL_CALENDAR_ID;
 const identifier = env.CALENDAR_TOOL_GATEWAY_AGENT;
 
+const auth = env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {};
+
 async function call(method, path, body) {
   const res = await fetch(base + path, {
     method,
-    headers: {
-      'content-type': 'application/json',
-      ...(env.ONECLI_API_KEY ? { authorization: `Bearer ${env.ONECLI_API_KEY}` } : {}),
-    },
+    headers: { 'content-type': 'application/json', ...auth },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
