@@ -440,9 +440,13 @@ export async function processQuery(
   // turn), each with its own rows and route. Settled with that turn, and
   // dropped from queuedTurns at the turn boundary.
   let foldedTurns: QueuedTurn[] = [];
-  // Set once the turn's result has settled its rows, so a throw after that
-  // (a notice write) does not settle them again when the stream ends.
+  // Set once the turn's rows are settled, so a throw after that (a notice
+  // write) does not settle them again when the stream ends: a second settle
+  // would read the notice as something the turn sent.
   let turnSettled = false;
+  // Whether a usage cap stopped the turn: a settle retried at the stream end
+  // must fail its task runs as the result did.
+  let turnCapped = false;
   // Routes this turn's failure notice reached, so the catch below never
   // notices them again when a later notice write throws.
   let noticedFailure: RoutingContext[] = [];
@@ -463,6 +467,7 @@ export async function processQuery(
     publishReplyRoute(routing);
     answering = true;
     turnSettled = false;
+    turnCapped = false;
   };
   // A retry is another provider input, behind any follow-ups already pushed.
   // Preserve its original route, prompt and retry guards until it is answered.
@@ -477,11 +482,10 @@ export async function processQuery(
   // a card or a question) is acked, so nothing it said is said twice. Read
   // before a failure notice writes its own row. A retry carries no rows, so it
   // leaves nothing claimed. The turns folded into it share its fate. A usage
-  // cap (`quota`) fails each task run among them at once, sent or not, so the
-  // host counts the run and retries nothing.
-  const settleFailedTurn = (quota = false): void => {
-    turnSettled = true;
-    const capStopped = (turn: { routing: RoutingContext }) => quota && turn.routing.taskRun === true;
+  // cap (`turnCapped`) fails each task run among them at once, sent or not, so
+  // the host counts the run and retries nothing.
+  const settleFailedTurn = (): void => {
+    const capStopped = (turn: { routing: RoutingContext }) => turnCapped && turn.routing.taskRun === true;
     const turns = [{ ids: turnIds, routing }, ...foldedTurns];
     turns.filter(capStopped).forEach((turn) => turn.ids.forEach(markFailed));
     const keptIds = turns.filter((turn) => !capStopped(turn)).flatMap((turn) => turn.ids);
@@ -490,13 +494,12 @@ export async function processQuery(
       return;
     }
     // A folded turn was never claimed (a queued turn is claimed when it
-    // starts). Claim its rows, then touch the heartbeat strictly later: the
-    // host kills a container over a claim no heartbeat postdates
+    // starts). Claim its rows, then stamp the heartbeat a millisecond later:
+    // the host kills a container over a claim no heartbeat postdates
     // (src/reconcile-session.ts), comparing by the millisecond.
     markProcessing(foldedTurns.filter((turn) => !capStopped(turn)).flatMap((turn) => turn.ids));
-    const claimedAt = Date.now();
-    while (Date.now() <= claimedAt);
-    touchHeartbeat();
+    touchHeartbeat(new Date(Date.now() + 1));
+    turnSettled = true;
     if (keptIds.length > 0) log(`Turn failed before sending anything — ${keptIds.length} message(s) left claimed`);
   };
 
@@ -693,12 +696,12 @@ export async function processQuery(
           archivePrompts.splice(0, folded + 1, archivePrompts.slice(0, folded + 1).join('\n\n'));
         }
         const resultText = event.text ?? '';
-        // Only a live turn: a turn the SDK starts on its own after an answered
-        // one, or after a failed one whose rows wait for the host's retry,
-        // would otherwise settle rows that are not its own.
-        const quota = answering && event.classification === 'quota';
-        const capStop = quota && routing.taskRun === true;
+        turnCapped = event.classification === 'quota';
+        const capStop = turnCapped && routing.taskRun === true;
         const failed = event.isError === true;
+        // Only a live turn settles rows: a turn the SDK starts on its own after
+        // an answered one, or after a failed one whose rows wait for the
+        // host's retry, would otherwise settle rows that are not its own.
         if (!failed && answering) {
           markCompleted([...turnIds, ...foldedTurns.flatMap((turn) => turn.ids)]);
           turnSettled = true;
@@ -726,8 +729,8 @@ export async function processQuery(
             ? usageCapLine(event)
             : [resultText, failed ? event.error : undefined].filter(Boolean).join('\n');
           if (routing.taskRun && !taskBlockNudged) await autoAppendTaskLog(archivedResult);
-          if (failed) {
-            settleFailedTurn(quota);
+          if (failed && answering) {
+            settleFailedTurn();
             // A failed turn needs a visible notice even after a partial reply.
             // Only the provider's dedicated error field is channel content;
             // unwrapped model output and raw diagnostics remain private.

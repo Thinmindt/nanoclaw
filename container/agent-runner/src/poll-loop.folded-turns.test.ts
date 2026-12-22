@@ -238,6 +238,20 @@ it('control: with no folding each turn keeps its own ack and thread', async () =
   ]);
 });
 
+// Control: a result that folded nothing leaves the archive's prompts as they were.
+it('archives a result no input of ours started with the query prompt, as before', async () => {
+  insertMessage('request-a', 'thread-1');
+  await runLoop(
+    async function* () {
+      yield { type: 'text', text: '<message to="main">Answered A</message>' };
+      yield { type: 'result', text: 'Done' };
+      yield { type: 'result', text: 'Done again' }; // no input of ours started it
+    },
+    () => archived.length === 2,
+  );
+  expect(archived).toEqual([['request-a'], ['request-a']]);
+});
+
 it('completes every message of a folded turn that failed after sending something', async () => {
   insertMessage('request-a', 'thread-1');
   const seen: unknown[] = [];
@@ -294,6 +308,45 @@ it('keeps them claimed when a turn the SDK starts by itself then gives a result'
   expect(seen).toEqual([['processing', 'processing', 'processing']]);
 });
 
+it('keeps them claimed, and notices no thread again, when a turn the SDK starts by itself sends something and fails', async () => {
+  insertMessage('request-a', 'thread-1');
+  const seen: unknown[] = [];
+  await runLoop(
+    async function* (pushes) {
+      yield* failedFoldOfThree(pushes, ['thread-2', 'thread-3']);
+      yield { type: 'text', text: '<message to="main">Sent by a turn of its own</message>' };
+      yield FAILED; // no input of ours started it
+      seen.push(IDS.map(ackStatus), notices());
+    },
+    () => seen.length > 0,
+  );
+  expect(seen).toEqual([
+    ['processing', 'processing', 'processing'],
+    ['thread-1', 'thread-2', 'thread-3'],
+  ]);
+});
+
+it('handles a silently failed folded turn at once when the wall clock stands still', async () => {
+  insertMessage('request-a', 'thread-1');
+  const seen: unknown[] = [];
+  await runLoop(
+    async function* (pushes) {
+      insertMessage('request-b', 'thread-2');
+      await waitFor(() => pushes.length === 1);
+      const clock = spyOn(Date, 'now').mockReturnValue(Date.now());
+      const started = performance.now();
+      try {
+        yield { ...FAILED, answeredInputs: 2 };
+      } finally {
+        clock.mockRestore();
+      }
+      seen.push(performance.now() - started < 1000, ['request-a', 'request-b'].map(ackStatus));
+    },
+    () => seen.length > 0,
+  );
+  expect(seen).toEqual([true, ['processing', 'processing']]);
+});
+
 const CAP = { type: 'result', text: null, isError: true, classification: 'quota', cause: 'Out of credits' } as const;
 
 it('under a usage cap, fails a task run but holds a chat message folded into it for the retry', async () => {
@@ -326,6 +379,71 @@ it('under a usage cap, fails a task run folded into a chat turn and does not ret
   );
   // A task run reports through its run log, never a notice.
   expect(seen).toEqual([['processing', 'failed'], 1, ['thread-1']]);
+});
+
+/** Make the first ack write of `status` throw, as a locked database does. */
+function failAck(status: string) {
+  const operations = getAgentMailbox().operations;
+  const mark = operations.markMessages.bind(operations);
+  let thrown = false;
+  return spyOn(operations, 'markMessages').mockImplementation((ids, to) => {
+    if (to === status && !thrown) {
+      thrown = true;
+      throw new Error('database is locked');
+    }
+    return mark(ids, to);
+  });
+}
+
+it('still fails a capped task run when its ack write threw and the stream ends', async () => {
+  insertMessage('task-a', 'thread-1', 'task');
+  const spy = failAck('failed');
+  try {
+    await runLoop(
+      async function* (pushes) {
+        insertMessage('request-b', 'thread-2');
+        await waitFor(() => pushes.length === 1);
+        yield { ...CAP, answeredInputs: 2 };
+      },
+      () => notices().length === 1,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+  expect(['task-a', 'request-b'].map(ackStatus)).toEqual(['failed', 'processing']);
+});
+
+it('holds a task run that follows a capped turn for the retry when its stream ends with no result', async () => {
+  insertMessage('request-a', 'thread-1');
+  await runLoop(
+    async function* (pushes) {
+      insertMessage('task-b', 'thread-2', 'task');
+      await waitFor(() => pushes.length === 1); // its own turn, not folded
+      yield CAP;
+      throw new Error('SDK crashed mid-turn');
+    },
+    () => ackStatus('task-b') !== undefined,
+  );
+  expect(['request-a', 'task-b'].map(ackStatus)).toEqual(['processing', 'processing']);
+});
+
+it('settles a failed folded turn when the stream ends if its ack write threw', async () => {
+  insertMessage('request-a', 'thread-1');
+  const spy = failAck('completed');
+  try {
+    await runLoop(
+      async function* (pushes) {
+        insertMessage('request-b', 'thread-2');
+        await waitFor(() => pushes.length === 1);
+        yield { type: 'text', text: '<message to="main">Partial answer</message>' };
+        yield { ...FAILED, answeredInputs: 2 };
+      },
+      () => notices().length === 2,
+    );
+  } finally {
+    spy.mockRestore();
+  }
+  expect(['request-a', 'request-b'].map(ackStatus)).toEqual(['completed', 'completed']);
 });
 
 /** Make the outbound write numbered `n` (from 1) throw, as a locked database does. */

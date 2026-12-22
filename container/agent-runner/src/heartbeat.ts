@@ -12,11 +12,11 @@ export function heartbeatPath(): string {
   return process.env.NANOCLAW_HEARTBEAT_PATH || DEFAULT_HEARTBEAT_PATH;
 }
 
-export function touchHeartbeat(): void {
+/** Stamp the heartbeat with `at`, now by default. A missing file is created, stamped now. */
+export function touchHeartbeat(at = new Date()): void {
   const heartbeat = heartbeatPath();
-  const now = new Date();
   try {
-    fs.utimesSync(heartbeat, now, now);
+    fs.utimesSync(heartbeat, at, at);
   } catch {
     try {
       fs.writeFileSync(heartbeat, '');
