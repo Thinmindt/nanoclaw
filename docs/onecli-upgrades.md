@@ -178,6 +178,19 @@ cd ~/.onecli && (F=<backup file from step 2> && [ -s "$F" ] || { echo "Not resto
 
 Tested from 1.45.0 back to 1.42.0: the gateway came back without the startup error, with its agents in `all` mode, its secrets, and its rules. An agent group created after the backup gets a fresh `all`-mode agent on its next spawn.
 
+## Stepping from 1.42.0 to 1.43.3 first
+
+A gateway on 1.42.0 can move to 1.43.3 before the pin. 1.43.3 has no grant conversion: on its first start it keeps a project's published rules as they are. It is not the pin, so this guide's steps need three changes there:
+
+- **Do not fill step 2's save command with the pin.** The pin is 1.45.0, and the first start of a 1.45.0 gateway converts the project and deletes its custom network rules (see "First, if the gateway runs 1.43 or older" above). Put `1.43.3` in its place. The backup in step 2 still comes first.
+- **Do not run a fresh setup while parked on 1.43.3.** When setup does not reuse the running gateway, it runs the OneCLI installer with the pin and saves the pin in `~/.onecli/.env`, which brings up 1.45.0.
+- **Expect the version checks to say no**, as they do on 1.42.0 today, and do not follow their advice to move to the pin:
+  - Verify's tag and `/api/health` checks: the running version is not the pin.
+  - `post-upgrade-check.sh`: "it has not been upgraded to the pin".
+  - `check-grants-gateway.sh`, which `/add-dial-tool`, `/add-tavily-tool` and `/add-vercel` run before they save a key: "older than 1.44 and has no agent grants".
+
+1.43.3 removes the per-agent secret and connection lists (they answer `410 Gone`). The calendar and GitHub status tools' `setup-gateway.mjs` scripts refuse there before they change anything; their `--remove` still works. The `add-config-snapshot` skill's nightly snapshot reads each agent's secrets and connections from its published `Equipment access` rules, which 1.42.0 and 1.43.3 both keep.
+
 ## The CLI binary (`onecli-cli` pin)
 
 The `onecli` host CLI is pinned the same way, under `onecli-cli` in `.claude/skills/add-onecli/versions.json`. Setup installs exactly that version by direct release download — it never resolves "latest". When an update moves this pin, replace the binary with the pinned release:
