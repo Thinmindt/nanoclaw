@@ -143,5 +143,6 @@ say "dev-copy ping off$n"
 sleep 60
 if said "dev-copy pong off$n"; then fail "an answer came with the gateway stopped"; fi
 echo "With the gateway stopped, no answer in 60s."
+echo "::group::temporary: host log after gateway-off"; tail -n 120 logs/nanoclaw.log; tail -n 40 logs/nanoclaw.error.log; tail -n 4 "$logs/stub-requests.jsonl" | cut -c1-300; docker ps -a --format "{{.Names}} {{.Status}}"; echo "::endgroup::"
 
 verdict pass
