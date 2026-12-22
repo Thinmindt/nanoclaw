@@ -188,8 +188,9 @@ async function reconcileActiveSession(session: Session): Promise<void> {
     });
   } finally {
     // Outside the mailbox hold: a send to a channel or another session's mailbox never holds this one. After a throw
-    // too: a message marked failed is never read again, so its sender is told now or never.
-    await tellSenders(session, agentGroup.name, givenUp);
+    // too: a message marked failed is never read again, so its sender is told now or never. Not awaited: the sweep
+    // arms its next tick only when every reconcile has ended, so a hung send here would stop it.
+    void tellSenders(session, agentGroup.name, givenUp);
   }
 }
 

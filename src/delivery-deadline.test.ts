@@ -32,6 +32,7 @@ const TICK_WAIT_MS = 5_000; // TICK_DRAIN_WAIT_MS in delivery.ts
 const MAX_PARKED = 3; // MAX_PARKED_PER_SESSION in delivery.ts
 
 import { getDb } from './db/connection.js';
+import { deleteSession } from './db/sessions.js';
 import { closeDb, createAgentGroup, createMessagingGroup, initTestDb, runMigrations } from './db/index.js';
 import {
   _resetDeliveryStateForTesting,
@@ -44,7 +45,9 @@ import {
 import { unguarded } from './guard/index.js';
 import { log } from './log.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
-import { resolveSession } from './session-manager.js';
+import { createDestination } from './modules/agent-to-agent/db/agent-destinations.js';
+import { readRunLogTail } from './modules/scheduling/run-log.js';
+import { destroySessionMailbox, resolveSession, resolveTaskSession } from './session-manager.js';
 import type { Session } from './types.js';
 
 function now(): string {
@@ -69,6 +72,19 @@ function deliveredRow(
     { status: string; platform_message_id: string | null } | undefined;
   db.close();
   return row;
+}
+
+/** The failure notices in the session's inbound mailbox. */
+function notices(): Array<{ kind: string; trigger: number; text: string }> {
+  const db = new Database(inboundDbPath(session.agent_group_id, session.id), { readonly: true });
+  const rows = db
+    .prepare(
+      `SELECT kind, trigger, json_extract(content, '$.text') AS text FROM messages_in
+       WHERE json_extract(content, '$.failureNotice') = 1`,
+    )
+    .all() as Array<{ kind: string; trigger: number; text: string }>;
+  db.close();
+  return rows;
 }
 
 function deferred<T>() {
@@ -104,6 +120,28 @@ function track(p: Promise<void>): { done: () => boolean; promise: Promise<void> 
     finished = true;
   });
   return { done: () => finished, promise };
+}
+
+/** The task session of series digest-a1b2, allowed to write to the chat. */
+async function taskSession(): Promise<Session> {
+  await createDestination({
+    agent_group_id: 'ag-1',
+    local_name: 'chat',
+    target_type: 'channel',
+    target_id: 'mg-1',
+    created_at: now(),
+  });
+  return (await resolveTaskSession('ag-1', 'digest-a1b2')).session;
+}
+
+/** Send the session's row and leave it parked: the send never settles, and its deadline has passed. */
+async function parkHungSend(sender: Session): Promise<void> {
+  recordingAdapter(() => new Promise<string>(() => {}));
+  vi.spyOn(log, 'warn').mockImplementation(() => {});
+  vi.spyOn(log, 'error').mockImplementation(() => {});
+  const drain = track(deliverSessionMessages(sender));
+  await vi.advanceTimersByTimeAsync(DEADLINE_MS);
+  await drain.promise;
 }
 
 let session: Session;
@@ -300,6 +338,59 @@ describe('delivery deadline', () => {
 
     await deliverSessionMessages(session);
     expect(calls).toEqual(['out-wedged', 'out-wedged']);
+  });
+
+  it.each([
+    {
+      row: 'a message',
+      kind: 'chat',
+      content: { text: 'porch light report' },
+      line:
+        'Given up after 60 minutes with no result, but it may still arrive, so sending it again could deliver it ' +
+        'twice: your message "porch light report" to telegram/telegram:123.',
+    },
+    {
+      row: 'a host action',
+      kind: 'system',
+      content: { action: 'test_hung_build' },
+      line:
+        'Given up after 60 minutes with no result, but it may still finish: ' +
+        'a host action (test_hung_build) to telegram/telegram:123.',
+    },
+  ])('$row given up after the window leaves its session one quiet line', async ({ kind, content, line }) => {
+    registerDeliveryAction('test_hung_build', () => new Promise<void>(() => {}), unguarded('test fixture'));
+    insertOutbound(session, 'out-wedged', kind, content);
+
+    await parkHungSend(session);
+    expect(notices()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+
+    await vi.waitFor(() => expect(notices()).toEqual([{ kind: 'chat', trigger: 0, text: line }]));
+  });
+
+  it('a task run sees the caution in the clipped log line that `ncl tasks get` shows', async () => {
+    const task = await taskSession();
+    insertOutbound(task, 'out-wedged', 'chat', { text: 'x'.repeat(60) });
+
+    await parkHungSend(task);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+
+    await vi.waitFor(async () =>
+      expect(await readRunLogTail('ag-1', 'digest-a1b2')).toEqual([expect.stringContaining('could deliver it twice')]),
+    );
+  });
+
+  it('a task deleted while its send was parked gets no run log back', async () => {
+    const task = await taskSession();
+    insertOutbound(task, 'out-wedged');
+
+    await parkHungSend(task);
+    await destroySessionMailbox('ag-1', task.id);
+    await deleteSession(task.id);
+    await vi.advanceTimersByTimeAsync(GIVE_UP_MS);
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('never settled'), expect.anything());
+    expect(await readRunLogTail('ag-1', 'digest-a1b2')).toEqual([]);
   });
 
   it('a send that lands after the give-up leaves the row failed and runs no follow-through', async () => {

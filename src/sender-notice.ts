@@ -1,14 +1,14 @@
 /**
  * The sender's line about a message the sweep gave up on (src/reconcile-session.ts). A person hears it in the chat and
  * thread they wrote in, sent straight through the channel adapter: a row in the outbound mailbox would enter
- * delivery's retry queue. A peer seat gets one failure notice in its own session's existing mailbox, waking nothing.
- * The sweep calls this after the dying session's mailbox hold ends, and only for a message that asked for a turn and
- * is not itself a failure notice, so a notice is never answered with a notice.
+ * delivery's retry queue. A peer seat gets one line where its session keeps give-ups (tellGiveUp), waking nothing.
+ * The sweep calls this after the dying session's mailbox hold ends, without waiting for it, and only for a message
+ * that asked for a turn and is not itself a failure notice, so a notice is never answered with a notice.
  */
 import { TIMEZONE } from './config.js';
 import { getMessagingGroupForSend } from './db/messaging-groups.js';
 import { getSession } from './db/sessions.js';
-import { failureNotice, getDeliveryAdapter } from './delivery.js';
+import { DELIVERY_DEADLINE_MS, getDeliveryAdapter, settlesWithin, tellGiveUp } from './delivery.js';
 import { log } from './log.js';
 import { withExistingMailboxSession } from './session-manager.js';
 import type { MessageRetry } from './mailbox/index.js';
@@ -61,6 +61,7 @@ export async function tellSenders(session: Session, agentName: string, givenUp: 
   }
 }
 
+/** Waits on the send for DELIVERY_DEADLINE_MS at most, so a hung one does not keep the next sender from its line. */
 async function tellPerson(session: Session, msg: MessageRetry, channelType: string, platformId: string): Promise<void> {
   const adapter = getDeliveryAdapter();
   const mg = await getMessagingGroupForSend(
@@ -80,7 +81,7 @@ async function tellPerson(session: Session, msg: MessageRetry, channelType: stri
     return;
   }
   const text = `${notProcessedLine(msg, TIMEZONE)} Please send it again.`;
-  await adapter.deliver(
+  const send = adapter.deliver(
     channelType,
     platformId,
     msg.threadId,
@@ -89,12 +90,23 @@ async function tellPerson(session: Session, msg: MessageRetry, channelType: stri
     undefined,
     mg.instance,
   );
+  if (await settlesWithin(send, DELIVERY_DEADLINE_MS)) {
+    await send;
+    return;
+  }
+  const context = { messageId: msg.id, sessionId: session.id, channelType };
+  log.warn('Line to the sender passed its deadline', { ...context, deadlineMs: DELIVERY_DEADLINE_MS });
+  void send.then(
+    () => log.info('Line to the sender landed after its deadline', context),
+    (err) => log.warn('Line to the sender failed after its deadline', { ...context, err }),
+  );
 }
 
 /**
- * The line goes to the session that sent the message, when it is live: active, of the agent group the row names as
- * its sender, and with its mailbox still there. A self-send's source is the dying session, which has its own line.
- * It asks for nothing: an agent told to resend would resend a message the target may die on again.
+ * The line goes to the session that sent the message, when it is of the agent group the row names as its sender. A
+ * task session's run log takes it even when a finished one-off has closed the session; a chat session must be active,
+ * with its mailbox still there. A self-send's source is the dying session, which has its own line. The line asks for
+ * nothing: an agent told to resend would resend a message the target may die on again.
  */
 async function tellPeer(
   session: Session,
@@ -103,8 +115,9 @@ async function tellPeer(
   sourceSessionId: string,
 ): Promise<void> {
   const source = await getSession(sourceSessionId);
-  if (!source || source.status !== 'active' || source.agent_group_id !== msg.platformId || source.id === session.id)
-    return;
-  const notice = failureNotice(source.agent_group_id, notProcessedLine(msg, TIMEZONE, agentName));
-  await withExistingMailboxSession(source.agent_group_id, source.id, (mailbox) => mailbox.insertMessage(notice));
+  if (!source || source.agent_group_id !== msg.platformId || source.id === session.id) return;
+  await tellGiveUp(source, notProcessedLine(msg, TIMEZONE, agentName), async (notice) => {
+    if (source.status !== 'active') return;
+    await withExistingMailboxSession(source.agent_group_id, source.id, (mailbox) => mailbox.insertMessage(notice));
+  });
 }
