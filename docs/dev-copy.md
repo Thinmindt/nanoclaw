@@ -45,9 +45,8 @@ need it.
    saw only the gateway's key, and no file of the install holds that key.
 7. **agent-to-agent**: the first agent asks the second and relays its answer.
 8. **task**: a one-shot scheduled task fires and reports.
-9. **gateway-off**: with the gateway stopped, a message gets no answer and nothing reaches
-   the stub. This shows the host will not run an agent without its gateway; step 6 is what
-   shows the model call goes through it.
+9. **gateway-off**: with the gateway stopped, a message gets no answer: the control for
+   step 6.
 
 The run ends with one line: `VERDICT: pass`, or `VERDICT: fail at <step>: <reason>` followed by
 the last lines of that step's output and of the host log, the stub's last requests and the

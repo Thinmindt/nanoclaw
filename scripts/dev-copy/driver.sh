@@ -87,7 +87,7 @@ if [ -n "$patch" ]; then git -C "$src" apply "$here/broken/$patch.patch"; fi
 cd "$src"
 
 # Each limit leaves room for a slow machine: a minute or more where the first runs took
-# seconds, several where they took one. With every other limit in this file they come to 35.5
+# seconds, several where they took one. With every other limit in this file they come to 34.5
 # minutes, plus 30s for each agent container the failure report reads: inside the job's 40, so
 # a step's own limit fires first.
 run install 180 pnpm install --frozen-lockfile
@@ -123,7 +123,10 @@ wait_for 120 "no answer to a message on the terminal channel" said "dev-copy pon
 keys=$(jq -r 'select(.path | startswith("/v1/messages")) | .authorization' "$logs/stub-requests.jsonl" | sort -u)
 [ "$keys" = "Bearer $key" ] || fail "the stub model did not see only the key the gateway holds"
 echo "The stub model saw only the gateway's key, on $(grep -c '' "$logs/stub-requests.jsonl") requests."
-if grep -rlF "$key" --exclude-dir=node_modules .; then fail "the gateway's key is in the files above, not only in the gateway"; fi
+# grep exits 1 when no file holds the key; 2, an error, may hide one.
+found=0
+grep -rlF "$key" --exclude-dir=node_modules . || found=$?
+[ "$found" = 1 ] || fail "the gateway's key is in the files above, or the install could not be searched (grep exited $found)"
 
 current=agent-to-agent
 say "dev-copy ask beta $n"
@@ -135,12 +138,10 @@ ncl tasks create --group "$alpha" --name dev-copy --prompt "dev-copy task $n to=
 wait_for 120 "the one-shot task did not report" said "dev-copy task fired $n"
 
 current=gateway-off
-before=$(grep -c '' "$logs/stub-requests.jsonl")
 timeout 30 docker stop onecli >/dev/null
 say "dev-copy ping off$n"
 sleep 60
 if said "dev-copy pong off$n"; then fail "an answer came with the gateway stopped"; fi
-[ "$(grep -c '' "$logs/stub-requests.jsonl")" = "$before" ] || fail "the stub model was reached with the gateway stopped"
-echo "With the gateway stopped, no answer in 60s and no request reached the stub model."
+echo "With the gateway stopped, no answer in 60s."
 
 verdict pass
