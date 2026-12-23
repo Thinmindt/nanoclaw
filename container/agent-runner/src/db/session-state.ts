@@ -136,3 +136,11 @@ export function getCurrentReplyRoute(): ReplyRoute | null {
 export function getCurrentInReplyTo(): string | null {
   return getCurrentReplyRoute()?.inReplyTo ?? null;
 }
+
+/**
+ * How much is running in the current query, message or not (the provider's
+ * `running_work` event). The host reads it as `getRunningWork()`, by this key.
+ */
+export function setRunningWork(count: number): void {
+  setValue('running_work', String(count));
+}

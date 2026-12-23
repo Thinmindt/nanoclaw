@@ -113,20 +113,23 @@ ncl restart warn --for gateway --reason "OneCLI upgrade"   # or --for host
 
 It gives 5 minutes' notice, and returns when it is clear to restart:
 
-- **For the gateway**, every seat with a message in hand is told the reason and the time, and to start
-  nothing long. A message is in hand from when the seat picks it up until it answers, so a seat that has
-  answered counts as idle even if it left a helper running. An idle seat is not told; one that starts work
-  during the 5 minutes is told then, with the time left. Seats keep taking messages. The host writes to
-  the seat's own session, so no approval card is involved, but a seat may read it only once the step it is
-  waiting on ends.
+- **For the gateway**, every working seat is told the reason and the time, to start nothing long, and to
+  stop helpers and background commands that won't finish and save what they have written. A seat is
+  working from when it picks a message up until it answers, and after that while a helper or a background
+  command it left is running, until the turn it takes on the result is over. So a seat that leaves a
+  server running makes every gateway restart wait the full 5 minutes. What a Codex seat leaves running
+  isn't seen. An idle seat is not told; one that starts work during the 5 minutes is told then, with the
+  time left. Seats keep taking messages. The host writes to the seat's own session, so no approval card is
+  involved, but a seat may read it only once the step it is waiting on ends.
 - **For the host**, no seat is told.
 - **Either way**, no new playground run starts, and every run still going, CPU or GPU, gets the time in
   its hold file and is stopped then like a held GPU run, with its results. If the GPU hold gives a run a
   time too, the earlier one counts.
 
-It is clear once every run is gone and its result sent, and the 5 minutes are up or no seat is working. So
-it can return at once, or up to about 3 minutes late while runs send their results. It prints who was
-working and who was warned. If it exits with an error, it is not clear: do not restart.
+It is clear once every run is gone and its result sent and, for the gateway, the 5 minutes are up or no seat
+was working on two looks in a row, 2 seconds apart. So it can return in seconds, or up to about 3 minutes
+late while runs send their results. It prints who was working and who was warned. If it exits with an
+error, it is not clear: do not restart.
 
 After a gateway restart, or to call a restart off, run `ncl restart end`: runs may start again, and the
 seats that were warned are told. A run that already has its stop time still stops then. A host restart

@@ -2,8 +2,8 @@
  * A planned restart: the warning that goes out five minutes ahead, the hold it puts on new playground
  * runs, and when it is clear to restart. `ncl restart warn` and `ncl restart end` drive it.
  *
- * What a restart costs decides who is warned. A OneCLI gateway restart stops every seat, so each seat
- * with a message in hand is told. A NanoClaw host restart leaves the seats running and loses only the
+ * What a restart costs decides who is warned. A OneCLI gateway restart stops every seat, so each
+ * working seat is told. A NanoClaw host restart leaves the seats running and loses only the
  * playground runs in progress. A run's warning is the stop time in its hold file, either way.
  *
  * The hold lives in this process's memory, so a host restart lifts it.
@@ -28,7 +28,7 @@ export interface Seat {
   session: Session;
 }
 
-/** The seats as the warning needs them: which have a message in hand now, and a way to tell one something. */
+/** The seats as the warning needs them: which are working now, and a way to tell one something. */
 export interface Seats {
   working(): Promise<Seat[]>;
   tell(seat: Seat, text: string): Promise<void>;
@@ -77,15 +77,16 @@ export function warningText(reason: string, stopAt: number, now: number): string
   const seconds = Math.round((stopAt - now) / 1000);
   return (
     `The OneCLI gateway restarts at ${at(stopAt)}, ${seconds > 0 ? `in ${seconds} seconds` : 'any moment now'}: ` +
-    `${reason}. The restart stops you and any helper you have running. Start nothing long, and before then ` +
-    'save what you have in hand and have your helpers do the same. Messages still reach you until then. No ' +
-    'new playground run starts, and one still going is stopped at that time.'
+    `${reason}. The restart stops you and any helper or background command you have running. Start nothing ` +
+    'long. Before then, save what you have in hand, stop each helper and background command that will not ' +
+    'finish in time and save what it has written. Messages still reach you until then. No new playground run ' +
+    'starts, and one still going is stopped at that time.'
   );
 }
 
-/** Clear to restart: every run is gone, and the time is up or no seat is working. */
-export function isClear(now: number, stopAt: number, workingSeats: number, runs: number): boolean {
-  return runs === 0 && (workingSeats === 0 || now >= stopAt);
+/** Clear to restart: every run is gone, and the time is up or the seats are idle. */
+export function isClear(now: number, stopAt: number, seatsIdle: boolean, runs: number): boolean {
+  return runs === 0 && (seatsIdle || now >= stopAt);
 }
 
 export interface WarningReport {
@@ -116,6 +117,8 @@ export async function warnRestart(kind: RestartKind, reason: string, seats: Seat
   latest = hold;
   const seatsSeen = new Map<string, Seat>();
   const runsSeen = new Map<string, PlaygroundRun>();
+  // Between a helper's end and the seat's turn on its result, a seat looks idle for an instant.
+  let idleLooks = 0;
   for (;;) {
     const working = kind === 'gateway' ? await seats.working() : [];
     if (restartHold() !== hold) {
@@ -137,7 +140,9 @@ export async function warnRestart(kind: RestartKind, reason: string, seats: Seat
         }
       }),
     );
-    if (isClear(Date.now(), hold.stopAt, working.length, playgroundRuns.size)) break;
+    idleLooks = working.length === 0 ? idleLooks + 1 : 0;
+    const seatsIdle = kind === 'host' || idleLooks >= 2;
+    if (isClear(Date.now(), hold.stopAt, seatsIdle, playgroundRuns.size)) break;
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
   const runs = [...runsSeen];

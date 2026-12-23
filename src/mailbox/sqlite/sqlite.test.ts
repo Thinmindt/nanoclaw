@@ -107,6 +107,10 @@ describe('SQLite mailbox canonical serialization', () => {
       toolStartedAt: '2026-01-01T00:00:00.000Z',
     });
 
+    expect(outbound.getRunningWork()).toBe(0);
+    outboundDb.prepare("INSERT INTO session_state VALUES ('running_work', '2', '2026-01-01T00:00:00.000Z')").run();
+    expect(outbound.getRunningWork()).toBe(2);
+
     await outbound.writeDirect({
       id: 'out-1',
       kind: 'chat',

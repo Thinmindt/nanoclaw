@@ -15,6 +15,7 @@ import {
   getMessageForRetry,
   getMostRecentPeerSourceSessionId,
   getProcessingClaims,
+  getRunningWork,
   insertMessage,
   markDelivered,
   markDeliveryFailed,
@@ -392,6 +393,7 @@ export function wrapSqliteOutbound(
         toolStartedAt: record.toolStartedAt,
       };
     },
+    getRunningWork: () => getRunningWork(readable()),
     getDueMessages: (excludeIds) =>
       getDueOutboundMessages(readable())
         .filter((row) => !excludeIds?.has(String(row.id)))

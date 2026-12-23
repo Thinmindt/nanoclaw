@@ -193,6 +193,13 @@ export function getContainerState(outDb: Database.Database): ContainerState | nu
   }
 }
 
+/** The runner's `running_work` count (container/agent-runner/src/db/session-state.ts), 0 without one. */
+export function getRunningWork(outDb: Database.Database): number {
+  const row = outDb.prepare("SELECT value FROM session_state WHERE key = 'running_work'").get() as
+    { value: string } | undefined;
+  return Number(row?.value ?? 0);
+}
+
 // ---------------------------------------------------------------------------
 // messages_out (read-only from host)
 // ---------------------------------------------------------------------------

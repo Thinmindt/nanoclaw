@@ -208,6 +208,12 @@ export type ProviderEvent =
   | { type: 'text'; text: string }
   | { type: 'error'; message: string; retryable: boolean; classification?: string }
   | { type: 'progress'; message: string }
+  /**
+   * How much is running now: the turn in progress, plus helpers and commands
+   * left running in the background. Sent at every change, by a provider that
+   * can tell; the host reads it to know a seat that has answered is still working.
+   */
+  | { type: 'running_work'; count: number }
   | { type: 'file'; path: string }
   /**
    * Liveness signal. Providers MUST yield this on every underlying SDK
