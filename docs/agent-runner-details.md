@@ -685,7 +685,7 @@ Send an interactive question and wait for the user's response. This is a **block
 ```
 
 Implementation:
-1. Generate a `questionId` and normalize each option to `{ label, selectedLabel, value }`
+1. Generate a `questionId`, which is also the row's id (the host refuses a card where they differ), and normalize each option to `{ label, selectedLabel, value }`
 2. Write a `messages_out` row with `kind: 'chat-sdk'` and content `{ type: 'ask_question', questionId, title, question, options }`
 3. Poll `inbound.db` (read-only) for a pending `messages_in` row whose content carries the matching `questionId` (`findQuestionResponse`), skipping any already in `processing_ack`
 4. When found, `markCompleted` the response row (a `processing_ack` write in `outbound.db`) and return its `selectedOption` as the tool result
@@ -774,8 +774,9 @@ Two fire-and-forget system-action tools let an agent extend its own runtime (bot
 admin approval, applied host-side):
 
 - **`install_packages`** — `{ apt?: string[], npm?: string[], reason?: string }`. Package
-  names are validated at the tool boundary and re-validated on the host. On approval the
-  host rebuilds the per-agent image and restarts the container. When the shared agent image
+  names are validated at the tool boundary and re-validated on the host, by the patterns in
+  `src/package-names.ts`; `ncl groups config add-package` and the image build check them too.
+  On approval the host rebuilds the per-agent image and restarts the container. When the shared agent image
   changes later (an update or a manual rebuild), the host rebuilds the per-agent image on top
   of it at the next start or spawn (`refreshStaleGroupImage`).
 - **`add_mcp_server`** — `{ name, command, args?, env? }`. Wires an existing third-party MCP

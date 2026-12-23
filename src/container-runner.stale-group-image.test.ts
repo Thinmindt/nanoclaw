@@ -41,6 +41,7 @@ vi.mock('./log.js', () => ({
 }));
 
 import {
+  buildAgentGroupImage,
   isContainerRunning,
   killContainer,
   refreshStaleGroupImage,
@@ -188,6 +189,20 @@ describe('refreshStaleGroupImage', () => {
     await refreshStaleGroupImage('ag-1', GROUP_TAG);
     expect(fs.readdirSync(callsDir)).toHaveLength(0);
     expect(log.warn).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['packages_apt', 'jq && id', 'apt'],
+    ['packages_npm', "x' && id #", 'npm'],
+  ] as const)('refuses to build a bad name stored in %s, saying whose it is', async (column, name, kind) => {
+    await updateContainerConfigJson('ag-1', column, [name]);
+    const refusal = `Agent group "Test Agent" (ag-1) has an invalid ${kind} package name: ${JSON.stringify(name)}`;
+    await expect(buildAgentGroupImage('ag-1')).rejects.toThrow(refusal);
+    // Its own agent image id: a refusal is remembered per agent image, which must not skip later tests.
+    setAgentImage(`sha256:bad-${kind}`);
+    await refreshStaleGroupImage('ag-1', GROUP_TAG);
+    expect(vi.mocked(log.warn).mock.calls[0][1]?.err).toMatchObject({ message: refusal });
+    expect(builds()).toHaveLength(0);
   });
 
   it('skips a group re-pinned to another image after the check was queued', async () => {

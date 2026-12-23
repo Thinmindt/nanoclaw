@@ -26,6 +26,7 @@ import { initGroupFilesystem } from '../../group-init.js';
 import { reservedMountClass } from '../../modules/mount-security/index.js';
 import { parseEffortLevel } from '../../modules/scheduling/task-effort.js';
 import { getProviderHostContract } from '../../provider-contracts/registry.js';
+import { invalidPackage } from '../../package-names.js';
 import { resolveProviderName } from '../../providers/provider-name.js';
 import { createAgentFromTemplate } from '../../templates/create-agent.js';
 import {
@@ -599,6 +600,8 @@ registerResource({
         const apt = args.apt as string | undefined;
         const npm = args.npm as string | undefined;
         if (!apt && !npm) throw new Error('Provide --apt <pkg> or --npm <pkg>');
+        const invalid = invalidPackage(apt ? [apt] : [], npm ? [npm] : []);
+        if (invalid) throw new Error(`Invalid ${invalid.kind} package name ${JSON.stringify(invalid.name)}`);
 
         if (apt) {
           const existing = JSON.parse(row.packages_apt) as string[];

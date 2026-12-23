@@ -61,6 +61,7 @@ import { getAgentMailbox } from './mailbox/index.js';
 import { inboundMailboxDir } from './mailbox/sqlite/paths.js';
 import { stopTypingRefresh } from './modules/typing/index.js';
 import { log } from './log.js';
+import { invalidPackage } from './package-names.js';
 import { validateAdditionalMounts } from './modules/mount-security/index.js';
 import { appendHostTaskNote } from './modules/scheduling/recurrence.js';
 import { taskRunEffort } from './modules/scheduling/task-effort.js';
@@ -1781,6 +1782,13 @@ async function buildAgentGroupImageNow(agentGroupId: string, { pin = true } = {}
   const npmPackages = JSON.parse(configRow.packages_npm) as string[];
   if (aptPackages.length === 0 && npmPackages.length === 0) {
     throw new Error('No packages to install. Use install_packages first.');
+  }
+  // Stored before names were checked, or written to the row another way.
+  const invalid = invalidPackage(aptPackages, npmPackages);
+  if (invalid) {
+    throw new Error(
+      `Agent group "${agentGroup.name}" (${agentGroup.id}) has an invalid ${invalid.kind} package name: ${JSON.stringify(invalid.name)}`,
+    );
   }
 
   // Image building is not on the runtime path (drivers never build) and shells
