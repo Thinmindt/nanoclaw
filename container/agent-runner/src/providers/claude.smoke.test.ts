@@ -40,6 +40,8 @@ type Block = { type: 'text'; text: string } | { type: 'tool_use'; id: string; na
 
 let requests: string[] = [];
 let script: Array<{ name: string; input: unknown }> = [];
+/** The same for a helper: a conversation that opens with HELPER_PROMPT. */
+let helperScript: typeof script = [];
 /** A request carrying this text is refused with a 400, which the CLI does not retry. */
 let refuse: string | undefined;
 
@@ -89,7 +91,8 @@ function reply(body: Body): Response {
     .flatMap((m) => m.content as Array<{ type: string }>)
     .filter((b) => b.type === 'tool_use').length;
   const main = body.tools?.some((t) => t.name === 'Read');
-  const step = main ? script[toolCalls] : undefined;
+  const helper = JSON.stringify(body.messages?.[0] ?? '').includes('HELPER_PROMPT');
+  const step = main ? (helper ? helperScript : script)[toolCalls] : undefined;
   const blocks: Block[] = step
     ? [{ type: 'tool_use', id: `toolu_${toolCalls}`, name: step.name, input: step.input }]
     : [{ type: 'text', text: 'done' }];
@@ -307,6 +310,34 @@ async function firstResultOfSlowTurn(
   }
 }
 
+/**
+ * A session whose first turn leaves `step` running for a few seconds, up to the
+ * end of the turn the CLI starts by itself after it: each running-work count and
+ * each result, in order. A second prompt goes in once the first is answered.
+ */
+async function leaveRunning(step: (typeof script)[number]): Promise<Array<number | 'result'>> {
+  script = [step];
+  helperScript = [{ name: 'Bash', input: { command: 'sleep 4', description: 'wait' } }];
+  const query = seatProvider(newSeat()).query({ prompt: 'LEAVE_IT', cwd });
+  const seen: Array<number | 'result'> = [];
+  let results = 0;
+  try {
+    for await (const event of query.events) {
+      if (event.type === 'result') {
+        seen.push('result');
+        if (++results === 1) query.push('WARNING');
+      } else if (event.type === 'running_work') {
+        seen.push(event.count);
+        if (results === 3) return seen;
+      }
+    }
+    throw new Error(`stream ended after ${seen.join()}`);
+  } finally {
+    query.end();
+    query.abort();
+  }
+}
+
 const loaded = (bodies: string[], marker: string) => bodies.some((b) => b.includes(marker));
 const occurrences = (body: string, marker: string) => body.split(marker).length - 1;
 /** The first request carrying `prompt` as user text. */
@@ -462,6 +493,34 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     const alone = await firstResultOfSlowTurn(false);
     expect(alone.answeredInputs).toBeUndefined();
   }, 120_000);
+
+  // The host counts a seat as working on these (docs/db-session.md, session_state). A CLI that
+  // stops sending `background_tasks_changed`, or an `init` for each turn, fails here.
+  it.each([
+    [
+      'helper',
+      {
+        name: 'Agent',
+        input: {
+          description: 'help',
+          prompt: 'HELPER_PROMPT',
+          subagent_type: 'general-purpose',
+          run_in_background: true,
+        },
+      },
+    ],
+    ['command', { name: 'Bash', input: { command: 'sleep 4', description: 'wait', run_in_background: true } }],
+  ])(
+    'counts a background %s until it ends, then the turn on its result',
+    async (_kind, step) => {
+      expect(await leaveRunning(step)).toEqual([
+        ...[1, 2, 'result', 1], // the turn, the turn and the task, the answer, the task alone
+        ...[2, 'result', 1], // a message is answered while the task runs
+        ...[0, 1, 'result', 0], // the task ends, and the CLI takes a turn on its result
+      ] as Array<number | 'result'>);
+    },
+    60_000,
+  );
 
   // The runner settles a failed fold on the same count.
   it('counts a folded prompt on the result of a turn the model then refuses', async () => {

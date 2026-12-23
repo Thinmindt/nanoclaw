@@ -19,6 +19,7 @@ import {
   migrateLegacyContinuation,
   setContinuation,
   setCurrentReplyRoute,
+  setRunningWork,
 } from './db/session-state.js';
 import {
   formatMessages,
@@ -168,6 +169,8 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
 
     const ids = messages.map((m) => m.id);
     markProcessing(ids);
+    // Nothing runs before a query; a killed container may have left a count.
+    setRunningWork(0);
 
     const routing = extractRouting(messages);
 
@@ -308,6 +311,8 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
       clearCurrentReplyRoute();
       // A question tool dies with its query (a slash command, a crash).
       closeAbandonedQuestions();
+      // So do its helpers and background commands.
+      setRunningWork(0);
       config.signal?.removeEventListener('abort', abortActiveQuery);
     }
   }
@@ -681,6 +686,8 @@ export async function processQuery(
           midTurnReplied += scan.replied;
           midTurnTail = scan.tail;
         }
+      } else if (event.type === 'running_work') {
+        setRunningWork(event.count);
       } else if (event.type === 'result') {
         // A result — with or without text — means the turn is done. Ack its
         // rows now so the host sweep doesn't see stale 'processing' claims

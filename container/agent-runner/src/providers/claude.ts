@@ -359,6 +359,11 @@ export class ClaudeProvider implements AgentProvider {
       // A rejected out-of-credits rate_limit_event earlier in this turn; the
       // turn's result carries it and clears it.
       let creditsRefused: { resetsAt?: string } | undefined;
+      // Every turn opens with an `init` and closes with a `result`, also the one
+      // the CLI starts by itself when a background task ends.
+      let turns = 0;
+      let backgroundTasks = 0;
+      const runningWork = (): ProviderEvent => ({ type: 'running_work', count: turns + backgroundTasks });
       for await (const message of sdkResult) {
         if (aborted) return;
 
@@ -377,6 +382,11 @@ export class ClaudeProvider implements AgentProvider {
 
         if (message.type === 'system' && message.subtype === 'init') {
           yield { type: 'init', continuation: message.session_id };
+          turns = 1;
+          yield runningWork();
+        } else if (message.type === 'system' && message.subtype === 'background_tasks_changed') {
+          backgroundTasks = message.tasks.filter((task) => !task.ambient).length;
+          yield runningWork();
         } else if (message.type === 'assistant') {
           // Surface each assistant message's text as it streams in. The final
           // `result` event only carries the LAST assistant text — a wrapped
@@ -445,6 +455,8 @@ export class ClaudeProvider implements AgentProvider {
             ...(answeredInputs > 1 && { answeredInputs }),
           };
           creditsRefused = undefined;
+          turns = 0;
+          yield runningWork();
         } else if (message.type === 'system' && (message as { subtype?: string }).subtype === 'api_retry') {
           yield { type: 'error', message: 'API retry', retryable: true };
         } else if (message.type === 'rate_limit_event') {

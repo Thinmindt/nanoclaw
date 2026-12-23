@@ -182,6 +182,8 @@ A live container hides its `processing` rows and does not retry them. Host-side 
 
 Persistent container-owned KV store. Main consumer is the Chat SDK session ID — storing it here lets the agent's conversation resume across container restarts. Cleared by `/clear`.
 
+The host reads one key, `running_work` (`getRunningWork()` in `src/mailbox/sqlite/session-db.ts`): how much the Claude provider has running, the turn in progress plus helpers and background commands left running, so a seat that has answered can still count as working before a gateway restart. The runner sets it to 0 when it picks up a batch and when a query ends. No row reads as 0. Codex reports no count, so a sub-agent it leaves running isn't seen.
+
 ```sql
 CREATE TABLE session_state (
   key        TEXT PRIMARY KEY,

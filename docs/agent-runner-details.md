@@ -89,6 +89,7 @@ type ProviderEvent =
   | { type: 'result'; text: string | null; isError?: boolean }
   | { type: 'error'; message: string; retryable: boolean; classification?: string }
   | { type: 'progress'; message: string }
+  | { type: 'running_work'; count: number }
   | { type: 'activity' };
 ```
 
@@ -106,6 +107,7 @@ type ProviderEvent =
 - **`result`** — emitted when the agent produces a complete response. May be emitted multiple times per query (e.g., Claude's multi-turn with subagents). `isError` is set when the SDK flagged the turn as an error (e.g. a non-retryable billing error) so the poll-loop still surfaces the text instead of dropping it. The agent-runner writes each result to messages_out.
 - **`error`** — emitted on failure. `retryable` indicates whether the agent-runner should retry. `classification` is optional detail (e.g., 'quota').
 - **`progress`** — optional, for logging. The agent-runner logs these but doesn't act on them.
+- **`running_work`** — how much is running now: the turn in progress plus helpers and commands left in the background. Sent by the Claude provider only. The agent-runner writes it to `session_state`, where the host reads it.
 - **`activity`** — a liveness signal. Providers MUST yield it on every underlying SDK event (tool call, thinking, partial message) so the poll-loop's idle timer stays honest during long tool runs.
 
 ## Runtime provider contract
@@ -247,6 +249,7 @@ SDK message (so the idle timer stays honest) and maps recognized messages to `Pr
 - `system`/`rate_limit_event` → `{ type: 'error', retryable: false, classification: 'quota' }`
 - `system`/`compact_boundary` → `{ type: 'result', text: 'Context compacted…' }`
 - `system`/`task_notification` → `{ type: 'progress', message }`
+- `system`/`background_tasks_changed` → `{ type: 'running_work', count }`, tasks the SDK marks `ambient` left out; `init` and `result` send one too, as a turn starts and ends
 - when the `aborted` flag is set → the generator returns immediately
 
 **Claude-specific behavior inside the provider:**
