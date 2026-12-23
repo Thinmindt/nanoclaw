@@ -44,6 +44,8 @@ vi.mock('../../config.js', async () => {
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../../db/index.js';
 import { createSession } from '../../db/sessions.js';
 import { ensureContainerConfig, getContainerConfig } from '../../db/container-configs.js';
+import { notifyAgent } from '../../modules/approvals/index.js';
+import { endRestart, playgroundRuns, warnRestart } from '../../restart-warning.js';
 import '../commands/index.js';
 import { dispatch } from '../dispatch.js';
 import type { CallerContext } from '../frame.js';
@@ -168,6 +170,54 @@ describe('playground-run', () => {
       fs.rmSync(path.join(ROOT, 'data', 'playground-gpu-hold'));
     }
   });
+
+  it('refuses a run at once while a restart is planned', async () => {
+    const seats = { working: async () => [], tell: async () => undefined };
+    await warnRestart('host', 'a deploy', seats);
+    try {
+      const res = await dispatch(
+        { id: 'w1', command: 'playground-run', args: { dir: '/workspace/agent', entry: 'main.js' } },
+        agent(OWN),
+      );
+      expect(JSON.stringify(res)).toMatch(/A restart of the NanoClaw host is planned .*: a deploy/);
+    } finally {
+      await endRestart(seats);
+    }
+  });
+
+  it('gives a run already going its stop time, and is not clear until its result has been sent', async () => {
+    // The sandbox ends only once `go` is there.
+    const bin = process.env.PLAYGROUND_DOCKER_BIN!;
+    const go = path.join(ROOT, 'go');
+    const args = path.join(ROOT, 'args');
+    fs.rmSync(args, { force: true });
+    fs.appendFileSync(bin, `\nif [ "$1" = run ]; then until [ -e "${go}" ]; do sleep 0.05; done; fi\n`);
+    let sent!: () => void;
+    vi.mocked(notifyAgent).mockImplementationOnce(() => new Promise<void>((resolve) => (sent = resolve)));
+    const seats = { working: async () => [], tell: async () => undefined };
+    try {
+      const res = await dispatch(
+        { id: 'l1', command: 'playground-run', args: { dir: '/workspace/agent', entry: 'main.js' } },
+        agent(OWN),
+      );
+      const { run } = (res as { data: { run: string } }).data;
+      await vi.waitFor(() => expect(fs.readFileSync(args, 'utf-8')).toMatch(/^run\n/));
+      const clear = vi.fn();
+      const warning = warnRestart('host', 'a deploy', seats).then(clear);
+      await vi.waitFor(() => expect(playgroundRuns.get(run)?.warned).toBe(true), { timeout: 5000 });
+      fs.writeFileSync(go, '');
+      await vi.waitFor(() => expect(sent).toBeDefined());
+      await new Promise((r) => setTimeout(r, 2100)); // past the warning's next look
+      expect(clear).not.toHaveBeenCalled();
+      sent();
+      await warning;
+      const label = [`playground run ${run} (Steward)`];
+      expect(clear).toHaveBeenCalledWith({ kind: 'host', working: label, warned: label });
+    } finally {
+      fs.rmSync(go, { force: true });
+      await endRestart(seats);
+    }
+  }, 15_000);
 
   it('refuses a .py entry without --gpu', async () => {
     fs.writeFileSync(path.join(groupDir, 'train.py'), 'print("hi")\n');

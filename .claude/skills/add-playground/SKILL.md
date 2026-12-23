@@ -33,7 +33,8 @@ temporary folder, and starts a fresh container from the `nanoclaw-playground` im
 - read-only root, no capabilities, `no-new-privileges`, the unprivileged `nobody` user;
 - the memory and CPUs the operator sets (8 GB, no swap, and one CPU unless set; step 5), 256
   processes, a 256 MB `/out` and a 32 MB `/tmp`;
-- the project copy read-only at `/work`, and nothing else from the host.
+- the project copy read-only at `/work`, and `/ctl`, an empty folder only the host writes, read-only;
+  nothing else from the host.
 
 The image is Node 22 with its standard library, nothing else for the script, and ffmpeg for the
 runner. The script runs as `node /work/<entry>` with `/out` as its working folder, for the time
@@ -84,7 +85,7 @@ runs with `python3` (CPU runs refuse one). The posture is the same; the run adds
   count inside its memory. Its `/tmp` is mounted exec, because `torch.compile` loads the kernels it
   builds from there; CPU runs keep a noexec `/tmp`;
 - the operator's model weights, read-only at `/weights`, when `PLAYGROUND_GPU_WEIGHTS` names a folder;
-- `/ctl`, an empty folder only the host writes, mounted read-only.
+- the label `nanoclaw-playground-gpu`, by which the operator finds it.
 
 One GPU run goes at a time across every agent, and it takes one of the slots, so a second `--gpu` run
 is refused while CPU runs still start. The card has no memory cap of its own, and the Windows desktop
@@ -101,6 +102,38 @@ has not finished 180 seconds after the stop time, the host removes the sandbox a
 The hold is a file in the install's data folder, which no agent's container mounts, so it outlasts a
 restart and no agent can set or lift it. CPU runs are not affected.
 
+### Planned restarts
+
+A OneCLI gateway restart stops every seat. A NanoClaw host restart leaves the seats running but loses the
+results of the playground runs in progress. Before either, on the host:
+
+```bash
+ncl restart warn --for gateway --reason "OneCLI upgrade"   # or --for host
+```
+
+It gives 5 minutes' notice, and returns when it is clear to restart:
+
+- **For the gateway**, every seat with a message in hand is told the reason and the time, and to start
+  nothing long. A message is in hand from when the seat picks it up until it answers, so a seat that has
+  answered counts as idle even if it left a helper running. An idle seat is not told; one that starts work
+  during the 5 minutes is told then, with the time left. Seats keep taking messages. The host writes to
+  the seat's own session, so no approval card is involved, but a seat may read it only once the step it is
+  waiting on ends.
+- **For the host**, no seat is told.
+- **Either way**, no new playground run starts, and every run still going, CPU or GPU, gets the time in
+  its hold file and is stopped then like a held GPU run, with its results. If the GPU hold gives a run a
+  time too, the earlier one counts.
+
+It is clear once every run is gone and its result sent, and the 5 minutes are up or no seat is working. So
+it can return at once, or up to about 3 minutes late while runs send their results. It prints who was
+working and who was warned. If it exits with an error, it is not clear: do not restart.
+
+After a gateway restart, or to call a restart off, run `ncl restart end`: runs may start again, and the
+seats that were warned are told. A run that already has its stop time still stops then. A host restart
+ends the warning by itself, and so do 30 minutes, so a forgotten one can't block runs for good. The seats
+are not told then. After the 30 minutes `ncl restart end` still tells them, as long as the host has not
+restarted.
+
 ## Steps
 
 Run every step from the NanoClaw project root. Each step is safe to re-run.
@@ -113,6 +146,10 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 .claude/skills/add-playground/resources/playground-skill-sync.test.ts     → src/playground-skill-sync.test.ts
 .claude/skills/add-playground/resources/playground.ts                     → src/cli/resources/playground.ts
 .claude/skills/add-playground/resources/playground-group-scope.test.ts    → src/cli/resources/playground-group-scope.test.ts
+.claude/skills/add-playground/resources/restart-warning.ts                → src/restart-warning.ts
+.claude/skills/add-playground/resources/restart-warning.test.ts           → src/restart-warning.test.ts
+.claude/skills/add-playground/resources/restart.ts                        → src/cli/resources/restart.ts
+.claude/skills/add-playground/resources/restart.test.ts                   → src/cli/resources/restart.test.ts
 .claude/skills/add-playground/resources/Dockerfile                        → container/playground/Dockerfile
 .claude/skills/add-playground/resources/Dockerfile.gpu                    → container/playground/Dockerfile.gpu
 .claude/skills/add-playground/resources/runner.mjs                        → container/playground/runner.mjs
@@ -123,18 +160,20 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 ```bash
 R=.claude/skills/add-playground/resources
 cp $R/playground-tool.ts $R/playground-tool.test.ts $R/playground-skill-sync.test.ts src/
-cp $R/playground.ts $R/playground-group-scope.test.ts src/cli/resources/
+cp $R/restart-warning.ts $R/restart-warning.test.ts src/
+cp $R/playground.ts $R/playground-group-scope.test.ts $R/restart.ts $R/restart.test.ts src/cli/resources/
 mkdir -p container/playground && cp $R/Dockerfile $R/Dockerfile.gpu $R/runner.mjs container/playground/
 cp $R/playground-runner.test.ts container/
 cp $R/playground-gpu-hold.ts scripts/
 ```
 
-### 2. Register the command
+### 2. Register the commands
 
 Append to `src/cli/resources/index.ts`:
 
 ```ts
 import './playground.js';
+import './restart.js';
 ```
 
 ### 3. Build and test
@@ -142,11 +181,11 @@ import './playground.js';
 ```bash
 pnpm run build
 pnpm exec vitest run src/playground-tool.test.ts src/playground-skill-sync.test.ts src/cli/resources/playground-group-scope.test.ts \
-  container/playground-runner.test.ts
+  src/restart-warning.test.ts src/cli/resources/restart.test.ts container/playground-runner.test.ts
 ```
 
-The group-scope test drives the real dispatch as a group-scoped agent; delete the barrel line and it
-goes red.
+The group-scope test drives the real dispatch as a group-scoped agent, and the restart test drives it as
+the operator; delete a barrel line and one goes red.
 
 ### 4. Build the image
 
@@ -232,11 +271,12 @@ It should come back with exit 0, 300 frames, a video, some stills and `summary.j
 that must fail.
 
 If the host restarts during a run, the sandbox still stops at its time limit, but the result is
-lost; the agent can start the run again. A hold does not reach a GPU run the restart cut off. To free
-the card at once, list the GPU sandboxes, the only kind with a `/ctl` mount, from the install root:
+lost; the agent can start the run again. A planned restart avoids this ("Planned restarts" above). A hold
+does not reach a GPU run the restart cut off. To free the card at once, list the GPU sandboxes, the only
+kind with the GPU label, from the install root:
 
 ```bash
-docker ps --filter name=nanoclaw-playground- --filter volume=/ctl --format '{{.Names}}'
+docker ps --filter name=nanoclaw-playground- --filter label=nanoclaw-playground-gpu --format '{{.Names}}'
 source setup/lib/install-slug.sh
 systemctl --user show --timestamp=utc -p ActiveEnterTimestamp $(systemd_unit)   # the host's last start, UTC
 ```
@@ -262,6 +302,8 @@ run's folder, so faking only misleads about that run.
 - **"not allowed to use the GPU"**: the group id is not in `PLAYGROUND_GPU_AGENT_GROUPS`.
 - **"The operator has taken the GPU back"**: the hold is on; `pnpm exec tsx scripts/playground-gpu-hold.ts off`,
   run from the install root, lifts it.
+- **"A restart of the … is planned"**: `ncl restart warn` is in force until the time it names;
+  `ncl restart end` lifts it.
 - **A `--gpu` run fails at start with a CDI error**: the toolkit's CDI spec is missing or stale (after
   a driver update); `nvidia-ctk cdi list` should name `nvidia.com/gpu=all`.
 - **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when

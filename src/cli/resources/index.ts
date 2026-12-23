@@ -18,5 +18,6 @@ import './tasks.js';
 import './templates.js';
 import './calendar.js';
 import './playground.js';
+import './restart.js';
 import './github.js';
 import './seat-lines.js';

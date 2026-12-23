@@ -115,7 +115,7 @@ describe('playground runner', () => {
     expect(result).toMatchObject({ exit: 0, oom: false });
   });
 
-  it('gives a GPU run the hold file, and a script that waits for it saves its work and exits cleanly', async () => {
+  it('gives a run the hold file, and a script that waits for it saves its work and exits cleanly', async () => {
     fs.mkdirSync(ctl);
     const { result, files } = await run(
       'main.js',
@@ -132,7 +132,7 @@ describe('playground runner', () => {
     expect(JSON.parse(files['saved.txt']).stop_at).toMatch(/^\d{4}-/);
   });
 
-  it('stops a GPU run still going at the stop time with the hold result and what it saved', async () => {
+  it('stops a run still going at the stop time with the hold result and what it saved', async () => {
     fs.mkdirSync(ctl);
     const { result, files } = await run(
       'main.js',
@@ -155,18 +155,5 @@ describe('playground runner', () => {
     fs.mkdirSync(ctl);
     const { result } = await run('main.js', 'setInterval(() => {}, 1000);\n', 1, () => hold(5000));
     expect(result).toMatchObject({ held: false, timed_out: true });
-  });
-
-  it('gives a CPU run, which has no control folder, no hold file and no hold', async () => {
-    // The script makes the folder and a hold already due, so both come after the runner's look at its start.
-    const { result } = await run(
-      'main.js',
-      "const fs = require('fs');\n" +
-        `fs.mkdirSync(${JSON.stringify(ctl)});\n` +
-        `fs.writeFileSync(${JSON.stringify(path.join(ctl, 'hold.json'))}, JSON.stringify({ stop_at: new Date(0).toISOString() }));\n` +
-        'console.log(String(process.env.PLAYGROUND_HOLD_FILE)); setTimeout(() => {}, 1000);\n',
-      20,
-    );
-    expect(result).toMatchObject({ exit: 0, held: false, log: 'undefined\n' });
   });
 });

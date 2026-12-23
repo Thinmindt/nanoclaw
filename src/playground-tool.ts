@@ -19,6 +19,7 @@ import { DATA_DIR } from './config.js';
 import { CONTAINER_RUNTIME_BIN } from './container-runtime.js';
 import { readEnvFile } from './env.js';
 import { log } from './log.js';
+import { type PlaygroundRun, restartHold, restartRefusal } from './restart-warning.js';
 
 const DEFAULT_IMAGE = 'nanoclaw-playground:latest';
 const DEFAULT_TIMEOUT_S = 60;
@@ -62,13 +63,15 @@ const DEFAULT_GPU_IMAGE = 'nanoclaw-playground-gpu:latest';
 const DEFAULT_GPU_TMP = '4g';
 const DEFAULT_GPU_SHM = '2g';
 const DEFAULT_GPU_GRACE_S = 300;
+/** On a GPU run's sandbox only, so the operator can list what holds the card. */
+const GPU_LABEL = 'nanoclaw-playground-gpu';
 /**
  * The operator's hold on the GPU: while this file exists, new --gpu runs are refused and a GPU run
  * already going is warned and stopped. It sits in the install's data folder, which no agent's
  * container mounts, so no agent can set or lift it, and a restart keeps it.
  */
 export const GPU_HOLD_FILE = path.join(DATA_DIR, 'playground-gpu-hold');
-/** How often the host looks for a hold while a GPU run is going. */
+/** How often the host looks for a hold while a run is going. */
 const HOLD_POLL_MS = 2000;
 /** What the host allows past a run's stop for the runner to finish the video and send its results. */
 const FINISH_S = 180;
@@ -355,16 +358,17 @@ export function parseGpu(value: unknown): boolean {
 }
 
 /**
- * The sandbox: no network, read-only root, no capabilities, nobody, capped, the project read-only. A GPU
- * run adds the card as a CDI device, which is the grant (the CPU image can see the card too), its own
- * image and sizes, the host's control folder at /ctl and the operator's weights at /weights.
+ * The sandbox: no network, read-only root, no capabilities, nobody, capped, the project and the host's
+ * control folder read-only. A GPU run adds the card as a CDI device, which is the grant (the CPU image can
+ * see the card too), its own image and sizes, the operator's weights at /weights, and a label the operator
+ * finds it by.
  */
 export function sandboxArgs(
   config: PlaygroundConfig,
   projectDir: string,
   opts: RunOptions,
   name: string,
-  ctlDir?: string,
+  ctlDir: string,
 ): string[] {
   const gpu = opts.gpu ? config.gpu : null;
   const memory = gpu?.memory ?? config.memory;
@@ -400,14 +404,16 @@ export function sandboxArgs(
     '--init',
     '--mount',
     `type=bind,source=${projectDir},target=/work,readonly`,
+    '--mount',
+    `type=bind,source=${ctlDir},target=/ctl,readonly`,
     ...(gpu
       ? [
+          '--label',
+          GPU_LABEL,
           '--shm-size',
           gpu.shm,
           '--device',
           'nvidia.com/gpu=all',
-          '--mount',
-          `type=bind,source=${ctlDir},target=/ctl,readonly`,
           ...(gpu.weights ? ['--mount', `type=bind,source=${gpu.weights},target=/weights,readonly`] : []),
         ]
       : []),
@@ -434,7 +440,7 @@ export interface RunOptions {
 export interface PlaygroundOutput {
   exit: number | null;
   timedOut: boolean;
-  /** Stopped by the operator's hold on the GPU. */
+  /** Stopped by the operator's hold on the GPU, or for a planned restart. */
   held: boolean;
   /** Killed by the kernel at the memory cap. */
   oom: boolean;
@@ -695,8 +701,9 @@ function pruneRuns(results: AnchoredDir, finished: string): void {
 /**
  * Run one project and write its results to `<groupDir>/playground/<run>/`, in one of the configured
  * slots; with every slot taken it is refused with BUSY. A GPU run also takes the one GPU slot, and is
- * refused while the operator holds the GPU; once it is going, a hold gives it a stop time in /ctl and
- * the runner ends it there, with its results. The first call in a process first removes every
+ * refused while the operator holds the GPU; every run is refused while a restart is planned. Once a run
+ * is going, either gives it a stop time in /ctl, the earlier if both do, and the runner ends it there,
+ * with its results, and marks it in `listed`. The first call in a process first removes every
  * leftover `nanoclaw-playground-*` container through `runner`, and every run waits for that before it
  * starts its sandbox.
  *
@@ -709,7 +716,11 @@ export async function runPlayground(
   groupDir: string,
   project: ProjectFile[],
   opts: RunOptions,
-  { runner = defaultRunner, run = newRunId() }: { runner?: Runner; run?: string } = {},
+  {
+    runner = defaultRunner,
+    run = newRunId(),
+    listed = { warned: false },
+  }: { runner?: Runner; run?: string; listed?: Pick<PlaygroundRun, 'warned'> } = {},
 ): Promise<PlaygroundResult> {
   if (playgroundBusy(config)) throw new Error(BUSY);
   const gpuWhy = opts.gpu ? gpuRefusal(gpuState(config)) : null;
@@ -724,8 +735,8 @@ export async function runPlayground(
       log.warn('Could not remove leftover playground sandboxes', { err }),
     );
     await leftoverSweep;
-    // Again after the sweep, so a hold set since the first check can't let a run start unwarned.
-    const lastWhy = opts.gpu ? gpuRefusal(gpuState(config, 1)) : null;
+    // After the sweep, so a hold set since the first check can't let a run start unwarned.
+    const lastWhy = restartRefusal() ?? (opts.gpu ? gpuRefusal(gpuState(config, 1)) : null);
     if (lastWhy) throw new Error(lastWhy);
     const name = `nanoclaw-playground-${run.toLowerCase()}`;
     // mkdtemp makes the folder 0700, so other host users can't read the copy; the sandbox reaches the
@@ -734,35 +745,39 @@ export async function runPlayground(
     const projectDir = path.join(tmp, 'project');
     writeProject(projectDir, project);
     const memory = opts.gpu ? config.gpu.memory : config.memory;
-    let ctlDir: string | undefined;
+    const ctlDir = path.join(tmp, 'ctl');
+    fs.mkdirSync(ctlDir);
     let removedAtHold = false;
-    if (opts.gpu) {
-      const ctl = path.join(tmp, 'ctl');
-      fs.mkdirSync(ctl);
-      ctlDir = ctl;
-      holdWatch = setInterval(() => {
-        if (!fs.existsSync(config.gpu.holdFile)) return;
-        clearInterval(holdWatch);
-        // The runner stops the script itself at the stop time; this is for a runner the script froze, or a
-        // warning that could not be written.
-        backstop = setTimeout(
-          () => {
-            removedAtHold = true;
-            void runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
-          },
-          (config.gpu.graceS + FINISH_S) * 1000,
-        );
-        // Once: the stop time never moves. Written whole and renamed into place, since the script reads it too.
-        const stopAt = new Date(Date.now() + config.gpu.graceS * 1000).toISOString();
-        const holdFile = path.join(ctl, 'hold.json');
-        try {
-          fs.writeFileSync(`${holdFile}.tmp`, JSON.stringify({ stop_at: stopAt }));
-          fs.renameSync(`${holdFile}.tmp`, holdFile);
-        } catch (err) {
-          log.warn('Could not warn a GPU run of the operator hold', { run, err });
-        }
-      }, HOLD_POLL_MS);
-    }
+    let stopAt = Infinity;
+    holdWatch = setInterval(() => {
+      const gpuHeld = opts.gpu && fs.existsSync(config.gpu.holdFile);
+      const due = Math.min(
+        gpuHeld ? Date.now() + config.gpu.graceS * 1000 : Infinity,
+        restartHold()?.stopAt ?? Infinity,
+      );
+      // The stop time only ever moves earlier.
+      if (due >= stopAt) return;
+      stopAt = due;
+      // The runner stops the script itself at the stop time; this is for a runner the script froze, or a
+      // warning that could not be written.
+      clearTimeout(backstop);
+      backstop = setTimeout(
+        () => {
+          removedAtHold = true;
+          void runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
+        },
+        stopAt + FINISH_S * 1000 - Date.now(),
+      );
+      // Written whole and renamed into place, since the script reads it too.
+      const holdFile = path.join(ctlDir, 'hold.json');
+      try {
+        fs.writeFileSync(`${holdFile}.tmp`, JSON.stringify({ stop_at: new Date(stopAt).toISOString() }));
+        fs.renameSync(`${holdFile}.tmp`, holdFile);
+        listed.warned = true;
+      } catch (err) {
+        log.warn('Could not give a playground run its stop time', { run, err });
+      }
+    }, HOLD_POLL_MS);
     const lost = {
       run,
       memory,
