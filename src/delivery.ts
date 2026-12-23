@@ -811,7 +811,7 @@ async function deliverMessage(
     deliverInstance = mg.instance;
   }
 
-  // The id is the seat's own choice, so a card could name an approval, or another seat's question.
+  // The id is the seat's own choice, so a card could name an approval.
   if (content.type === 'ask_question' && (content.questionId !== msg.id || !QUESTION_ID.test(msg.id))) {
     throw new Undeliverable("a question card must carry its own row's id, as ask_user_question makes it");
   }
@@ -844,7 +844,7 @@ async function deliverMessage(
         log.info('Pending question created', { questionId: content.questionId, sessionId: session.id });
       }
     }
-    // A retry finds its own row.
+    // The id may be another session's question. A retry finds its own row.
     const stored = await getPendingQuestion(msg.id);
     if (stored && (stored.session_id !== session.id || stored.message_out_id !== msg.id)) {
       throw new Undeliverable('another question already has this id');

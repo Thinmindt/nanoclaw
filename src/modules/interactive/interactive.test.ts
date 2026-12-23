@@ -71,7 +71,10 @@ const approvalClicks = vi.fn(async (payload: { questionId: string }) =>
 registerResponseHandler(approvalClicks);
 
 const now = () => new Date().toISOString();
-/** A tap as the bridge reports it: the bare platform user id, and the bot that was tapped. */
+/**
+ * A tap as the bridge reports it: the bare platform user id, the bot that was tapped, and an address that can differ
+ * from the question's own (a Discord thread has two).
+ */
 const answer = (value: string, userId = 'owner', instance = 'slack') =>
   dispatchResponse({
     questionId: 'q-1',
@@ -79,7 +82,7 @@ const answer = (value: string, userId = 'owner', instance = 'slack') =>
     userId,
     instance,
     channelType: 'slack',
-    platformId: 'C1',
+    platformId: 'C1-thread',
     threadId: null,
   });
 /** The host knows a person by channel and id. */
