@@ -19,6 +19,7 @@ import { mcpServerPluginOwner, parseMcpServerConfig, validateMcpServerName } fro
 import { getAgentGroup } from '../../db/agent-groups.js';
 import { getContainerConfig } from '../../db/container-configs.js';
 import { log } from '../../log.js';
+import { invalidPackage } from '../../package-names.js';
 import type { Session } from '../../types.js';
 import { notifyAgent, requestApproval } from '../approvals/index.js';
 
@@ -32,8 +33,6 @@ export async function validateInstallPackages(content: Record<string, unknown>, 
   const apt = (content.apt as string[]) || [];
   const npm = (content.npm as string[]) || [];
 
-  const APT_RE = /^[a-z0-9][a-z0-9._+-]*$/;
-  const NPM_RE = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/;
   const MAX_PACKAGES = 20;
   if (apt.length + npm.length === 0) {
     await notifyAgent(session, 'install_packages failed: at least one apt or npm package is required.');
@@ -43,16 +42,10 @@ export async function validateInstallPackages(content: Record<string, unknown>, 
     await notifyAgent(session, `install_packages failed: max ${MAX_PACKAGES} packages per request.`);
     return false;
   }
-  const invalidApt = apt.find((p) => !APT_RE.test(p));
-  if (invalidApt) {
-    await notifyAgent(session, `install_packages failed: invalid apt package name "${invalidApt}".`);
-    log.warn('install_packages: invalid apt package rejected', { pkg: invalidApt });
-    return false;
-  }
-  const invalidNpm = npm.find((p) => !NPM_RE.test(p));
-  if (invalidNpm) {
-    await notifyAgent(session, `install_packages failed: invalid npm package name "${invalidNpm}".`);
-    log.warn('install_packages: invalid npm package rejected', { pkg: invalidNpm });
+  const invalid = invalidPackage(apt, npm);
+  if (invalid) {
+    await notifyAgent(session, `install_packages failed: invalid ${invalid.kind} package name "${invalid.name}".`);
+    log.warn('install_packages: invalid package rejected', invalid);
     return false;
   }
   return true;
