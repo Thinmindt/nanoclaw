@@ -8,7 +8,8 @@
  * While the GPU is held, new --gpu runs are refused at once. A GPU run already going is told its stop
  * time, PLAYGROUND_GPU_GRACE seconds ahead (300 unless set), and is stopped then, with its results.
  * The hold is a file in the install's data folder. It outlasts a restart, and no agent's container
- * mounts that folder, so no agent can set or lift it. CPU runs are not affected.
+ * mounts that folder, so no agent can set or lift it. CPU runs are not affected. (`ncl restart warn` holds
+ * every run, for a planned restart.)
  */
 import fs from 'fs';
 
