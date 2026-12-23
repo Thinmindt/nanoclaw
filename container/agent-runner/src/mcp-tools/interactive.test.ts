@@ -106,6 +106,23 @@ describe('ask_user_question — card the host could not post', () => {
   });
 });
 
+describe('ask_user_question id', () => {
+  // The host refuses a card whose id is not its row's own, in this shape: a copy of QUESTION_ID in src/delivery.ts.
+  const QUESTION_ID = /^msg-\d+-[a-z0-9]*$/;
+
+  it.each([0, 0.5, 0.123456789])("is the row's own and in the shape the host accepts (random %p)", async (random) => {
+    const spy = spyOn(Math, 'random').mockReturnValue(random);
+    try {
+      await askUserQuestion.handler({ title: 'Fixture', question: 'Choose', options: ['yes'], timeout: 0.01 });
+    } finally {
+      spy.mockRestore();
+    }
+    const [row] = getUndeliveredMessages();
+    expect(JSON.parse(row.content).questionId).toBe(row.id);
+    expect(row.id).toMatch(QUESTION_ID);
+  });
+});
+
 /** What the host looks for on a tap (src/modules/interactive/index.ts). */
 function markedDone(questionId: string): boolean {
   return (

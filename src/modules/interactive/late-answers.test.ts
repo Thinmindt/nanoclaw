@@ -26,6 +26,8 @@ import { inboundDbPath, outboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { reconcileSession } from '../../reconcile-session.js';
 import { dispatchResponse } from '../../response-registry.js';
 import { initSessionFolder, writeSessionMessage } from '../../session-manager.js';
+import { grantRole } from '../permissions/db/user-roles.js';
+import { createUser } from '../permissions/db/users.js';
 import './index.js';
 
 const now = () => new Date().toISOString();
@@ -33,7 +35,7 @@ const tap = () =>
   dispatchResponse({
     questionId: 'q-1',
     value: 'a',
-    userId: 'u',
+    userId: 'owner',
     channelType: 'slack',
     platformId: 'C1',
     threadId: null,
@@ -73,6 +75,14 @@ beforeEach(async () => {
     created_at: now(),
   });
   initSessionFolder('ag-1', 'sess-1');
+  await createUser({ id: 'slack:owner', kind: 'slack', display_name: null, created_at: now() });
+  await grantRole({
+    user_id: 'slack:owner',
+    role: 'owner',
+    agent_group_id: null,
+    granted_by: null,
+    granted_at: now(),
+  });
   // Only the row, as a host that restarted after posting the card finds it.
   await createPendingQuestion({
     question_id: 'q-1',

@@ -843,16 +843,18 @@ CREATE TABLE pending_questions (
 
 ### Pending Question Flow
 
-When the host delivers a messages_out row with `operation: 'ask_question'`:
-1. Host delivers the card via the channel adapter
-2. Host writes a `pending_questions` row mapping `question_id` → `session_id`
+When the host delivers a messages_out row whose content has `type: 'ask_question'`:
+1. Host refuses the card unless its `questionId` is the row's own id, in the form `ask_user_question` makes (`msg-<ms>-<random>`). A tap is looked up by that id among the pending approvals too, and no approval id has that form
+2. Host writes a `pending_questions` row mapping `question_id` → `session_id`, and refuses the card if that id is already stored for another session or message
+3. Host delivers the card via the channel adapter
 
 When a Chat SDK `ActionEvent` (button click) arrives:
 1. Bridge extracts `actionId` from the event
 2. Host looks up `pending_questions` by `question_id` (derived from actionId — the bridge maintains the mapping)
-3. Host looks in the target session's `processing_ack` for the answer's id, `qr-<question_id>`. If it is there, the tool stopped waiting: the host deletes the `pending_questions` row, stores nothing, and the card says "No longer available"
-4. Otherwise the host writes a messages_in row (`kind: 'system'`, that id) with `questionId` + `selectedOption`, and deletes the `pending_questions` row. It does not wake the container: a tool still waiting is in a running one
-5. The waiting tool finds the messages_in row by its `questionId` and returns the selection. The poll loop never reads `system` rows, and the host never counts one as due
+3. Host ignores the tap of someone whose typed message would not reach the agent: anyone but the owner, an admin or a member of its group, unless the chat's `unknown_sender_policy` is `public` and its wiring's `sender_scope` is `all`. Nothing is written or shown, and the card stays open
+4. Host looks in the target session's `processing_ack` for the answer's id, `qr-<question_id>`. If it is there, the tool stopped waiting: the host deletes the `pending_questions` row, stores nothing, and the card says "No longer available"
+5. Otherwise the host writes a messages_in row (`kind: 'system'`, that id) with `questionId` + `selectedOption`, and deletes the `pending_questions` row. It does not wake the container: a tool still waiting is in a running one
+6. The waiting tool finds the messages_in row by its `questionId` and returns the selection. The poll loop never reads `system` rows, and the host never counts one as due
 
 The runner marks `qr-<question_id>` done in `processing_ack` when the tool uses the answer or gives up, and at container start and at a query's end for the questions whose tool died with it. If the container died and no new one has started, a tap still shows as answered and nothing reads it.
 

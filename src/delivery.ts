@@ -14,6 +14,7 @@ import {
   getRunningSessions,
   getActiveSessions,
   createPendingQuestion,
+  getPendingQuestion,
   isTaskThread,
   TASKS_SYSTEM_THREAD_ID,
 } from './db/sessions.js';
@@ -543,6 +544,12 @@ function describeOutbound(msg: OutboundMessage): string {
 class Undeliverable extends Error {}
 
 /**
+ * The id `ask_user_question` gives its card and the card's row. A tap is looked up by this id among the approvals too,
+ * so it must never look like one of theirs: `appr-…`, `ga-…`, `nsa-…`, or a chat's own id (`mg-…` or a UUID).
+ */
+export const QUESTION_ID = /^msg-\d+-[a-z0-9]*$/;
+
+/**
  * Never throws. Marks the row failed, then leaves the sending session one line, which `line` writes around what the
  * row was. Only a recorded mark is told. An unrecorded row comes back next tick. A deleted session has no mailbox to
  * record it in and is told nothing, so neither it nor its run log is re-created. The line is no inbound activity
@@ -804,11 +811,16 @@ async function deliverMessage(
     deliverInstance = mg.instance;
   }
 
+  // The id is the seat's own choice, so a card could name an approval.
+  if (content.type === 'ask_question' && (content.questionId !== msg.id || !QUESTION_ID.test(msg.id))) {
+    throw new Undeliverable("a question card must carry its own row's id, as ask_user_question makes it");
+  }
+
   // Track pending questions for ask_user_question flow.
   // Guarded: without the interactive module, `pending_questions` doesn't
   // exist and we skip persistence — the card still delivers to the user,
   // but the response path has nowhere to land and will log unclaimed.
-  if (content.type === 'ask_question' && content.questionId && (await hasTable(getDb(), 'pending_questions'))) {
+  if (content.type === 'ask_question' && (await hasTable(getDb(), 'pending_questions'))) {
     const title = content.title as string | undefined;
     const rawOptions = content.options as unknown;
     if (!title || !Array.isArray(rawOptions)) {
@@ -831,6 +843,11 @@ async function deliverMessage(
       if (inserted) {
         log.info('Pending question created', { questionId: content.questionId, sessionId: session.id });
       }
+    }
+    // The id may be another session's question. A retry finds its own row.
+    const stored = await getPendingQuestion(msg.id);
+    if (stored && (stored.session_id !== session.id || stored.message_out_id !== msg.id)) {
+      throw new Undeliverable('another question already has this id');
     }
   }
 

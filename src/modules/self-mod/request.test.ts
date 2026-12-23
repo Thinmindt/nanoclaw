@@ -32,7 +32,12 @@ import { upsertUser } from '../permissions/db/users.js';
 import { upsertUserDm } from '../permissions/db/user-dms.js';
 import { grantRole } from '../permissions/db/user-roles.js';
 import type { Session } from '../../types.js';
-import { requestAddMcpServerHold, requestInstallPackagesHold, validateAddMcpServer } from './request.js';
+import {
+  requestAddMcpServerHold,
+  requestInstallPackagesHold,
+  validateAddMcpServer,
+  validateInstallPackages,
+} from './request.js';
 
 vi.mock('../../container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(undefined),
@@ -268,6 +273,16 @@ describe('add_mcp_server approval card', () => {
     expect(question).toContain('\\u202e');
     expect(question).toContain('\\u200b');
     expect(question).toContain('\\ufeff');
+  });
+});
+
+describe('install_packages validation', () => {
+  it.each([
+    [{ apt: ['jq', 'jq=1.2'] }, 'install_packages failed: invalid apt package name "jq=1.2".'],
+    [{ apt: ['jq'], npm: ['Left-Pad'] }, 'install_packages failed: invalid npm package name "Left-Pad".'],
+  ])('refuses a bad name in %o', async (content, notice) => {
+    expect(await validateInstallPackages(content, session)).toBe(false);
+    expect(lastNotifyText()).toBe(notice);
   });
 });
 

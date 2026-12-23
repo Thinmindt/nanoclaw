@@ -42,7 +42,7 @@ import { inboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { initSessionFolder } from '../../session-manager.js';
 import { dispatch } from '../dispatch.js';
 import { projectDestinationsToSessions } from './destinations.js';
-import { ensureContainerConfig, getContainerConfig } from '../../db/container-configs.js';
+import { ensureContainerConfig, getContainerConfig, updateContainerConfigJson } from '../../db/container-configs.js';
 import { restartAgentGroupContainers } from '../../container-restart.js';
 import { configFromDb } from '../../container-config.js';
 import type { ContainerConfig } from '../../container-config.js';
@@ -457,6 +457,34 @@ describe('groups config (host-only)', () => {
   afterEach(async () => {
     await closeDb();
     if (fs.existsSync(TEST_DIR)) fs.rmSync(TEST_DIR, { recursive: true });
+  });
+
+  it('checks both package names before storing either, and still removes a bad one', async () => {
+    const GID = 'ag-packages';
+    await createAgentGroup({ id: GID, name: 'p', folder: 'p', agent_provider: null, created_at: now() });
+    await ensureContainerConfig(GID);
+    const run = (command: string, args: object) =>
+      dispatch({ id: 'r', command: `groups-config-${command}`, args: { id: GID, ...args } }, { caller: 'host' });
+    const stored = async () => {
+      const row = (await getContainerConfig(GID))!;
+      return { apt: JSON.parse(row.packages_apt), npm: JSON.parse(row.packages_npm) };
+    };
+
+    for (const [args, bad] of [
+      [{ apt: 'jq', npm: 'left-pad; id' }, 'npm package name "left-pad; id"'],
+      [{ apt: 'jq\nRUN id', npm: 'left-pad' }, 'apt package name "jq\\nRUN id"'],
+    ] as const) {
+      const refused = await run('add-package', args);
+      expect(!refused.ok && refused.error.message).toContain(bad);
+    }
+    expect(await stored()).toEqual({ apt: [], npm: [] });
+
+    expect((await run('add-package', { apt: 'libstdc++6', npm: '@scope/name' })).ok).toBe(true);
+    expect(await stored()).toEqual({ apt: ['libstdc++6'], npm: ['@scope/name'] });
+
+    await updateContainerConfigJson(GID, 'packages_apt', ['jq=1.2']);
+    expect((await run('remove-package', { apt: 'jq=1.2' })).ok).toBe(true);
+    expect((await stored()).apt).toEqual([]);
   });
 
   it('adds a mount idempotently and removes it (host caller)', async () => {
