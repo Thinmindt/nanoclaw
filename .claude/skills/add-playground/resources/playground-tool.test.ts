@@ -47,6 +47,7 @@ import { AnchoredDir } from './anchored-dir.js';
 import { DATA_DIR, GROUPS_DIR } from './config.js';
 import type { ContainerConfig } from './container-config.js';
 import { buildMounts } from './container-runner.js';
+import { endRestart, warnRestart } from './restart-warning.js';
 import type { AgentGroup, Session } from './types.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -192,6 +193,7 @@ describe('sandboxArgs', () => {
       '/tmp/x/project',
       { entry: 'main.js', timeoutS: 60, fps: 24, args: ['--seed', '3'], gpu: false },
       'n',
+      '/tmp/x/ctl',
     ).join(' ');
     for (const part of [
       '--network none',
@@ -203,12 +205,13 @@ describe('sandboxArgs', () => {
       '--pids-limit 256',
       '--init',
       'type=bind,source=/tmp/x/project,target=/work,readonly',
+      'type=bind,source=/tmp/x/ctl,target=/ctl,readonly',
       'img 60 24 main.js --seed 3',
     ]) {
       expect(args).toContain(part);
     }
     // No GPU for a CPU run, whatever its image: the device flag is the grant.
-    expect(args).not.toMatch(/--privileged|--network host|docker.sock|--device|--gpus|--runtime|,exec/);
+    expect(args).not.toMatch(/--privileged|--network host|docker.sock|--device|--gpus|--runtime|,exec|--label/);
   });
 
   it('gives a GPU run the card before the image, exactly once, with its own image, sizes and folders', () => {
@@ -228,6 +231,7 @@ describe('sandboxArgs', () => {
       '--memory 12g --memory-swap 12g',
       '--pids-limit 256',
       '/tmp:rw,exec,size=4g,mode=1777',
+      '--label nanoclaw-playground-gpu',
       '--shm-size 2g',
       'type=bind,source=/tmp/x/ctl,target=/ctl,readonly',
       'type=bind,source=/srv/weights,target=/weights,readonly',
@@ -331,7 +335,7 @@ describe('loadPlaygroundConfig', () => {
   ];
   /** The memory and CPU arguments the sandbox gets under the current settings. */
   const size = () => {
-    const args = sandboxArgs(loadPlaygroundConfig()!, '/p', OPTS, 'n');
+    const args = sandboxArgs(loadPlaygroundConfig()!, '/p', OPTS, 'n', '/c');
     return args.slice(args.indexOf('--memory'), args.indexOf('--cpus') + 2);
   };
   beforeEach(() => {
@@ -652,20 +656,14 @@ describe('runPlayground', () => {
     );
   });
 
-  it('refuses new GPU runs during a hold, still starts CPU runs with no control folder, and starts GPU runs once it lifts', async () => {
+  it('refuses new GPU runs during a hold, still starts CPU runs, and starts GPU runs once it lifts', async () => {
     fs.writeFileSync(HOLD, '');
     await expect(runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() })).rejects.toThrow(
       GPU_HELD,
     );
-    let cpuArgs: string[] = [];
-    const cpuRunner: Runner = async (_bin, args) => {
-      cpuArgs = args;
-      return result();
-    };
-    await expect(runPlayground(config, group, PROJECT, OPTS, { runner: cpuRunner })).resolves.toMatchObject({
+    await expect(runPlayground(config, group, PROJECT, OPTS, { runner: async () => result() })).resolves.toMatchObject({
       exit: 0,
     });
-    expect(cpuArgs.join(' ')).not.toContain('/ctl');
     fs.rmSync(HOLD);
     await expect(
       runPlayground(config, group, PROJECT, GPU_OPTS, { runner: async () => result() }),
@@ -777,6 +775,7 @@ describe('runPlayground', () => {
 
   it('stays up and still removes the sandbox at the backstop when the warning cannot be written', async () => {
     vi.useFakeTimers();
+    const listed = { warned: false };
     try {
       let ctl = '';
       let removed!: () => void;
@@ -798,12 +797,33 @@ describe('runPlayground', () => {
         if (ctl && String(to).startsWith(ctl)) throw Object.assign(new Error('no space'), { code: 'ENOSPC' });
         return write(to, ...rest);
       });
-      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner });
+      const run = runPlayground(config, group, PROJECT, GPU_OPTS, { runner, listed });
       await vi.advanceTimersByTimeAsync(0);
       write(HOLD, '');
       await vi.advanceTimersByTimeAsync(2000);
+      expect(listed.warned).toBe(false);
       await vi.advanceTimersByTimeAsync((300 + 180) * 1000);
       expect(formatPlaygroundResult(await run)).toMatch(/: stopped: operator hold; the sandbox did not finish/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves a CPU run alone while the GPU is held', async () => {
+    vi.useFakeTimers();
+    try {
+      fs.writeFileSync(HOLD, '');
+      let finish!: () => void;
+      const going = new Promise<void>((resolve) => (finish = resolve));
+      const runner = vi.fn<Runner>(async () => {
+        await going;
+        return result();
+      });
+      const run = runPlayground(config, group, PROJECT, OPTS, { runner });
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(runner.mock.calls.filter(([, args]) => args[0] === 'rm')).toEqual([]);
+      finish();
+      await run;
     } finally {
       vi.useRealTimers();
     }
@@ -830,6 +850,88 @@ describe('runPlayground', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('while a restart is planned', () => {
+    const quiet = {
+      working: async () => [{ name: 'Seat', session: { id: 's' } as Session }],
+      tell: async () => undefined,
+    };
+    let warning: Promise<unknown>;
+    const plan = () => void (warning = warnRestart('gateway', 'an upgrade', quiet).catch(() => undefined));
+
+    beforeEach(() => void vi.useFakeTimers());
+    afterEach(async () => {
+      await endRestart(quiet);
+      await vi.advanceTimersByTimeAsync(2000);
+      await warning;
+      vi.useRealTimers();
+    });
+
+    /** A run that goes on until its sandbox is removed, with the stop time in its hold file. */
+    async function start(opts: typeof OPTS, cfg = config) {
+      let finish!: () => void;
+      const going = new Promise<void>((resolve) => (finish = resolve));
+      let ctl = '';
+      const removed: number[] = [];
+      const runner: Runner = async (_bin, args) => {
+        if (args[0] === 'rm') {
+          removed.push(Date.now());
+          finish();
+          return '';
+        }
+        ctl = args
+          .find((a) => a.endsWith('target=/ctl,readonly'))!
+          .split(',')[1]
+          .slice('source='.length);
+        await going;
+        return result();
+      };
+      const listed = { warned: false };
+      const run = runPlayground(cfg, group, PROJECT, opts, { runner, listed });
+      await vi.advanceTimersByTimeAsync(0);
+      const stopAt = () => Date.parse(JSON.parse(fs.readFileSync(path.join(ctl, 'hold.json'), 'utf-8')).stop_at);
+      return { run, listed, stopAt, removed };
+    }
+
+    it('starts no run, even one the plan caught at its leftover sweep', async () => {
+      const runner = vi.fn<Runner>(async () => result());
+      plan();
+      await expect(runPlayground(config, group, PROJECT, OPTS, { runner })).rejects.toThrow(
+        /^A restart of the OneCLI gateway is planned for .*: an upgrade\./,
+      );
+      expect(runner.mock.calls.filter(([, args]) => args[0] === 'run')).toEqual([]);
+    });
+
+    it('stops a CPU run already going at the time of the restart, and removes its sandbox 180 s later', async () => {
+      const r = await start(OPTS);
+      const due = Date.now() + 300_000;
+      plan();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(r.stopAt()).toBe(due);
+      expect(r.listed.warned).toBe(true);
+      await vi.advanceTimersByTimeAsync(due + 179_000 - Date.now());
+      expect(r.removed).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(r.removed).toEqual([due + 180_000]);
+      await r.run;
+    });
+
+    it.each([
+      ['keeps the stop time of a GPU hold that comes before the restart', 60, 60],
+      ['moves the stop time of a GPU hold that comes after the restart, and the removal with it', 900, 300],
+    ])('%s', async (_name, graceS, stopsAfterS) => {
+      const r = await start(GPU_OPTS, { ...config, gpu: { ...config.gpu, graceS } });
+      fs.writeFileSync(HOLD, '');
+      await vi.advanceTimersByTimeAsync(2000);
+      const due = Date.now() + stopsAfterS * 1000;
+      plan();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(r.stopAt()).toBe(due);
+      await vi.advanceTimersByTimeAsync(1_200_000);
+      expect(r.removed).toEqual([due + 180_000]);
+      await r.run;
+    });
   });
 
   it('runs on when the leftover sweep fails, now and on every later run', async () => {

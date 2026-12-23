@@ -9,10 +9,10 @@
 // only the last LOG_TAIL bytes of its output, in memory. The script asks the
 // kernel to pick it first at the memory cap, so the runner lives to report it.
 //
-// A GPU run also gets /ctl, a folder only the host writes. When the operator
-// takes the card back, the host puts hold.json there, {"stop_at": "<time>"};
-// the script finds its path in PLAYGROUND_HOLD_FILE, and the runner moves its
-// deadline to that time if it is earlier than the time limit.
+// The host mounts /ctl, a folder only it writes. When the operator takes the
+// card back from a GPU run, or plans a restart, the host puts hold.json there,
+// {"stop_at": "<time>"}; the script finds its path in PLAYGROUND_HOLD_FILE, and
+// the runner moves its deadline to that time if it is earlier than the time limit.
 //
 // Frames are not capped by count. While the script runs, every PNG it saves in
 // /out as frame-<number>.png is fed, in number order, to ffmpeg, which encodes
@@ -223,8 +223,6 @@ async function main() {
   const command = entry.endsWith('.py')
     ? ['python3', script, ...args]
     : [process.execPath, ...heapArgs(readCgroup('memory.max')), script, ...args];
-  // Only a GPU run has the control folder, and only it can be held.
-  const holdable = fs.existsSync(CTL);
   // Through sh, so the script raises its own oom_score_adj before it starts: at the cap the kernel then
   // kills the script, not the runner (raising it needs no privilege).
   const child = spawn('/bin/sh', ['-c', 'echo 1000 > /proc/self/oom_score_adj; exec "$@"', 'sh', ...command], {
@@ -233,7 +231,7 @@ async function main() {
       PATH: '/usr/local/bin:/usr/bin:/bin',
       HOME: '/tmp',
       NODE_ENV: 'production',
-      ...(holdable && { PLAYGROUND_HOLD_FILE: HOLD_FILE }),
+      PLAYGROUND_HOLD_FILE: HOLD_FILE,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: true,
@@ -258,7 +256,7 @@ async function main() {
   let held = false;
   while (!done) {
     // A hold only moves the deadline earlier; on a tie the time limit names the result.
-    const holdAt = holdable ? holdTime() : NaN;
+    const holdAt = holdTime();
     if (holdAt < deadline) deadline = holdAt;
     if (Date.now() >= deadline) {
       timedOut = deadline === limit;
