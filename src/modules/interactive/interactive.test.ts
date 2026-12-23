@@ -1,12 +1,14 @@
 /**
  * Answers to an agent's question (ask_user_question): only one answer reaches
- * the agent, and a failed write leaves the question open.
+ * the agent, a failed write leaves the question open, and only people whose
+ * typed message would get in may answer.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** Set by a test to hold one getSession or getPendingQuestion call (a slow read). */
+/** Set by a test to hold one getSession, getPendingQuestion or canAccessAgentGroup call (a slow read). */
 const slowRead = vi.hoisted(() => ({
   hold: undefined as Promise<void> | undefined,
+  accessHold: undefined as Promise<void> | undefined,
   questionHold: undefined as Promise<void> | undefined,
 }));
 vi.mock('../../db/sessions.js', async () => {
@@ -27,15 +29,39 @@ vi.mock('../../db/sessions.js', async () => {
     },
   };
 });
+vi.mock('../permissions/access.js', async () => {
+  const actual = await vi.importActual<typeof import('../permissions/access.js')>('../permissions/access.js');
+  return {
+    ...actual,
+    canAccessAgentGroup: async (userId: string, agentGroupId: string) => {
+      const hold = slowRead.accessHold;
+      slowRead.accessHold = undefined;
+      if (hold) await hold;
+      return actual.canAccessAgentGroup(userId, agentGroupId);
+    },
+  };
+});
 vi.mock('../../session-manager.js', async () => ({
   ...(await vi.importActual('../../session-manager.js')),
   writeSessionMessage: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { closeDb, createAgentGroup, initTestDb, runMigrations } from '../../db/index.js';
+import {
+  closeDb,
+  createAgentGroup,
+  createMessagingGroup,
+  createMessagingGroupAgent,
+  getDb,
+  initTestDb,
+  runMigrations,
+} from '../../db/index.js';
 import { createPendingQuestion, createSession, getPendingQuestion } from '../../db/sessions.js';
 import { dispatchResponse, registerResponseHandler } from '../../response-registry.js';
 import { writeSessionMessage } from '../../session-manager.js';
+import type { SenderScope, UnknownSenderPolicy } from '../../types.js';
+import { addMember } from '../permissions/db/agent-group-members.js';
+import { grantRole } from '../permissions/db/user-roles.js';
+import { createUser } from '../permissions/db/users.js';
 import './index.js';
 
 /** A later module's card (an approval), registered after this one as in the host. */
@@ -45,8 +71,21 @@ const approvalClicks = vi.fn(async (payload: { questionId: string }) =>
 registerResponseHandler(approvalClicks);
 
 const now = () => new Date().toISOString();
-const answer = (value: string) =>
-  dispatchResponse({ questionId: 'q-1', value, userId: 'u', channelType: 'slack', platformId: 'C1', threadId: null });
+/** A tap as the bridge reports it: the bare platform user id, and the bot that was tapped. */
+const answer = (value: string, userId = 'owner', instance = 'slack') =>
+  dispatchResponse({
+    questionId: 'q-1',
+    value,
+    userId,
+    instance,
+    channelType: 'slack',
+    platformId: 'C1',
+    threadId: null,
+  });
+/** The host knows a person by channel and id. */
+const addUser = (id: string) => createUser({ id: `slack:${id}`, kind: 'slack', display_name: null, created_at: now() });
+const makeAdmin = (id: string, role: 'owner' | 'admin', agentGroupId: string | null) =>
+  grantRole({ user_id: `slack:${id}`, role, agent_group_id: agentGroupId, granted_by: null, granted_at: now() });
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -77,6 +116,8 @@ beforeEach(async () => {
     ],
     created_at: now(),
   });
+  await addUser('owner');
+  await makeAdmin('owner', 'owner', null);
 });
 
 afterEach(async () => {
@@ -155,5 +196,86 @@ describe('question answers', () => {
     release();
     expect([await first, second]).toEqual(['accepted', 'accepted']);
     expect(approvalClicks).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('who may answer a question', () => {
+  /** The question's chat as one bot sees it. Without `scope`, it isn't wired to the agent that asked. */
+  async function chat(policy: UnknownSenderPolicy, scope?: SenderScope, instance = 'slack'): Promise<void> {
+    const id = `mg-${instance}`;
+    await createMessagingGroup({
+      id,
+      channel_type: 'slack',
+      platform_id: 'C1',
+      instance,
+      name: null,
+      is_group: 1,
+      unknown_sender_policy: policy,
+      created_at: now(),
+    });
+    if (!scope) return;
+    await createMessagingGroupAgent({
+      id: `mga-${instance}`,
+      messaging_group_id: id,
+      agent_group_id: 'ag-1',
+      engage_mode: 'pattern',
+      engage_pattern: '.',
+      sender_scope: scope,
+      ignored_message_policy: 'drop',
+      session_mode: 'shared',
+      priority: 0,
+      created_at: now(),
+    });
+  }
+
+  it('takes the answer of the owner, a group admin and a member', async () => {
+    await addUser('admin');
+    await makeAdmin('admin', 'admin', 'ag-1');
+    await addUser('member');
+    await addMember({ user_id: 'slack:member', agent_group_id: 'ag-1', added_by: null, added_at: now() });
+    await chat('strict', 'known');
+    const question = (await getPendingQuestion('q-1'))!;
+    for (const who of ['owner', 'admin', 'member']) {
+      expect(await answer('a', who)).toBe('accepted');
+      await createPendingQuestion(question);
+    }
+  });
+
+  it("ignores a stranger's tap and leaves nothing behind", async () => {
+    // A typed message here would record the sender, the drop and an approval request.
+    await chat('request_approval', 'all');
+    expect(await answer('a', 'stranger')).toBe('ignored');
+    expect(writeSessionMessage).not.toHaveBeenCalled();
+    expect(await getPendingQuestion('q-1')).toBeDefined();
+    const left = await getDb().get(`SELECT (SELECT COUNT(*) FROM users) AS users,
+      (SELECT COUNT(*) FROM unregistered_senders) AS dropped,
+      (SELECT COUNT(*) FROM pending_sender_approvals) AS requests`);
+    expect(left).toEqual({ users: 1, dropped: 0, requests: 0 });
+  });
+
+  it.each([
+    ['public', 'all', 'accepted'],
+    ['public', 'known', 'ignored'],
+    ['public', undefined, 'ignored'],
+  ] as const)('answers a stranger in a %s chat wired with scope %s: %s', async (policy, scope, outcome) => {
+    await chat(policy, scope);
+    expect(await answer('a', 'stranger')).toBe(outcome);
+  });
+
+  it('goes by the chat settings of the bot that was tapped', async () => {
+    await chat('strict', 'known');
+    await chat('public', 'all', 'slack-second');
+    expect(await answer('a', 'stranger')).toBe('ignored');
+    expect(await answer('a', 'stranger', 'slack-second')).toBe('accepted');
+  });
+
+  it("counts the owner's tap while a stranger's is still being checked", async () => {
+    await chat('strict', 'known');
+    let release!: () => void;
+    slowRead.accessHold = new Promise((resolve) => (release = resolve));
+    const strangers = answer('a', 'stranger');
+    const owners = await answer('b');
+    release();
+    expect([await strangers, owners]).toEqual(['ignored', 'accepted']);
   });
 });

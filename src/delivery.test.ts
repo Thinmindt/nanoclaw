@@ -42,9 +42,13 @@ import {
   runMigrations,
   createAgentGroup,
   createMessagingGroup,
+  createPendingApproval,
+  createPendingQuestion,
+  getDb,
   getPendingQuestion,
   getSession,
 } from './db/index.js';
+import { getAskQuestionRender } from './db/sessions.js';
 import { getDeliveredIds } from './mailbox/sqlite/session-db.js';
 import { inboundDbPath, outboundDbPath } from './mailbox/sqlite/paths.js';
 import { destroySessionMailbox, resolveSession, resolveTaskSession, withMailboxSession } from './session-manager.js';
@@ -53,6 +57,7 @@ import {
   deliverSessionMessages,
   failureNotice,
   isFailureNotice,
+  QUESTION_ID,
   registerDeliveryAction,
   registerDeliveryBatchPreview,
   registerPostDeliveryHook,
@@ -67,6 +72,8 @@ import {
 } from './channels/channel-registry.js';
 import { createChatSdkBridge } from './channels/chat-sdk-bridge.js';
 import { createDestination } from './modules/agent-to-agent/db/agent-destinations.js';
+import { createPendingChannelApproval } from './modules/permissions/db/pending-channel-approvals.js';
+import { createPendingSenderApproval } from './modules/permissions/db/pending-sender-approvals.js';
 import { getAgentMailbox } from './mailbox/index.js';
 import { log } from './log.js';
 
@@ -1144,30 +1151,158 @@ describe('deliverSessionMessages — post-delivery hooks', () => {
 });
 
 describe('deliverSessionMessages — agent questions', () => {
-  it('marks an ask_question row as fromAgent and leaves other rows unchanged', async () => {
-    await seedAgentAndChannel();
-    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
-    const question = { type: 'ask_question', questionId: 'q-1', title: 'Pick', question: 'Which?', options: ['A'] };
-    const db = new Database(outboundDbPath('ag-1', session.id));
-    db.prepare(
-      `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, content)
-       VALUES ('out-q', datetime('now'), 'chat-sdk', 'telegram:123', 'telegram', ?)`,
-    ).run(JSON.stringify(question));
-    db.close();
-    insertOutbound('ag-1', session.id, 'out-text');
+  const card = { type: 'ask_question', title: 'Pick', question: 'Which?', options: ['A'] };
+  let sent: unknown[];
+  let session: Awaited<ReturnType<typeof resolveSession>>['session'];
 
-    const delivered: unknown[] = [];
+  beforeEach(async () => {
+    await seedAgentAndChannel();
+    ({ session } = await resolveSession('ag-1', 'mg-1', null, 'shared'));
+    sent = [];
     setDeliveryAdapter({
       async deliver(_ct, _pid, _tid, _kind, content) {
-        delivered.push(JSON.parse(content));
+        sent.push(JSON.parse(content));
         return 'plat-q';
       },
     });
+  });
+
+  function post(rowId: string, content: unknown): void {
+    const db = new Database(outboundDbPath('ag-1', session.id));
+    db.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, content)
+       VALUES (?, datetime('now'), 'chat-sdk', 'telegram:123', 'telegram', ?)`,
+    ).run(rowId, JSON.stringify(content));
+    db.close();
+  }
+
+  function failedIds(): unknown[] {
+    const db = openInboundDb('ag-1', session.id);
+    const ids = db.prepare("SELECT message_out_id FROM delivered WHERE status = 'failed'").pluck().all();
+    db.close();
+    return ids;
+  }
+
+  const storeQuestion = (id: string, sessionId: string, messageOutId: string) =>
+    createPendingQuestion({
+      question_id: id,
+      session_id: sessionId,
+      message_out_id: messageOutId,
+      platform_id: 'telegram:123',
+      channel_type: 'telegram',
+      thread_id: null,
+      title: 'Stored earlier',
+      options: [],
+      created_at: now(),
+    });
+
+  it('marks an ask_question row as fromAgent and leaves other rows unchanged', async () => {
+    const question = { ...card, questionId: 'msg-1-a' };
+    post('msg-1-a', question);
+    insertOutbound('ag-1', session.id, 'out-text');
 
     await deliverSessionMessages(session);
-    expect(delivered).toContainEqual({ ...question, fromAgent: true });
-    expect(delivered).toContainEqual({ text: 'hello' });
+    expect(sent).toContainEqual({ ...question, fromAgent: true });
+    expect(sent).toContainEqual({ text: 'hello' });
     // The body is stored too, so the answered card can keep it.
-    expect((await getPendingQuestion('q-1'))?.question).toBe('Which?');
+    expect((await getPendingQuestion('msg-1-a'))?.question).toBe('Which?');
+  });
+
+  const approval = { title: 'Approve?', question: '', options_json: '[]', created_at: now() };
+  const request = { ...approval, agent_group_id: 'ag-1', original_message: '{}', approver_user_id: 'telegram:owner' };
+  const seedApproval = (id: string) =>
+    createPendingApproval({ ...approval, approval_id: id, request_id: id, action: 'install_packages', payload: '{}' });
+  async function seedChatRequest(id: string): Promise<void> {
+    await createMessagingGroup({
+      id,
+      channel_type: 'telegram',
+      platform_id: 'telegram:new',
+      name: null,
+      is_group: 1,
+      unknown_sender_policy: 'strict',
+      created_at: now(),
+    });
+    await createPendingChannelApproval({ ...request, messaging_group_id: id });
+  }
+  const seedSenderRequest = (id: string) =>
+    createPendingSenderApproval({
+      ...request,
+      id,
+      messaging_group_id: 'mg-1',
+      sender_identity: 'telegram:new',
+      sender_name: null,
+    });
+
+  /** One id of every kind an approval is stored under, as each is made. */
+  const approvals: Array<[string, (id: string) => Promise<unknown>]> = [
+    ['appr-1797000000000-a1b2c3', seedApproval],
+    ['ga-0123456789abcdef0123', seedApproval],
+    ['nsa-1797000000000-a1b2c3', seedSenderRequest],
+    ['mg-1797000000000-a1b2c3', seedChatRequest],
+    ['3f2b8c1e-5d4a-4c7b-9e6f-0a1b2c3d4e5f', seedChatRequest],
+  ];
+
+  it.each(approvals)('refuses a card that names the pending approval %s, which stays pending', async (id, seed) => {
+    await seed(id);
+    // Both row ids are the seat's choice as well. The bridge cuts a button's id at the first colon.
+    for (const questionId of [id, `${id}:x`]) post(questionId, { ...card, questionId });
+
+    await deliverSessionMessages(session);
+    expect(sent).toEqual([]);
+    expect(failedIds()).toEqual([id, `${id}:x`]);
+    expect((await getAskQuestionRender(id))?.title).toBe('Approve?');
+  });
+
+  it.each([
+    ["another row's id", 'msg-1-a', 'msg-2-b'],
+    ['a number', '5', 5],
+    ['a line break at the end', 'msg-1-a\n', 'msg-1-a\n'],
+    ['no id', 'msg-1-a', undefined],
+  ])('refuses a card with %s', async (_, rowId, questionId) => {
+    post(rowId, { ...card, questionId });
+    await deliverSessionMessages(session);
+    expect(sent).toEqual([]);
+    expect(failedIds()).toEqual([rowId]);
+  });
+
+  it('refuses a bad id when no question can be stored', async () => {
+    await getDb().exec('DROP TABLE pending_questions');
+    post('appr-1', { ...card, questionId: 'appr-1' });
+    await deliverSessionMessages(session);
+    expect(sent).toEqual([]);
+  });
+
+  it('refuses a card whose id is stored for another session or another message', async () => {
+    const { session: other } = await resolveSession('ag-1', 'mg-1', 'thread-2', 'per-thread');
+    await storeQuestion('msg-1-a', other.id, 'msg-1-a');
+    await storeQuestion('msg-2-b', session.id, 'out-old');
+    post('msg-1-a', { ...card, questionId: 'msg-1-a' });
+    post('msg-2-b', { ...card, questionId: 'msg-2-b' });
+
+    await deliverSessionMessages(session);
+    expect(sent).toEqual([]);
+    expect(failedIds()).toEqual(['msg-1-a', 'msg-2-b']);
+    expect((await getPendingQuestion('msg-1-a'))?.title).toBe('Stored earlier');
+  });
+
+  it('sends the same card again after a failed send', async () => {
+    let attempts = 0;
+    setDeliveryAdapter({
+      async deliver() {
+        if (++attempts === 1) throw new Error('platform down');
+        return 'plat-q';
+      },
+    });
+    post('msg-1-a', { ...card, questionId: 'msg-1-a' });
+    await deliverSessionMessages(session);
+    await deliverSessionMessages(session);
+    expect(attempts).toBe(2);
+    expect(failedIds()).toEqual([]);
+  });
+
+  it('tells a question id from every approval id', () => {
+    // As ask_user_question makes it; its own test in the container pins the same shape.
+    expect('msg-1797000000000-a1b2c3').toMatch(QUESTION_ID);
+    for (const [id] of approvals) expect(id).not.toMatch(QUESTION_ID);
   });
 });
