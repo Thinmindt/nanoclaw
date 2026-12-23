@@ -2,13 +2,14 @@
  * OneCLI's compose files fall back to a fixed Postgres password when none is
  * set. Setup gives each install its own; run alone, this moves an existing
  * install off the fallback: pnpm exec tsx .claude/skills/add-onecli/scripts/postgres-password.ts
+ * That restarts OneCLI, so the working seats are warned first; --urgent skips the warning.
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawnSync } from 'child_process';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { pathToFileURL } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 
 export const COMPOSE_DEFAULT_PASSWORD = 'onecli';
 const PROJECT = 'onecli';
@@ -376,9 +377,15 @@ function setRolePassword(exec: Exec, container: string, role: string, password: 
  * Moves a running local database off the compose default: the new password
  * goes into .env, then onto the role, then the stack is recreated so every
  * DATABASE_URL carries it. Data stays in the volume. A run cut off before the
- * recreate is finished by the next one.
+ * recreate is finished by the next one. `beforeChange` runs once the checks say
+ * there is something to change. It can take minutes, so everything is read and
+ * checked again after it.
  */
-export function rotateDefaultPassword(paths = defaultPaths(), exec: Exec = realExec): RotateResult {
+export function rotateDefaultPassword(
+  paths = defaultPaths(),
+  exec: Exec = realExec,
+  beforeChange?: () => void,
+): RotateResult {
   const container = postgresContainer(exec, false);
   if (!container) return { status: postgresContainer(exec, true) ? 'stopped' : 'no-database' };
   const before = readEnv(paths.envFile);
@@ -400,6 +407,10 @@ export function rotateDefaultPassword(paths = defaultPaths(), exec: Exec = realE
   }
   if (drift) return { status: 'refused', detail: drift };
 
+  if (beforeChange) {
+    beforeChange();
+    return rotateDefaultPassword(paths, exec);
+  }
   const password = usable(saved) ? saved : newPassword();
   writeEnv(paths.envFile, withEnvLine(before, VAR, password));
   let gap: string | null;
@@ -464,11 +475,45 @@ function runDirectly(): boolean {
   }
 }
 
-if (runDirectly()) {
-  const result = rotateDefaultPassword();
+/** Runs `ncl restart <args>` in this terminal; false when it failed. */
+export type RestartCommand = (...args: string[]) => boolean;
+
+const nclRestart: RestartCommand = (...args) =>
+  spawnSync(fileURLToPath(new URL('../../../../bin/ncl', import.meta.url)), ['restart', ...args], {
+    stdio: 'inherit',
+  }).status === 0;
+
+/** The script itself: warns the working seats before the change unless `urgent`. Returns the exit code. */
+export function main(
+  urgent: boolean,
+  paths = defaultPaths(),
+  exec: Exec = realExec,
+  restart: RestartCommand = nclRestart,
+): number {
+  let warned = false;
+  const warn = () => {
+    console.log(
+      'Warning the working seats that OneCLI restarts. This can take 8 minutes. ' +
+        'To call it off: Ctrl-C, then `bin/ncl restart end`.',
+    );
+    warned = restart('warn', '--for', 'gateway', '--reason', "a new password for OneCLI's database");
+    if (!warned) {
+      throw new Error(
+        'Nothing changed: the working seats could not be warned that OneCLI restarts. Fix what ncl says above and ' +
+          'run this again. On an install without /add-playground, which brings the warning, or for an urgent fix, ' +
+          'add --urgent to restart OneCLI without it.',
+      );
+    }
+  };
+  let result: RotateResult;
+  try {
+    result = rotateDefaultPassword(paths, exec, urgent ? undefined : warn);
+  } finally {
+    if (warned) restart('end');
+  }
   if (result.status === 'refused') {
     console.error(`Not changed: ${result.detail}. ${REFUSED_HINT}`);
-    process.exit(1);
+    return 1;
   }
   console.log(
     {
@@ -479,4 +524,7 @@ if (runDirectly()) {
         "OneCLI's database is stopped. Start OneCLI (`cd ~/.onecli && docker compose up -d`), then run this again.",
     }[result.status],
   );
+  return 0;
 }
+
+if (runDirectly()) process.exitCode = main(process.argv.includes('--urgent'));

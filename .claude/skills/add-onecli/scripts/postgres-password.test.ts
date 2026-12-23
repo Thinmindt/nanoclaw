@@ -4,13 +4,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   COMPOSE_DEFAULT_PASSWORD,
   type Exec,
   type Paths,
   envValue,
+  main,
   passwordCheck,
   rotateDefaultPassword,
   scramVerifier,
@@ -595,6 +596,66 @@ describe('passwordCheck (after setup)', () => {
     const result = passwordCheck(docker.exec);
     expect(result.warn).toBe('yes');
     expect(result.hint).toMatch(/Could not check/);
+  });
+});
+
+describe('the warning before the restart', () => {
+  const env = 'ONECLI_VERSION=1.45.0\n';
+  /** The script against a fake Docker, with every `ncl restart` call and what was changed by then. */
+  function run(urgent: boolean, opts: Parameters<typeof fakeDocker>[1] = {}, clear = true, meanwhile = '') {
+    const paths = tempPaths(env);
+    const docker = fakeDocker(paths, opts);
+    const calls: { command: string; ups: number; env: string }[] = [];
+    const said = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const start = () =>
+      main(urgent, paths, docker.exec, (...args) => {
+        const command = args.slice(0, 3).join(' ');
+        calls.push({ command, ups: docker.state.ups, env: fs.readFileSync(paths.envFile, 'utf8') });
+        if (command !== 'end') fs.appendFileSync(paths.envFile, meanwhile);
+        return clear;
+      });
+    return { start, calls, docker, paths, said };
+  }
+  afterEach(() => vi.restoreAllMocks());
+
+  it('is given before anything changes, and ended once OneCLI has restarted', () => {
+    const r = run(false);
+    expect(r.start()).toBe(0);
+    expect(r.calls).toEqual([
+      { command: 'warn --for gateway', ups: 0, env },
+      { command: 'end', ups: 1, env: expect.stringContaining('POSTGRES_PASSWORD=') },
+    ]);
+    expect(r.said.mock.calls[0][0]).toContain('To call it off: Ctrl-C, then `bin/ncl restart end`');
+  });
+
+  it('keeps a setting saved in .env during the wait', () => {
+    const r = run(false, {}, true, 'ONECLI_LOG=debug\n');
+    expect(r.start()).toBe(0);
+    expect(fs.readFileSync(r.paths.envFile, 'utf8')).toMatch(/ONECLI_LOG=debug[^]*POSTGRES_PASSWORD=/);
+  });
+
+  it('changes nothing when it is not clear, and says when to use --urgent', () => {
+    const r = run(false, {}, false);
+    expect(r.start).toThrow(/Nothing changed: .*without \/add-playground.*--urgent/);
+    expect(r.docker.state).toMatchObject({ alters: 0, ups: 0 });
+    expect(fs.readFileSync(r.paths.envFile, 'utf8')).toBe(env);
+    expect(r.calls.map((c) => c.command)).toEqual(['warn --for gateway']);
+  });
+
+  it('is ended when the change fails', () => {
+    const r = run(false, { alterFails: 'before-commit' });
+    expect(r.start).toThrow(/nothing changed/);
+    expect(r.calls.map((c) => c.command)).toEqual(['warn --for gateway', 'end']);
+  });
+
+  it('is skipped with --urgent, and when nothing will restart', () => {
+    const urgent = run(true);
+    expect(urgent.start()).toBe(0);
+    expect(urgent.docker.state.ups).toBe(1);
+    const refused = run(false, { configHostIp: '172.17.0.1' });
+    expect(refused.start()).toBe(1);
+    expect([urgent.calls, refused.calls]).toEqual([[], []]);
   });
 });
 

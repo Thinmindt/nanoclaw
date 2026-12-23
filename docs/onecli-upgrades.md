@@ -25,6 +25,24 @@ This doc applies only when OneCLI is registered and the provider is unset or `on
 
 Why gateways fall behind: the OneCLI installer's docker-compose tracks the `latest` image tag, but Docker never re-pulls a tag — the server freezes at whatever `latest` meant on install day.
 
+## Before every gateway restart: warn the agents
+
+A gateway restart stops every agent that is working. So before each restart in this doc, on the NanoClaw host (of every install that shares the gateway), from the NanoClaw checkout:
+
+```bash
+bin/ncl restart warn --for gateway --reason "OneCLI upgrade"
+```
+
+It gives the working agents 5 minutes' notice and stops new playground runs. It prints `Clear to restart the OneCLI gateway.` as soon as no agent is working and no playground run is left, and otherwise after 5 to about 8 minutes. Wait for it and restart right then: an agent that starts work after that line is not warned. With several installs, start the warning on all of them together, and restart once every one has printed it. If the command ends with an error, do not restart. When the gateway is back, or if you call the restart off, tell the agents and let playground runs start again:
+
+```bash
+bin/ncl restart end
+```
+
+The warning ends by itself 30 minutes after it was given, but the agents are not told. For a restart later than that, run `bin/ncl restart end`, then warn again.
+
+**For an urgent security fix, skip the warning** and restart at once: whatever the agents have in hand is cut off. Skip it too where no running host can give it: NanoClaw is stopped, `/add-playground`, the skill the command comes with, is not installed, or NanoClaw has not restarted since that skill was updated (`bin/ncl help` does not list `restart-warn`).
+
 ## 2. Upgrade
 
 The gateway runs as a Docker service in `~/.onecli`. Upgrade just that container to the pinned `onecli-gateway` version — vault data lives in named Docker volumes and survives. This upgrades only the gateway; the CLI binary is pinned separately (see below).
@@ -93,10 +111,16 @@ cd ~/.onecli && (umask 077 && F=~/onecli-db-backup-$(date +%Y%m%d-%H%M%S).sql &&
 
 It prints the new file only when the dump is complete. If the dump fails or stops early, it says so and leaves no file behind; a leftover file ending in `.part` is not a backup. Only you can read the file. `postgres` is the database service in the stock compose file; use your service's name if it differs. Restoring it was tested once, from 1.45.0 back to 1.42.0: loaded with `psql` into a new, empty database, it brought the gateway back without the startup error and with its stored secret. The restore command is under [Rollback](#4-rollback). Stored secrets are encrypted with a key kept outside the database. By default it is the `secret-encryption-key` file in the `app-data` volume; if you set `SECRET_ENCRYPTION_KEY` yourself, it is wherever you set it. Either way, the dump alone does not recover secrets without that key.
 
-Then pull and restart:
+Then pull:
 
 ```bash
-cd ~/.onecli && env -u ONECLI_VERSION docker compose pull onecli && env -u ONECLI_VERSION docker compose up -d
+cd ~/.onecli && env -u ONECLI_VERSION docker compose pull onecli
+```
+
+Then [warn the agents](#before-every-gateway-restart-warn-the-agents), and restart once it is clear:
+
+```bash
+cd ~/.onecli && env -u ONECLI_VERSION docker compose up -d
 ```
 
 Then check the conversion, and that the gateway still injects credentials, before you call the upgrade done. The conversion's log line appears a few seconds after `/v1/health` answers, so wait, then run this where the gateway container runs. For a local gateway that is this host, from the NanoClaw checkout; for a remote gateway, copy `.claude/skills/add-onecli/scripts/post-upgrade-check.sh` to the gateway host and run it there (it needs docker, curl, jq and the onecli CLI; when the gateway uses an API token, sign that CLI in first: pipe ONECLI_API_KEY from NanoClaw's .env into `onecli auth login >/dev/null 2>&1 && echo signed in || echo 'sign-in failed' >&2`, which reads it from stdin). If the gateway container is not named `onecli`, put `ONECLI_GATEWAY_CONTAINER=<name>` in front:
@@ -105,7 +129,7 @@ Then check the conversion, and that the gateway still injects credentials, befor
 GW="$GW" sh .claude/skills/add-onecli/scripts/post-upgrade-check.sh
 ```
 
-It reads only this boot's `grant-conversion` line and requires `0 failed`, `0 preempted` and `0 verify-failed` (a failed verification can make the gateway deny every request while the line still says `0 failed`), then checks that no agent is still in `all` mode. Continue only once it prints `OK`; the upgrade is done only after the agent reply at the end of Verify. It reads only the current boot's line: the gateway logs one on every start, and a later start converts whatever an earlier one left. If you run it long after the upgrade, restart the gateway once first (`cd ~/.onecli && env -u ONECLI_VERSION docker compose restart onecli`), wait a few seconds, then run it. Existing agents keep what the conversion gave them. From now on an agent receives only the secrets attached to it: NanoClaw attaches a group's model credential (the one its provider setup saved) on every spawn, and nothing else. A tool secret or app connection reaches a new group only when you attach it, through the skill that added it or with `onecli agents grants attach-secret`.
+It reads only this boot's `grant-conversion` line and requires `0 failed`, `0 preempted` and `0 verify-failed` (a failed verification can make the gateway deny every request while the line still says `0 failed`), then checks that no agent is still in `all` mode. Continue only once it prints `OK`; the upgrade is done only after the agent reply at the end of Verify. It reads only the current boot's line: the gateway logs one on every start, and a later start converts whatever an earlier one left. If you run it long after the upgrade, [warn the agents](#before-every-gateway-restart-warn-the-agents) and restart the gateway once first (`cd ~/.onecli && env -u ONECLI_VERSION docker compose restart onecli`), wait a few seconds, then run it. Existing agents keep what the conversion gave them. From now on an agent receives only the secrets attached to it: NanoClaw attaches a group's model credential (the one its provider setup saved) on every spawn, and nothing else. A tool secret or app connection reaches a new group only when you attach it, through the skill that added it or with `onecli agents grants attach-secret`.
 
 **If a gateway newer than the pin has started, even briefly:** it can migrate its database, and going back to the pin does not undo that. Put the gateway back on the pin (step 2), then check `docker logs "${ONECLI_GATEWAY_CONTAINER:-onecli}" 2>&1 | grep -iE 'migrat|error'`. Access rules and approvals were not checked in testing. If you see a database error, restore a backup taken before the newer version ran (the one from step 2, if you took it in time). There is no other tested repair, so otherwise [open an issue](https://github.com/nanocoai/nanoclaw/issues) with the log lines.
 
@@ -133,9 +157,9 @@ docker run --rm --add-host=host.docker.internal:host-gateway \
   curlimages/curl -s -o /dev/null -w '%{http_code}' http://host.docker.internal:10254/v1/health
 ```
 
-This must print `200`, with or without the gateway's admin key: `/v1/health` sits outside the gateway's auth, so the probe sends none, and a gateway that requires the key (`NEXTAUTH_SECRET` set) still answers it. Any HTTP status shows the bridge reaches the gateway; `000` means it does not. If it can't connect while the host-side check passed, set the bind address in `~/.onecli/.env` to the docker-bridge IP (or `0.0.0.0` on a host with a closed firewall) and `cd ~/.onecli && env -u ONECLI_VERSION docker compose up -d`. Symptom if skipped: host log clean, agents fail all API calls.
+This must print `200`, with or without the gateway's admin key: `/v1/health` sits outside the gateway's auth, so the probe sends none, and a gateway that requires the key (`NEXTAUTH_SECRET` set) still answers it. Any HTTP status shows the bridge reaches the gateway; `000` means it does not. If it can't connect while the host-side check passed, set the bind address in `~/.onecli/.env` to the docker-bridge IP (or `0.0.0.0` on a host with a closed firewall), [warn the agents](#before-every-gateway-restart-warn-the-agents), and run `cd ~/.onecli && env -u ONECLI_VERSION docker compose up -d`. Symptom if skipped: host log clean, agents fail all API calls.
 
-Finally, restart the NanoClaw service (per-install names — derive with `setup/lib/install-slug.sh`):
+Finally, restart the NanoClaw service. This restart stops no agent, but it loses the playground runs in progress, so first run `bin/ncl restart warn --for host --reason "OneCLI upgrade"` and wait until it says it is clear. Skip that where no running host can give it, as [above](#before-every-gateway-restart-warn-the-agents). The commands (per-install names — derive with `setup/lib/install-slug.sh`):
 
 ```bash
 # macOS
@@ -158,7 +182,7 @@ Once the service is back, if `/add-tavily-tool` is installed, re-run its Phase 5
 
 ## 4. Rollback
 
-Save the old version in `~/.onecli/.env` the same way as in step 2, so a later restart does not undo the rollback, then restart and check the running tag. The command accepts only a version or `rollback`; if it refuses, nothing restarts. The last line printed must end in `:<old-version>`:
+Save the old version in `~/.onecli/.env` the same way as in step 2, so a later restart does not undo the rollback, then restart and check the running tag. This one command does all three, so [warn the agents](#before-every-gateway-restart-warn-the-agents) before you run it. The command accepts only a version or `rollback`; if it refuses, nothing restarts. The last line printed must end in `:<old-version>`:
 
 ```bash
 cd ~/.onecli && (umask 077 && P=<old-version> && { printf '%s\n' "$P" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+|rollback' || { echo "Not saved: '$P' is not a version or rollback" >&2; exit 1; }; } && touch .env && { grep -v '^[[:space:]]*ONECLI_VERSION[[:space:]]*=' .env; echo "ONECLI_VERSION=$P"; } > .env.new && cat .env.new > .env && rm .env.new) && env -u ONECLI_VERSION docker compose up -d && docker inspect -f '{{.Config.Image}}' "${ONECLI_GATEWAY_CONTAINER:-onecli}"
@@ -170,7 +194,7 @@ If the NanoClaw update itself is being rolled back, also pin `@onecli-sh/sdk` ba
 
 **Rolling back from 1.44 or later to 1.43 or older needs the backup from step 2; restoring it is the only supported rollback.** The upgrade migrates the database in ways the old gateway cannot read: without the backup, it starts with a `policy_rule_identities.agent_group_id does not exist` error, and every agent the upgrade converted is left in `selective` mode with an empty secret list, so it gets no credentials. Switching agents back to `all` mode without it (`onecli agents set-secret-mode`) brings back credential injection only: the deleted rules stay deleted, policy stays broken, and an agent that was `selective` before the upgrade would receive every matching secret, so it is not supported.
 
-After saving the old version above, restore the backup into a new, empty database. This replaces the gateway's database: anything changed since the backup is lost. Put the backup's path in `F`; the command stops before touching anything if the file is missing or empty:
+After saving the old version above, restore the backup into a new, empty database. This replaces the gateway's database: anything changed since the backup is lost. It also stops and restarts the gateway, so [warn the agents](#before-every-gateway-restart-warn-the-agents) first, unless the warning you gave for the command above is still on. Put the backup's path in `F`; the command stops before touching anything if the file is missing or empty:
 
 ```bash
 cd ~/.onecli && (F=<backup file from step 2> && [ -s "$F" ] || { echo "Not restored: '$F' is not a backup file" >&2; exit 1; }; docker compose stop onecli && docker compose exec -T postgres sh -c 'dropdb -U "$POSTGRES_USER" "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"' && docker compose exec -T postgres sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" "$POSTGRES_DB"' < "$F" && env -u ONECLI_VERSION docker compose up -d)
@@ -263,7 +287,7 @@ A gateway on another host must hand agents its own address. OneCLI 1.45 defaults
 cd ~/.onecli && (umask 077 && L='GATEWAY_BASE_URL=<gateway-host>:<gateway port>' && touch .env && { grep -v '^[[:space:]]*GATEWAY_BASE_URL[[:space:]]*=' .env; echo "$L"; } > .env.new && cat .env.new > .env && rm .env.new)
 ```
 
-Recreating the container uses only this file and the compose defaults, so first check that `ONECLI_VERSION` there is the pin (step 2). Also save there every setting you gave on the command line when you started the gateway, such as `ONECLI_BIND_HOST`, `ONECLI_GATEWAY_PORT`, `ONECLI_APP_PORT` or `POSTGRES_PASSWORD`. Otherwise the gateway comes back on `latest`, on loopback only, or unable to reach its database. A restart keeps the old environment, so recreate it; `--no-deps` leaves the database container alone:
+Recreating the container uses only this file and the compose defaults, so first check that `ONECLI_VERSION` there is the pin (step 2). Also save there every setting you gave on the command line when you started the gateway, such as `ONECLI_BIND_HOST`, `ONECLI_GATEWAY_PORT`, `ONECLI_APP_PORT` or `POSTGRES_PASSWORD`. Otherwise the gateway comes back on `latest`, on loopback only, or unable to reach its database. A restart keeps the old environment, so [warn the agents](#before-every-gateway-restart-warn-the-agents) and recreate it; `--no-deps` leaves the database container alone:
 
 ```bash
 cd ~/.onecli && env -u ONECLI_VERSION -u GATEWAY_BASE_URL docker compose up -d --no-deps onecli
