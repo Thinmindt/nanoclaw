@@ -54,20 +54,23 @@ afterEach(async () => {
 
 describe('isClear', () => {
   it.each([
-    ['a seat is working and the time is not up', 999, 1, 0, false],
-    ['the time is up, seats working or not', 1000, 1, 0, true],
-    ['nothing is left working', 0, 0, 0, true],
-    ['a run is going, though the time is up and no seat works', 1000, 0, 1, false],
-  ])('%s', (_name, now, seatCount, runs, clear) => {
-    expect(isClear(now, 1000, seatCount, runs)).toBe(clear);
+    ['a seat is working and the time is not up', 999, false, 0, false],
+    ['the time is up, seats working or not', 1000, false, 0, true],
+    ['nothing is left working', 0, true, 0, true],
+    ['a run is going, though the time is up and no seat works', 1000, true, 1, false],
+  ])('%s', (_name, now, seatsIdle, runs, clear) => {
+    expect(isClear(now, 1000, seatsIdle, runs)).toBe(clear);
   });
 });
 
 describe('warningText', () => {
-  it('gives the reason, the time and what is left of it, and says to start nothing long', () => {
+  it('gives the reason, the time and what is left of it, and says what to do before then', () => {
     const stopAt = Date.UTC(2026, 11, 23, 12, 5);
     const text = warningText('an upgrade', stopAt, stopAt - 120_000);
     expect(text).toMatch(/restarts at 2026-12-2\d \d\d:\d\d \(.+\), in 120 seconds: an upgrade\. .*Start nothing long/);
+    expect(text).toContain(
+      'stop each helper and background command that will not finish in time and save what it has written',
+    );
     expect(warningText('an upgrade', stopAt, stopAt)).toContain('any moment now: an upgrade');
   });
 });
@@ -88,12 +91,18 @@ describe('a gateway restart', () => {
     expect(w.done).toEqual({ kind: 'gateway', working: ['PM', 'Scout'], warned: ['PM', 'Scout'] });
   });
 
-  it('is clear as soon as nothing is left working, and still names who was', async () => {
+  it('is clear once nothing works on two looks in a row, and still names who did', async () => {
     working = [pm];
     const w = warn();
     await pass(10);
-    expect(w).toEqual({});
+    // Idle for one look, as between a helper's end and the turn on its result.
     working = [];
+    await pass(2);
+    working = [pm];
+    await pass(2);
+    working = [];
+    await pass(2);
+    expect(w).toEqual({});
     await pass(2);
     expect(w.done).toEqual({ kind: 'gateway', working: ['PM'], warned: ['PM'] });
   });
@@ -104,7 +113,7 @@ describe('a gateway restart', () => {
     await pass(0);
     expect(told.map((t) => t.name)).toEqual(['PM', 'PM']);
     working = [];
-    await pass(2);
+    await pass(4);
     expect(w.done).toMatchObject({ working: ['PM'], warned: ['PM'] });
   });
 
@@ -143,6 +152,12 @@ describe('a gateway restart', () => {
 });
 
 describe('a host restart', () => {
+  it('is clear at once with no run going', async () => {
+    const w = warn('host');
+    await pass(0);
+    expect(w.done).toBeDefined();
+  });
+
   it('waits for playground runs only', async () => {
     working = [pm];
     playgroundRuns.set('r1', { seat: 'Scout', warned: true });
@@ -160,7 +175,7 @@ describe('a host restart', () => {
 describe('the hold', () => {
   it('stays on once it is clear, until the restart is ended', async () => {
     const w = warn();
-    await pass(0);
+    await pass(2);
     expect(w.done).toBeDefined();
     expect(restartRefusal()).toMatch(/restart of the OneCLI gateway is planned for .*: an upgrade\..* at the latest/);
     await endRestart(seats);

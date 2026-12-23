@@ -22,14 +22,20 @@ import { withExistingMailboxSession } from '../../session-manager.js';
 import type { Session } from '../../types.js';
 import { register } from '../registry.js';
 
-/** A seat has a message in hand while its container claims one: from picking it up to answering it. */
-async function hasMessageInHand(session: Session): Promise<boolean> {
+/**
+ * A seat is working while its container claims a message, from picking it up to answering it, or its
+ * runner counts something running without one: a helper or a background command left going after the
+ * answer, or the turn that follows when it ends. A runner that keeps no count shows only its claims.
+ */
+export async function isSeatWorking(session: Session): Promise<boolean> {
   if (!isContainerRunning(session.id)) return false;
   try {
-    const claims = await withExistingMailboxSession(session.agent_group_id, session.id, (mailbox) =>
-      mailbox.getProcessingClaims(),
+    const working = await withExistingMailboxSession(
+      session.agent_group_id,
+      session.id,
+      (mailbox) => mailbox.getProcessingClaims().length > 0 || mailbox.getRunningWork() > 0,
     );
-    return !!claims?.length;
+    return !!working;
   } catch (err) {
     log.warn('Could not read whether a seat is working; taking it as working', { sessionId: session.id, err });
     return true;
@@ -40,7 +46,7 @@ const seats: Seats = {
   working: async () => {
     const working: Seat[] = [];
     for (const session of await getActiveSessions()) {
-      if (!(await hasMessageInHand(session))) continue;
+      if (!(await isSeatWorking(session))) continue;
       const group = await getAgentGroup(session.agent_group_id);
       working.push({ name: group!.name, session });
     }
@@ -60,11 +66,12 @@ register({
   access: 'open',
   hostOnly: true,
   description:
-    'Warn of a planned restart 5 minutes ahead and wait until it is clear. --for gateway (OneCLI: every seat ' +
-    'with a message in hand is told, and every playground run gets a stop time) or --for host (NanoClaw: ' +
-    'playground runs only) --reason "<why, in a few words; the seats read it>". No new playground run starts ' +
-    'from then on. Returns when it is clear to restart, with who was working and who was warned: sooner than ' +
-    '5 minutes if nothing is working, up to about 3 minutes later while runs send their results. Exits 1 if ' +
+    'Warn of a planned restart 5 minutes ahead and wait until it is clear. --for gateway (OneCLI: every ' +
+    'working seat is told, one that answered but left a helper or a background command running included, ' +
+    'and every playground run gets a stop time) or --for host (NanoClaw: playground runs only) ' +
+    '--reason "<why, in a few words; the seats read it>". No new playground run starts from then on. ' +
+    'Returns when it is clear to restart, with who was working and who was warned: sooner than 5 minutes ' +
+    'if nothing is working, up to about 3 minutes later while runs send their results. Exits 1 if ' +
     'it is not clear. Run `ncl restart end` after the restart, or to call it off; a host restart ends the ' +
     'warning by itself, and so do 30 minutes. Operator-only.',
   parseArgs: (raw) => {

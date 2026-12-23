@@ -37,8 +37,11 @@ const HOST: CallerContext = { caller: 'host' };
 const ncl = (command: string, args: Record<string, unknown> = {}, ctx: CallerContext = HOST) =>
   dispatch({ id: 'x', command, args }, ctx);
 
-/** A seat whose container may be running and may have picked a message up. */
-async function seat(name: string, { runs, claims }: { runs: boolean; claims: boolean }): Promise<void> {
+/** A seat whose container may be running, may have picked a message up and may count running work. */
+async function seat(
+  name: string,
+  { runs, claims, work }: { runs: boolean; claims: boolean; work?: number },
+): Promise<void> {
   const created_at = new Date().toISOString();
   await createAgentGroup({ id: name, name, folder: name.toLowerCase(), agent_provider: null, created_at });
   await createSession({
@@ -55,6 +58,7 @@ async function seat(name: string, { runs, claims }: { runs: boolean; claims: boo
   initSessionFolder(name, `s-${name}`);
   if (runs) running.add(`s-${name}`);
   if (claims) outbound(name, "INSERT INTO processing_ack VALUES ('m1', 'processing', datetime('now'))");
+  if (work !== undefined) outbound(name, `INSERT INTO session_state VALUES ('running_work', '${work}', '')`);
 }
 
 function outbound(name: string, sql: string): void {
@@ -97,7 +101,17 @@ describe('ncl restart', () => {
     });
     expect(inbox('Working')).toHaveLength(2);
     expect([inbox('Idle'), inbox('Stopped')]).toEqual([[], []]);
-  });
+  }, 20_000);
+
+  it('warns a seat that has answered but left a helper running, and waits until its count is 0', async () => {
+    await seat('Helped', { runs: true, claims: false, work: 1 });
+    const warning = ncl('restart-warn', { for: 'gateway', reason: 'an upgrade' });
+    await vi.waitFor(() => expect(inbox('Helped')).toEqual([expect.stringMatching(/in \d+ seconds/)]));
+    outbound('Helped', "UPDATE session_state SET value = '0'");
+    expect(await warning).toMatchObject({
+      human: 'Clear to restart the OneCLI gateway.\nWorking: Helped\nWarned: Helped',
+    });
+  }, 20_000);
 
   it('takes a running seat whose claims cannot be read as working', async () => {
     await seat('Unreadable', { runs: true, claims: false });
