@@ -49,10 +49,10 @@ register({
     'weights read-only at /weights. One GPU run goes at a time across all agents, and it takes one of the ' +
     'slots. ' +
     'The operator can take the GPU back, or plan a restart: a new --gpu run, or before a restart any new run, ' +
-    'is then refused, and a running one sees the file named in $PLAYGROUND_HOLD_FILE appear, holding ' +
-    '{"stop_at": "<time>"}, a few minutes ahead (the time can still move earlier); the run is stopped then and ' +
-    'the result says "stopped: operator hold". Check for that file between steps and save results to /out ' +
-    'before the stop time; only results come back (the file types below), not checkpoints. ' +
+    'is then refused. A run going then, or one the operator stops on its own, sees the file named in ' +
+    '$PLAYGROUND_HOLD_FILE appear, holding {"stop_at": "<time>"}, a few minutes ahead ' +
+    '(the time can still move earlier); the run is stopped then and the result says "stopped: operator hold". ' +
+    'Check for that file between steps and save results to /out before the stop time; only results come back (the file types below), not checkpoints. ' +
     'With --stdin-json, pass {"args": ["--seed", "3"]}, since a value starting with -- is read as a flag. ' +
     'The script runs with /out as its working folder; save frames there as frame-0001.png, frame-0002.png ' +
     'and so on, as many as you like: they become one MP4 (about 10 MB at most) and up to 16 evenly spaced ' +
@@ -103,9 +103,10 @@ register({
     // Runs last up to 30 minutes, far longer than an `ncl` call waits or the delivery poll may be
     // held, so the command only starts the run; the result arrives as a message that wakes the agent.
     // A planned restart waits for that message too, so the run is listed until it has gone.
-    const listed = { seat: group.name, warned: false };
-    playgroundRuns.set(run, listed);
-    void runPlayground(config, groupDir, project, opts, { run, listed })
+    const listed = { seat: group.name, sessionId, startedAt: Date.now(), timeoutS: opts.timeoutS, gpu, warned: false };
+    const result = runPlayground(config, groupDir, project, opts, { run, listed });
+    playgroundRuns.set(run, Object.assign(listed, { result }));
+    void result
       .then((r) => formatPlaygroundResult(r))
       .catch((err: unknown) => `Playground run ${run} failed: ${err instanceof Error ? err.message : String(err)}`)
       .then(async (text) => {
