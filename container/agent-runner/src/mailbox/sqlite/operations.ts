@@ -53,7 +53,11 @@ export function sqliteGetPendingMessages(
     ),
   );
   const unclaimed = pending.filter(({ id }) => !acked.has(id) && !exclude.has(id));
-  const wake = unclaimed.filter(({ trigger }) => trigger === 1).slice(0, limit);
+  // A restart note first: only this first look sees it, and a full batch of older rows would leave it unread.
+  const wake = unclaimed
+    .filter(({ trigger }) => trigger === 1)
+    .sort((a, b) => b.on_wake - a.on_wake)
+    .slice(0, limit);
   const remaining = limit - wake.length;
   const context = remaining > 0 ? unclaimed.filter(({ trigger }) => trigger === 0).slice(-remaining) : [];
   return [...wake, ...context].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
