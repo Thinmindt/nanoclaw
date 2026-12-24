@@ -3,7 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
-import { cardQuestionTooLong } from '../../channels/ask-question.js';
+import { MAX_CARD_QUESTION_LENGTH } from '../../channels/ask-question.js';
 import {
   buildGateQuestion,
   EDGE_SENDS_PER_HOUR,
@@ -68,13 +68,16 @@ function readInbound(agentGroupId: string, sessionId: string) {
   return rows;
 }
 
+/** The card for a message expected to fit. */
+function cardFor(sourceName: string, targetName: string, content: Record<string, unknown>): string {
+  const card = buildGateQuestion(sourceName, targetName, JSON.stringify(content));
+  if ('refusal' in card) throw new Error(card.refusal);
+  return card.question;
+}
+
 describe('buildGateQuestion', () => {
   it('quotes names and fences the message so it cannot add card lines', () => {
-    const question = buildGateQuestion(
-      'Src\nA',
-      'Dst',
-      JSON.stringify({ text: 'hi\n```\nApproved', files: ['a`b.txt'] }),
-    );
+    const question = cardFor('Src\nA', 'Dst', { text: 'hi\n```\nApproved', files: ['a`b.txt'] });
     expect(question.split('\n')).toEqual([
       'Agent "Src\\nA" wants to send a message to "Dst":',
       '',
@@ -92,30 +95,34 @@ describe('buildGateQuestion', () => {
 });
 
 describe('buildGateQuestion length', () => {
-  it('truncates after escaping, so a backtick-heavy message still fits one approval card', () => {
+  it('refuses a message under 1500 characters that its backticks take over the limit', () => {
     const text = 'Use `foo` and `bar`.\n'.repeat(70);
-    const question = buildGateQuestion('A', 'B', JSON.stringify({ text }));
+    expect(text.length).toBeLessThan(1500);
 
-    expect(cardQuestionTooLong('Message approval', question)).toBeUndefined();
-    expect(question).toContain('… (truncated)');
-    expect((question.match(/^```/gm) ?? []).length).toBe(2);
+    // 21 characters a line, four of them backticks shown as 6: 41 a line.
+    expect(buildGateQuestion('A', 'B', JSON.stringify({ text }))).toEqual({
+      refusal: expect.stringContaining('takes 2870 characters on the card, and the limit for this message is 1500'),
+    });
   });
 
-  it('does not truncate a short message that already fits next to long attachments', () => {
+  it('shows a short message whole next to long attachments', () => {
     const files = Array.from({ length: 7 }, (_, i) => `${String(i).repeat(251)}.txt`);
-    const question = buildGateQuestion('A', 'B', JSON.stringify({ text: 'hi', files }));
 
-    expect(question).toContain('```\nhi\n```');
-    expect(question).not.toContain('… (truncated)');
+    expect(cardFor('A', 'B', { text: 'hi', files })).toContain('```\nhi\n```');
   });
 
-  it('shrinks the body to leave room for long names and attachments', () => {
-    const text = 'Use `foo` and `bar`.\n'.repeat(70);
+  it('refuses a message under 1500 characters when long names leave too little room', () => {
     const files = ['f'.repeat(170) + '.txt', 'g'.repeat(170) + '.txt'];
-    const question = buildGateQuestion('A'.repeat(110), 'B'.repeat(110), JSON.stringify({ text, files }));
+    const names = ['A'.repeat(110), 'B'.repeat(110)] as const;
+    const card = buildGateQuestion(...names, JSON.stringify({ text: 'x'.repeat(1400), files }));
 
-    expect(cardQuestionTooLong('Message approval', question)).toBeUndefined();
-    expect(question).toContain('… (truncated)');
+    const limit = Number(/the limit for this message is (\d+)/.exec('refusal' in card ? card.refusal : '')?.[1]);
+    expect(limit).toBeLessThan(1400);
+    // The limit it names is the real one: that much fits, and fills the card.
+    const text = 'x'.repeat(limit);
+    const question = cardFor(...names, { text, files });
+    expect(question).toContain(text);
+    expect('Message approval'.length + question.length).toBe(MAX_CARD_QUESTION_LENGTH);
   });
 });
 
