@@ -62,8 +62,8 @@ function getMaxMessagesPerPrompt(): number {
  * Fetch pending messages while excluding work already claimed by this runner.
  *
  * Selection is two-phase so accumulated context can never crowd a wake row
- * out of the batch: all due trigger=1 rows come first (oldest-first, up to
- * `maxMessagesPerPrompt`), then remaining slots fill with the NEWEST due
+ * out of the batch: all due trigger=1 rows come first (an on_wake note, then
+ * oldest-first, up to `maxMessagesPerPrompt`), then remaining slots fill with the NEWEST due
  * trigger=0 rows. Without this, ≥cap accumulated context rows (e.g.
  * non-engaged group messages) newer than a due task row would push the task
  * itself out of the batch. The combined batch is returned in chronological

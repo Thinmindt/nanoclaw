@@ -18,6 +18,8 @@ const PAIRS: [string, string][] = [
   ['restart-warning.test.ts', 'src/restart-warning.test.ts'],
   ['restart.ts', 'src/cli/resources/restart.ts'],
   ['restart.test.ts', 'src/cli/resources/restart.test.ts'],
+  ['running.ts', 'src/cli/resources/running.ts'],
+  ['running.test.ts', 'src/cli/resources/running.test.ts'],
   ['Dockerfile', 'container/playground/Dockerfile'],
   ['Dockerfile.gpu', 'container/playground/Dockerfile.gpu'],
   ['playground-gpu-hold.ts', 'scripts/playground-gpu-hold.ts'],

@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   endRestart,
   isClear,
+  type PlaygroundRun,
   playgroundRuns,
   restartRefusal,
   type RestartKind,
@@ -37,6 +38,15 @@ function warn(kind: RestartKind = 'gateway', line = seats) {
   );
   return w;
 }
+const run = (seat: string, warned: boolean): PlaygroundRun => ({
+  seat,
+  warned,
+  sessionId: 's1',
+  startedAt: 0,
+  timeoutS: 60,
+  gpu: false,
+  result: Promise.resolve({ held: false }),
+});
 const pass = (seconds: number) => vi.advanceTimersByTimeAsync(seconds * 1000);
 
 beforeEach(() => {
@@ -118,8 +128,8 @@ describe('a gateway restart', () => {
   });
 
   it('waits past the time for a run that is still sending its results', async () => {
-    playgroundRuns.set('r1', { seat: 'Scout', warned: true });
-    playgroundRuns.set('r2', { seat: 'PM', warned: false });
+    playgroundRuns.set('r1', run('Scout', true));
+    playgroundRuns.set('r2', run('PM', false));
     const w = warn();
     await pass(4);
     playgroundRuns.delete('r2');
@@ -160,7 +170,7 @@ describe('a host restart', () => {
 
   it('waits for playground runs only', async () => {
     working = [pm];
-    playgroundRuns.set('r1', { seat: 'Scout', warned: true });
+    playgroundRuns.set('r1', run('Scout', true));
     const w = warn('host');
     await pass(10);
     expect(w).toEqual({});
@@ -216,7 +226,7 @@ describe('the hold', () => {
   });
 
   it('ends by itself after 30 minutes, and a warning still waiting then does not say clear', async () => {
-    playgroundRuns.set('stuck', { seat: 'PM', warned: true });
+    playgroundRuns.set('stuck', run('PM', true));
     const w = warn();
     await pass(1799);
     expect(restartRefusal()).not.toBeNull();

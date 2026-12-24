@@ -137,6 +137,44 @@ ends the warning by itself, and so do 30 minutes, so a forgotten one can't block
 are not told then. After the 30 minutes `ncl restart end` still tells them, as long as the host has not
 restarted.
 
+### What is running, and stopping one entry
+
+On the host, the operator lists what is running and can stop one entry of the list 5 minutes ahead:
+
+```bash
+ncl running show
+ncl running stop <id> --by <who asks>
+```
+
+The list has every playground run (seat, id, start, time limit, CPU or GPU) and every conversation whose
+container is up, working or idle. "Working" means the same as for a gateway restart, so a sub-agent a Codex
+seat left running looks idle, and the list says so. The host also writes it to `data/running.json` every 5
+seconds, with the time it was written. A file that has stopped changing means the host is down, or could not
+write it: its log says why.
+
+Only a working entry can be stopped, and always 300 seconds after the request:
+
+- **A playground run**: the conversation that started it is told, and the run gets the time in its hold file
+  and stops like a held GPU run, with its results, marked "stopped: operator hold". The earliest of a GPU
+  hold, a restart and this stop counts. A new run can take the slot at once.
+- **A conversation**: it is told, and stopped at that time with everything it has running, if it is still
+  working then. It starts again at once with a note, "The operator stopped this job. Don't start it again
+  until the operator says so.", next to the message it was working on. This relies on the agent doing what
+  the note says; nothing holds the conversation.
+
+The conversation may read the warning only once the step it is waiting on ends. A second request for the same
+entry changes nothing, and a stop cannot be called off. A host restart before the time drops the stop of a
+conversation: ask again.
+
+Each stop adds two lines to `data/running-stops.jsonl`: `asked`, with who asked (`--by`), what, when and the
+stop time; then how it ended, with the time: `stopped`, `ended by itself` (a run that finished first), `was not
+working` (a conversation with nothing to stop then), `container was down` (after a crash, say) or `failed`. After
+`container was down` the host may start the conversation again on the same message: look at the list and ask
+again. An `asked` with no second line was dropped by a host restart, or its warning could not be sent.
+
+No agent can list or stop: the host refuses both commands to any caller inside a container, and mounts neither
+file, nor its own command socket, into one.
+
 ## Steps
 
 Run every step from the NanoClaw project root. Each step is safe to re-run.
@@ -153,6 +191,8 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 .claude/skills/add-playground/resources/restart-warning.test.ts           → src/restart-warning.test.ts
 .claude/skills/add-playground/resources/restart.ts                        → src/cli/resources/restart.ts
 .claude/skills/add-playground/resources/restart.test.ts                   → src/cli/resources/restart.test.ts
+.claude/skills/add-playground/resources/running.ts                        → src/cli/resources/running.ts
+.claude/skills/add-playground/resources/running.test.ts                   → src/cli/resources/running.test.ts
 .claude/skills/add-playground/resources/Dockerfile                        → container/playground/Dockerfile
 .claude/skills/add-playground/resources/Dockerfile.gpu                    → container/playground/Dockerfile.gpu
 .claude/skills/add-playground/resources/runner.mjs                        → container/playground/runner.mjs
@@ -164,7 +204,8 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 R=.claude/skills/add-playground/resources
 cp $R/playground-tool.ts $R/playground-tool.test.ts $R/playground-skill-sync.test.ts src/
 cp $R/restart-warning.ts $R/restart-warning.test.ts src/
-cp $R/playground.ts $R/playground-group-scope.test.ts $R/restart.ts $R/restart.test.ts src/cli/resources/
+cp $R/playground.ts $R/playground-group-scope.test.ts $R/restart.ts $R/restart.test.ts \
+  $R/running.ts $R/running.test.ts src/cli/resources/
 mkdir -p container/playground && cp $R/Dockerfile $R/Dockerfile.gpu $R/runner.mjs container/playground/
 cp $R/playground-runner.test.ts container/
 cp $R/playground-gpu-hold.ts scripts/
@@ -177,6 +218,7 @@ Append to `src/cli/resources/index.ts`:
 ```ts
 import './playground.js';
 import './restart.js';
+import './running.js';
 ```
 
 ### 3. Build and test
@@ -184,10 +226,10 @@ import './restart.js';
 ```bash
 pnpm run build
 pnpm exec vitest run src/playground-tool.test.ts src/playground-skill-sync.test.ts src/cli/resources/playground-group-scope.test.ts \
-  src/restart-warning.test.ts src/cli/resources/restart.test.ts container/playground-runner.test.ts
+  src/restart-warning.test.ts src/cli/resources/restart.test.ts src/cli/resources/running.test.ts container/playground-runner.test.ts
 ```
 
-The group-scope test drives the real dispatch as a group-scoped agent, and the restart test drives it as
+The group-scope test drives the real dispatch as a group-scoped agent, and the restart and running tests drive it as
 the operator; delete a barrel line and one goes red.
 
 ### 4. Build the image

@@ -140,7 +140,15 @@ describe('ncl restart', () => {
     const socket = `${TEST_DIR}/ncl.sock`;
     fs.mkdirSync(TEST_DIR, { recursive: true });
     await startCliServer(socket);
-    playgroundRuns.set('r1', { seat: 'Seat', warned: true });
+    playgroundRuns.set('r1', {
+      seat: 'Seat',
+      sessionId: 's',
+      startedAt: 0,
+      timeoutS: 60,
+      gpu: false,
+      warned: true,
+      result: Promise.resolve({ held: false }),
+    });
     try {
       const answer = new SocketTransport(socket).sendFrame({
         id: 'w',

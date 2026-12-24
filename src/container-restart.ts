@@ -12,7 +12,8 @@ import { log } from './log.js';
 import { withExistingMailboxSession, writeSessionMessage } from './session-manager.js';
 
 /**
- * Kill all running containers for an agent group and respawn them.
+ * Kill all running containers for an agent group and respawn them, or only the
+ * one of `onlySessionId`.
  *
  * Only targets sessions that actually have a running container.
  * If `wakeMessage` is provided, each session gets an on_wake message
@@ -24,9 +25,10 @@ export async function restartAgentGroupContainers(
   agentGroupId: string,
   reason: string,
   wakeMessage?: string,
+  onlySessionId?: string,
 ): Promise<number> {
   const sessions = (await getSessionsByAgentGroup(agentGroupId)).filter(
-    (s) => s.status === 'active' && isContainerRunning(s.id),
+    (s) => s.status === 'active' && isContainerRunning(s.id) && (!onlySessionId || s.id === onlySessionId),
   );
 
   for (const session of sessions) {

@@ -47,7 +47,7 @@ import { AnchoredDir } from './anchored-dir.js';
 import { DATA_DIR, GROUPS_DIR } from './config.js';
 import type { ContainerConfig } from './container-config.js';
 import { buildMounts } from './container-runner.js';
-import { endRestart, warnRestart } from './restart-warning.js';
+import { endRestart, type PlaygroundRun, warnRestart } from './restart-warning.js';
 import type { AgentGroup, Session } from './types.js';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -852,7 +852,7 @@ describe('runPlayground', () => {
     }
   });
 
-  describe('while a restart is planned', () => {
+  describe('while a restart is planned, or one run is being stopped', () => {
     const quiet = {
       working: async () => [{ name: 'Seat', session: { id: 's' } as Session }],
       tell: async () => undefined,
@@ -862,7 +862,7 @@ describe('runPlayground', () => {
 
     beforeEach(() => void vi.useFakeTimers());
     afterEach(async () => {
-      await endRestart(quiet);
+      await endRestart(quiet).catch(() => undefined); // none was planned
       await vi.advanceTimersByTimeAsync(2000);
       await warning;
       vi.useRealTimers();
@@ -887,11 +887,11 @@ describe('runPlayground', () => {
         await going;
         return result();
       };
-      const listed = { warned: false };
+      const listed: Pick<PlaygroundRun, 'warned' | 'stopAt'> = { warned: false };
       const run = runPlayground(cfg, group, PROJECT, opts, { runner, listed });
       await vi.advanceTimersByTimeAsync(0);
       const stopAt = () => Date.parse(JSON.parse(fs.readFileSync(path.join(ctl, 'hold.json'), 'utf-8')).stop_at);
-      return { run, listed, stopAt, removed };
+      return { run, listed, stopAt, removed, finish };
     }
 
     it('starts no run, even one the plan caught at its leftover sweep', async () => {
@@ -915,6 +915,21 @@ describe('runPlayground', () => {
       await vi.advanceTimersByTimeAsync(1000);
       expect(r.removed).toEqual([due + 180_000]);
       await r.run;
+    });
+
+    it('stops a run at its own stop time, and no other run', async () => {
+      const cfg = { ...config, slots: 2 };
+      const r = await start(OPTS, cfg);
+      const other = await start(OPTS, cfg);
+      const due = Date.now() + 300_000;
+      r.listed.stopAt = due;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(r.stopAt()).toBe(due);
+      expect([r.listed.warned, other.listed.warned]).toEqual([true, false]);
+      await vi.advanceTimersByTimeAsync(due + 180_000 - Date.now());
+      expect([r.removed, other.removed]).toEqual([[due + 180_000], []]);
+      other.finish();
+      await Promise.all([r.run, other.run]);
     });
 
     it.each([

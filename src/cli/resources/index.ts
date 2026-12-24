@@ -19,5 +19,6 @@ import './templates.js';
 import './calendar.js';
 import './playground.js';
 import './restart.js';
+import './running.js';
 import './github.js';
 import './seat-lines.js';

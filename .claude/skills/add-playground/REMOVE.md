@@ -4,13 +4,14 @@ Run from the NanoClaw project root. Every step is safe to re-run.
 
 ## 1. Remove the command and the files
 
-Delete the lines `import './playground.js';` and `import './restart.js';` from
+Delete the lines `import './playground.js';`, `import './restart.js';` and `import './running.js';` from
 `src/cli/resources/index.ts`, then:
 
 ```bash
 rm -f src/playground-tool.ts src/playground-tool.test.ts src/playground-skill-sync.test.ts
 rm -f src/cli/resources/playground.ts src/cli/resources/playground-group-scope.test.ts
 rm -f src/restart-warning.ts src/restart-warning.test.ts src/cli/resources/restart.ts src/cli/resources/restart.test.ts
+rm -f src/cli/resources/running.ts src/cli/resources/running.test.ts
 rm -rf container/playground container/playground-runner.test.ts
 rm -f scripts/playground-gpu-hold.ts
 ```
@@ -28,5 +29,6 @@ systemctl --user restart $(systemd_unit)                 # Linux
 ## 3. Operator leftovers
 
 Delete the `PLAYGROUND_*` lines from `.env`, the images (`docker image rm nanoclaw-playground:latest
-nanoclaw-playground-gpu:latest`) and the GPU hold, if set (`rm -f data/playground-gpu-hold`).
+nanoclaw-playground-gpu:latest`) and the GPU hold, if set (`rm -f data/playground-gpu-hold`). Delete the list of what was
+running and the record of stops: `rm -f data/running.json data/running-stops.jsonl`.
 Each agent's `playground/` folder of past runs is its own; leave it or delete it by hand.
