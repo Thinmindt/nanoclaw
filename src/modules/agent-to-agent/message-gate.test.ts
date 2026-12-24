@@ -264,7 +264,8 @@ describe('agent message policies', () => {
         'Not sent to "B": this message needs approval, and the approval card can\'t show all of it. ' +
           'Its text takes 1501 characters on the card, and the limit for this message is 1500. ' +
           'Shorten the message or split it into several. ' +
-          'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit.',
+          'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit. ' +
+          `The message began: "${'x'.repeat(80)}"`,
       ]);
     });
 

@@ -385,7 +385,8 @@ export function buildGateQuestion(
         `Not sent to ${target}: this message needs approval, and the approval card can't show all of it. ` +
         `Its text takes ${shown} characters on the card, and the limit for this message is ${limit}. ` +
         'Shorten the message or split it into several. ' +
-        'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit.',
+        'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit. ' +
+        `The message began: ${quoteForCard(text.slice(0, 80))}`,
     };
   }
   return { question: head + body + tail };
