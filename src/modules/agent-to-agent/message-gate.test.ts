@@ -3,14 +3,24 @@ import fs from 'fs';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 
 import './guard.js'; // register the a2a.send catalog entry (incl. the policy hold)
-import { routeAgentMessage } from './agent-route.js';
+import { EDGE_SENDS_PER_HOUR, resetEdgeCounts, routeAgentMessage } from './agent-route.js';
 import { createDestination, deleteDestination, deleteAllDestinationsTouching } from './db/agent-destinations.js';
 import { getMessagePolicy, removeMessagePolicy, setMessagePolicy } from './db/agent-message-policies.js';
 import { applyA2aMessageGate } from './message-gate.js';
 import { initTestDb, closeDb, runMigrations, createAgentGroup } from '../../db/index.js';
 import { getDb } from '../../db/connection.js';
-import { createPendingApproval, createSession, deletePendingApproval, getPendingApproval } from '../../db/sessions.js';
+import { createMessagingGroup } from '../../db/messaging-groups.js';
+import {
+  countOpenApprovalsOfAgentGroup,
+  createPendingApproval,
+  createSession,
+  deletePendingApproval,
+  getPendingApproval,
+} from '../../db/sessions.js';
+import { setDeliveryAdapter } from '../../delivery.js';
 import { requestApproval } from '../approvals/index.js';
+import { upsertUserDm } from '../permissions/db/user-dms.js';
+import { upsertUser } from '../permissions/db/users.js';
 import { inboundDbPath } from '../../mailbox/sqlite/paths.js';
 import { initSessionFolder } from '../../session-manager.js';
 import type { PendingApproval, Session } from '../../types.js';
@@ -24,7 +34,7 @@ vi.mock('../../container-runner.js', () => ({
 
 vi.mock('../approvals/index.js', async (importActual) => {
   const actual = await importActual<typeof import('../approvals/index.js')>();
-  return { ...actual, requestApproval: vi.fn().mockResolvedValue(undefined) };
+  return { ...actual, requestApproval: vi.fn(actual.requestApproval) };
 });
 
 vi.mock('../../config.js', async () => {
@@ -192,6 +202,80 @@ describe('agent message policies', () => {
     ).rejects.toThrow(/unauthorized agent-to-agent/);
     expect(requestApproval).not.toHaveBeenCalled();
     expect(readInbound(B, SB.id)).toHaveLength(0);
+  });
+
+  // ── a held message its card can't show whole ──
+
+  describe('length, through the real requestApproval', () => {
+    let cards: Array<{ questionId: string; question: string }>;
+
+    beforeEach(async () => {
+      resetEdgeCounts();
+      cards = [];
+      await upsertUser({ id: 'telegram:dana', kind: 'telegram', display_name: 'Dana', created_at: now() });
+      await createMessagingGroup({
+        id: 'mg-dana',
+        channel_type: 'telegram',
+        platform_id: 'dm-dana',
+        name: 'Dana',
+        is_group: 0,
+        unknown_sender_policy: 'strict',
+        created_at: now(),
+      });
+      await upsertUserDm({
+        user_id: 'telegram:dana',
+        channel_type: 'telegram',
+        messaging_group_id: 'mg-dana',
+        resolved_at: now(),
+      });
+      setDeliveryAdapter({
+        async deliver(_channelType, _platformId, _threadId, _kind, content) {
+          cards.push(JSON.parse(content));
+          return 'pm-1';
+        },
+      });
+      await setMessagePolicy(A, B, 'telegram:dana', now());
+    });
+
+    const send = (text: string) =>
+      routeAgentMessage({ id: 'long', platform_id: B, content: JSON.stringify({ text }), in_reply_to: null }, SA);
+
+    it('shows the longest message that fits whole, and approving delivers it', async () => {
+      const text = 'x'.repeat(1499) + 'Z';
+      await send(text);
+
+      expect(cards).toHaveLength(1);
+      expect(cards[0].question).toContain(`\n${text}\n`);
+      expect(readInbound(A, SA.id)).toHaveLength(0);
+
+      const approval = (await getPendingApproval(cards[0].questionId))!;
+      const payload = JSON.parse(approval.payload);
+      await applyA2aMessageGate({ session: SA, userId: 'telegram:dana', notify: vi.fn(), payload, approval });
+      expect(readInbound(B, SB.id).map((r) => JSON.parse(r.content).text)).toEqual([text]);
+    });
+
+    it('refuses one character more: no card, no approval row, no delivery, and the sender is told', async () => {
+      await send('x'.repeat(1500) + 'Z');
+
+      expect(cards).toHaveLength(0);
+      expect(await countOpenApprovalsOfAgentGroup(A)).toBe(0);
+      expect(readInbound(B, SB.id)).toHaveLength(0);
+      expect(readInbound(A, SA.id).map((r) => JSON.parse(r.content).text)).toEqual([
+        'Not sent to "B": this message needs approval, and the approval card can\'t show all of it. ' +
+          'Its text takes 1501 characters on the card, and the limit for this message is 1500. ' +
+          'Shorten the message or split it into several. ' +
+          'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit. ' +
+          `The message began: "${'x'.repeat(80)}"`,
+      ]);
+    });
+
+    it('counts a refused message toward the hourly limit', async () => {
+      for (let i = 0; i < EDGE_SENDS_PER_HOUR; i++) await send('x'.repeat(1501));
+      await send('short');
+
+      expect(cards).toHaveLength(0);
+      expect(JSON.parse(readInbound(A, SA.id).at(-1)!.content).text).toMatch(/messages this hour, the limit/);
+    });
   });
 
   // ── approve handler re-enters the guarded route with the grant ──

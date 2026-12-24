@@ -19,6 +19,9 @@
  * a host restart resets it. A send past the limit is refused and the sender
  * gets one note per edge per window saying when it resets.
  *
+ * A send held for approval whose card can't show the whole message is refused
+ * the same way, with a note each time, and counts toward that limit.
+ *
  * Core delivery.ts dispatches into this via a dynamic import guarded by a
  * `channel_type === 'agent'` check. When the module is absent the check in
  * core throws with a "module not installed" message so retry → mark failed.
@@ -267,13 +270,23 @@ export async function routeAgentMessage(
   if (decision.effect === 'hold') {
     const sourceName = (await getAgentGroup(sourceAgentGroupId))?.name ?? sourceAgentGroupId;
     const targetName = (await getAgentGroup(targetAgentGroupId))?.name ?? targetAgentGroupId;
+    const card = buildGateQuestion(sourceName, targetName, msg.content);
+    if ('refusal' in card) {
+      log.warn('Agent message refused: too long for its approval card', {
+        from: sourceAgentGroupId,
+        to: targetAgentGroupId,
+        msgId: msg.id,
+      });
+      await notifyAgent(session, card.refusal);
+      return;
+    }
     await requestApproval({
       session,
       agentName: sourceName,
       action: A2A_MESSAGE_GATE_ACTION,
       approverUserId: decision.approverUserId,
       title: GATE_CARD_TITLE,
-      question: buildGateQuestion(sourceName, targetName, msg.content),
+      question: card.question,
       payload: {
         id: msg.id,
         platform_id: targetAgentGroupId,
@@ -340,11 +353,19 @@ function parseMessageContent(contentStr: string): { text: string; files: string[
   }
 }
 
-/** Exported for tests. */
-export function buildGateQuestion(sourceName: string, targetName: string, contentStr: string): string {
+/**
+ * The approval card's text for a held message, or the note refusing the
+ * message when the card can't show all of it. Exported for tests.
+ */
+export function buildGateQuestion(
+  sourceName: string,
+  targetName: string,
+  contentStr: string,
+): { question: string } | { refusal: string } {
   const { text, files } = parseMessageContent(contentStr);
   const source = quoteForCard(sourceName);
-  const head = `Agent ${source} wants to send a message to ${quoteForCard(targetName)}:\n\n`;
+  const target = quoteForCard(targetName);
+  const head = `Agent ${source} wants to send a message to ${target}:\n\n`;
   const tailLines = files.length > 0 ? ['', `Attachments: ${files.map(quoteForCard).join(', ')}`] : [];
   tailLines.push(
     '',
@@ -352,10 +373,23 @@ export function buildGateQuestion(sourceName: string, targetName: string, conten
   );
   const tail = `\n${tailLines.join('\n')}`;
   // The body gets whatever the card limit leaves once title, frame and fence
-  // count; escaping can grow text several times, so the cap is on escaped text.
-  const room = MAX_CARD_QUESTION_LENGTH - GATE_CARD_TITLE.length - head.length - tail.length - fenceForCard('').length;
-  const budget = Math.max(0, Math.min(GATE_CARD_BODY_MAX, room));
-  return head + fenceForCard(text, budget) + tail;
+  // count; escaping can grow text several times, so the escaped text is measured.
+  const emptyFence = fenceForCard('').length;
+  const room = MAX_CARD_QUESTION_LENGTH - GATE_CARD_TITLE.length - head.length - tail.length - emptyFence;
+  const limit = Math.min(GATE_CARD_BODY_MAX, room);
+  const body = fenceForCard(text);
+  const shown = body.length - emptyFence;
+  if (shown > limit) {
+    return {
+      refusal:
+        `Not sent to ${target}: this message needs approval, and the approval card can't show all of it. ` +
+        `Its text takes ${shown} characters on the card, and the limit for this message is ${limit}. ` +
+        'Shorten the message or split it into several. ' +
+        'Code formatting counts extra (each backtick takes 6 characters), and long agent or attachment names lower the limit. ' +
+        `The message began: ${quoteForCard(text.slice(0, 80))}`,
+    };
+  }
+  return { question: head + body + tail };
 }
 
 /**
