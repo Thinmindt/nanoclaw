@@ -74,7 +74,7 @@ export const GPU_HOLD_FILE = path.join(DATA_DIR, 'playground-gpu-hold');
 /** How often the host looks for a hold while a run is going. */
 const HOLD_POLL_MS = 2000;
 /** What the host allows past a run's stop for the runner to finish the video and send its results. */
-const FINISH_S = 180;
+export const FINISH_S = 180;
 
 export interface PlaygroundConfig {
   agentGroups: Set<string>;
@@ -440,7 +440,7 @@ export interface RunOptions {
 export interface PlaygroundOutput {
   exit: number | null;
   timedOut: boolean;
-  /** Stopped by the operator's hold on the GPU, or for a planned restart. */
+  /** Stopped by the operator: the hold on the GPU, a planned restart, or a stop of this one run. */
   held: boolean;
   /** Killed by the kernel at the memory cap. */
   oom: boolean;
@@ -702,10 +702,10 @@ function pruneRuns(results: AnchoredDir, finished: string): void {
  * Run one project and write its results to `<groupDir>/playground/<run>/`, in one of the configured
  * slots; with every slot taken it is refused with BUSY. A GPU run also takes the one GPU slot, and is
  * refused while the operator holds the GPU; every run is refused while a restart is planned. Once a run
- * is going, either gives it a stop time in /ctl, the earlier if both do, and the runner ends it there,
- * with its results, and marks it in `listed`. The first call in a process first removes every
- * leftover `nanoclaw-playground-*` container through `runner`, and every run waits for that before it
- * starts its sandbox.
+ * is going, either gives it a stop time in /ctl, and so does the operator's stop of this one run (in
+ * `listed`). The earliest counts: the runner ends it there, with its results, and marks it in `listed`.
+ * The first call in a process first removes every leftover `nanoclaw-playground-*` container through
+ * `runner`, and every run waits for that before it starts its sandbox.
  *
  * The script and the runner share a user inside the sandbox, so the script can forge the runner's
  * output or kill it. That only lets it lie about its own run, which it controls anyway: every line
@@ -720,7 +720,7 @@ export async function runPlayground(
     runner = defaultRunner,
     run = newRunId(),
     listed = { warned: false },
-  }: { runner?: Runner; run?: string; listed?: Pick<PlaygroundRun, 'warned'> } = {},
+  }: { runner?: Runner; run?: string; listed?: Pick<PlaygroundRun, 'warned' | 'stopAt'> } = {},
 ): Promise<PlaygroundResult> {
   if (playgroundBusy(config)) throw new Error(BUSY);
   const gpuWhy = opts.gpu ? gpuRefusal(gpuState(config)) : null;
@@ -754,6 +754,7 @@ export async function runPlayground(
       const due = Math.min(
         gpuHeld ? Date.now() + config.gpu.graceS * 1000 : Infinity,
         restartHold()?.stopAt ?? Infinity,
+        listed.stopAt ?? Infinity,
       );
       // The stop time only ever moves earlier.
       if (due >= stopAt) return;

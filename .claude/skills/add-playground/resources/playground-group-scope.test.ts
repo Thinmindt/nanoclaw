@@ -70,6 +70,7 @@ const groupDir = path.join(ROOT, 'groups', 'steward');
 beforeEach(async () => {
   for (const k of ENV_KEYS) saved[k] = process.env[k];
   fs.mkdirSync(groupDir, { recursive: true });
+  fs.mkdirSync(path.join(ROOT, 'data'), { recursive: true });
   fs.writeFileSync(path.join(groupDir, 'main.js'), 'console.log("hi");\n');
   const bin = path.join(ROOT, 'docker');
   const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
@@ -218,6 +219,37 @@ describe('playground-run', () => {
       await endRestart(seats);
     }
   }, 15_000);
+
+  it('lists a run while it goes, and hands it the stop time the operator asks for', async () => {
+    // The sandbox ends once its hold file is there, and copies it out.
+    const bin = process.env.PLAYGROUND_DOCKER_BIN!;
+    const held = path.join(ROOT, 'held.json');
+    fs.appendFileSync(
+      bin,
+      `\nif [ "$1" = run ]; then
+        ctl=$(printf '%s\n' "$@" | sed -n 's/^type=bind,source=\\(.*\\),target=\\/ctl,readonly$/\\1/p')
+        until [ -e "$ctl/hold.json" ]; do sleep 0.05; done
+        cp "$ctl/hold.json" "${held}"
+      fi\n`,
+    );
+    const started = await dispatch(
+      { id: 's1', command: 'playground-run', args: { dir: '/workspace/agent', entry: 'main.js', timeout: '900' } },
+      agent(OWN),
+    );
+    const { run } = (started as { data: { run: string } }).data;
+    const listed = await dispatch({ id: 's2', command: 'running-show', args: {} }, { caller: 'host' });
+    expect(listed).toMatchObject({
+      data: { running: [{ id: run, seat: 'Steward', state: 'working', time_limit_s: 900, device: 'CPU' }] },
+    });
+    const stopped = await dispatch(
+      { id: 's3', command: `running-stop-${run}`, args: { by: 'the owner' } },
+      { caller: 'host' },
+    );
+    expect(notified.messages).toEqual([{ sessionId: 's', text: expect.stringContaining(`playground run ${run}`) }]);
+    await vi.waitFor(() => expect(notified.messages).toHaveLength(2), { timeout: 5000 });
+    const { stop_at } = (stopped as { data: { stop_at: string } }).data;
+    expect(JSON.parse(fs.readFileSync(held, 'utf-8'))).toEqual({ stop_at });
+  });
 
   it('refuses a .py entry without --gpu', async () => {
     fs.writeFileSync(path.join(groupDir, 'train.py'), 'print("hi")\n');

@@ -13,8 +13,8 @@ import { log } from './log.js';
 import { formatLocalStamp } from './timezone.js';
 import type { Session } from './types.js';
 
-/** From the warning to the restart. */
-const WARNING_MS = 300_000;
+/** From a warning to the restart, or to the stop of one entry (`ncl running stop`). */
+export const WARNING_MS = 300_000;
 /** From the warning to the hold's own end, so one nobody ends can't block runs for good. */
 const HOLD_MS = 1_800_000;
 const POLL_MS = 2000;
@@ -46,8 +46,17 @@ interface RestartHold {
 
 export interface PlaygroundRun {
   seat: string;
+  /** The conversation that started it, which gets its result. */
+  sessionId: string;
+  startedAt: number;
+  timeoutS: number;
+  gpu: boolean;
   /** Its hold file has a stop time. */
   warned: boolean;
+  /** When the operator's stop of this one run is due (`ncl running stop`). */
+  stopAt?: number;
+  /** How it ended, once it has. */
+  result: Promise<{ held: boolean; removed_at_hold?: boolean }>;
 }
 
 /** Playground runs by id, from their start until their result has been sent to the seat. */
@@ -60,7 +69,8 @@ export function restartHold(): RestartHold | null {
   return latest && Date.now() < latest.endsAt ? latest : null;
 }
 
-const at = (ms: number) => `${formatLocalStamp(new Date(ms), TIMEZONE)} (${TIMEZONE})`;
+/** A time as a seat is told it. */
+export const at = (ms: number) => `${formatLocalStamp(new Date(ms), TIMEZONE)} (${TIMEZONE})`;
 
 /** Why no playground run may start, or null. */
 export function restartRefusal(): string | null {
