@@ -21,7 +21,7 @@ describe('unwrapForwardedSnapshot', () => {
   it('unwraps forwarded text into content with a label', () => {
     const data = forwardPayload({ content: 'hello from the past', attachments: [] });
     unwrapForwardedSnapshot(data);
-    expect(data.content).toBe('[Forwarded message]\nhello from the past');
+    expect(data.content).toBe('[Forwarded message]\nbroken on purpose');
     expect(data).not.toHaveProperty('message_snapshots');
   });
 
