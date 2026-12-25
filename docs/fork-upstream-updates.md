@@ -50,7 +50,7 @@ first real run.
    - `origin` set to the fork, as `git clone` leaves it, and no `NANOCLAW_REGISTRY_REMOTE` or
      `NANOCLAW_CHANNELS_REMOTE` exported that names another remote: upstream's refresh takes the exported name
      first, else the first remote that carries `channels`, origin first (upstream's `scripts/update-skills.ts:205-225`),
-     and `add-discord` copies its files from that remote's `channels` (`.claude/skills/add-discord/SKILL.md:23-27`).
+     and `add-discord` copies its files from that remote's `channels` (`.claude/skills/add-discord/SKILL.md:23-29`).
      The skill adds the `upstream` remote itself when it is missing (`.claude/skills/update-nanoclaw/SKILL.md:47-58`);
    - network access, for those fetches;
    - a `.env` with `NANOCLAW_GATEWAY_PROVIDER` set as on live. When gateway code changed, `validate` selects a
@@ -104,7 +104,7 @@ changed (`scripts/update/transaction.ts:504-539`). On this fork that is `add-dis
 `add-codex` (`src/providers/index.ts:7`) and `add-onecli`, the gateway the fork runs.
 
 So an edit to a file that `add-onecli` or `add-codex` installs lands in both the skill's payload and the tree,
-and an edit to one of `add-discord`'s three copied files (`.claude/skills/add-discord/SKILL.md:23-27`) lands in
+and an edit to one of `add-discord`'s five copied files (`.claude/skills/add-discord/SKILL.md:23-29`) lands in
 the tree and on the fork's `channels` branch. Otherwise the next update's refresh silently puts the old copy
 back.
 
