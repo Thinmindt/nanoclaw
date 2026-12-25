@@ -165,10 +165,11 @@ describe('what the archive holds', () => {
     archive([user('other')], 'bbbbbbbb-1');
     archive([user('one'), user('two')], 'aaaaaaaa-1');
     archive([user('next day')], 'aaaaaaaa-1', DAY + 86_400_000);
+    const day = (ms: number) => formatLocalStamp(new Date(ms), TIMEZONE).slice(0, 10);
     expect(files().map((file) => [file, body(file)])).toEqual([
-      ['2027-02-03-aaaaaaaa.md', ['**User**: one', '**User**: two']],
-      ['2027-02-03-bbbbbbbb.md', ['**User**: other']],
-      ['2027-02-04-aaaaaaaa.md', ['**User**: next day']],
+      [`${day(DAY)}-aaaaaaaa.md`, ['**User**: one', '**User**: two']],
+      [`${day(DAY)}-bbbbbbbb.md`, ['**User**: other']],
+      [`${day(DAY + 86_400_000)}-aaaaaaaa.md`, ['**User**: next day']],
     ]);
   });
 

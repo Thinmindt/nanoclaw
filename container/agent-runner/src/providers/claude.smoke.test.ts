@@ -338,6 +338,9 @@ async function leaveRunning(step: (typeof script)[number]): Promise<Array<number
   }
 }
 
+/** The CLI's own transcript of a session. */
+const transcriptPath = (home: string, sessionId: string) =>
+  path.join(home, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
 const loaded = (bodies: string[], marker: string) => bodies.some((b) => b.includes(marker));
 const occurrences = (body: string, marker: string) => body.split(marker).length - 1;
 /** The first request carrying `prompt` as user text. */
@@ -477,6 +480,8 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     const after = requestFor(bodies, 'AFTER_COMPACT');
     expect(after.includes('FIRST_PROMPT')).toBe(false);
     expect(occurrences(after, MEMORY_MARKER)).toBe(1);
+    // The flag the conversation archive leaves summaries out by.
+    expect(fs.readFileSync(transcriptPath(home, first.continuation!), 'utf-8')).toContain('"isCompactSummary":true');
   }, 180_000);
 
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {
@@ -527,7 +532,7 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
       }
       expect(archived()).toContain(`**User**: ${early}\n\n**User**: ${midTurn}\n\n**Assistant**: done`);
 
-      const transcript = path.join(home, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${continuation}.jsonl`);
+      const transcript = transcriptPath(home, continuation);
       const lines = fs.readFileSync(transcript, 'utf-8').split('\n');
       const start = () => {
         errors.mockClear();

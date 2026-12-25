@@ -122,15 +122,18 @@ describe('archive at the end of a turn', () => {
     expect(archived()).toContain(message(1));
   });
 
-  it('is written for a turn cut off by an abort, as /clear does', async () => {
+  it('is written for a turn cut off by an abort, as /clear does, and names a message still queued', async () => {
     script = async function* () {
       yield INIT;
-      append(user(message(1)));
+      append(user(message(1)), enqueue(message(2)));
       yield { type: 'system', subtype: 'other' };
     };
     const query = newQuery();
-    for await (const event of query.events) if (event.type === 'init') query.abort();
+    const logs = await logsOf(async () => {
+      for await (const event of query.events) if (event.type === 'init') query.abort();
+    });
     expect(archived()).toContain(message(1));
+    expect(logs).toContain(`[claude-provider] Queued messages not in the archive of ${SESSION}: 2`);
   });
 
   it('logs a failed archive and keeps answering', async () => {

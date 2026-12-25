@@ -27,7 +27,7 @@ export interface ClaudeArchiveInput {
   sessionId: string;
   assistantName?: string;
   log(message: string): void;
-  /** Log queued messages the archive lacks. Only as a runner starts: later, one may still be waiting. */
+  /** Log queued messages the archive lacks. Not after a turn's result, when one may still be waiting. */
   checkQueue?: boolean;
 }
 
@@ -94,19 +94,20 @@ export async function* archiveEachTurn(
   fx: ClaudeHistoryClock,
 ): AsyncGenerator<ProviderEvent> {
   let openTurn: string | undefined;
-  const archive = () => {
+  const archive = (checkQueue: boolean) => {
     if (!openTurn) return;
-    archiveClaudeTranscript({ ...input, transcriptPath: findClaudeTranscript(openTurn), sessionId: openTurn }, fx);
+    const transcriptPath = findClaudeTranscript(openTurn);
+    archiveClaudeTranscript({ ...input, transcriptPath, sessionId: openTurn, checkQueue }, fx);
     openTurn = undefined;
   };
   try {
     for await (const event of events) {
       if (event.type === 'init') openTurn = event.continuation;
       yield event;
-      if (event.type === 'result') archive();
+      if (event.type === 'result') archive(false);
     }
   } finally {
-    archive();
+    archive(true);
   }
 }
 

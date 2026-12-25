@@ -846,7 +846,7 @@ For Claude there is one file per session and day, `{date}-{first eight character
 - before a compaction (the PreCompact hook)
 - as a runner starts on an earlier session, before the first turn, so a turn a killed container left behind is archived
 
-A turn that runs past midnight is in the new day's file. User messages are kept whole, including those that arrived mid-turn; assistant text is cut at 2,000 characters, and compaction summaries are left out. A failed write is logged and the turn goes on. At a runner's start, the ids of messages that Claude Code queued but the archive lacks are logged.
+A turn that runs past midnight is in the new day's file. User messages are kept whole, including those that arrived mid-turn; assistant text is cut at 2,000 characters, and compaction summaries are left out. A failed write is logged and the turn goes on. When a turn ends without a result and at a runner's start, the ids of messages that Claude Code queued but the archive lacks are logged.
 
 ### Session Resume
 
