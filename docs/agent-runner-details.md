@@ -863,7 +863,7 @@ Because it lives in the session folder's `outbound.db`, the continuation survive
 teardown and restart — a fresh container reads it back and resumes. `/clear` deletes the row
 to start a clean session. Before resuming, `maybeRotateContinuation` drops a continuation whose
 transcript is gone (so the turn starts fresh instead of failing with "No conversation found"),
-and may archive and drop an oversized/aged transcript (so a cold container isn't killed
+archives the rest, and may then drop an oversized/aged transcript (so a cold container isn't killed
 reloading it). `isSessionInvalid` clears a continuation whose resume still fails.
 
 ### Container Startup

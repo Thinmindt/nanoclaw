@@ -112,12 +112,10 @@ describe('what the archive holds', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  function archive(entries: object[], sessionId = 'aaaaaaaa-1', now = DAY): { ok: boolean; logs: string[] } {
+  function archive(entries: object[], sessionId = 'aaaaaaaa-1', now = DAY): void {
     const transcriptPath = path.join(root, `${sessionId}.jsonl`);
     fs.writeFileSync(transcriptPath, entries.map((entry) => `${JSON.stringify(entry)}\n`).join(''));
-    const logs: string[] = [];
-    const ok = archiveClaudeTranscript({ transcriptPath, sessionId, log: (line) => logs.push(line) }, fixedClock(now));
-    return { ok, logs };
+    archiveClaudeTranscript({ transcriptPath, sessionId, log: () => {} }, fixedClock(now));
   }
 
   const files = () => fs.readdirSync(conversationsDir).sort();
