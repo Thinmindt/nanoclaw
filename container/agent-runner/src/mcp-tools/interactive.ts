@@ -298,7 +298,7 @@ export const sendCard: McpToolDefinition = {
         card: {
           type: 'object',
           description:
-            'Display card with optional title, description, children (text and card parts) and URL link actions. Each action requires a non-empty label and a url that is a web link (http or https); invalid actions are dropped. Callback buttons are unsupported; use ask_user_question for choices.',
+            'Display card with optional title, description, children (text and card parts) and URL link actions. Each action requires a non-empty label and a url that is a web link (http or https); an action without them is dropped, and a value of the wrong type refuses the card. Callback buttons are unsupported; use ask_user_question for choices.',
           properties: {
             title: { type: 'string' },
             description: { type: 'string' },

@@ -16,7 +16,8 @@
  */
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 
 import { withOutboundPassthrough } from '../db/messages-out.js';
 import type { McpToolDefinition } from './types.js';
@@ -122,6 +123,40 @@ export function extendTool(name: string, extension: ToolExtension): void {
   }
 }
 
+type JsonSchema = {
+  type?: unknown;
+  nullable?: boolean;
+  properties?: Record<string, JsonSchema>;
+  items?: JsonSchema;
+  anyOf?: JsonSchema[];
+  oneOf?: JsonSchema[];
+};
+
+/**
+ * A tool's schema with only its types left. Required fields, patterns and allowed
+ * values stay with the handlers, which answer them better than a schema can:
+ * send_message lists the destinations when `to` is missing, and send_card drops a
+ * link without a usable url and sends the rest. A field may be null, whatever its
+ * type: models send that for one they leave out, and the handlers read it that
+ * way. oneOf becomes anyOf because two variants that differ only in a required
+ * field look the same here.
+ */
+function typesOnly({ type, properties, items, anyOf, oneOf }: JsonSchema): JsonSchema {
+  return {
+    type,
+    properties:
+      properties &&
+      Object.fromEntries(
+        Object.entries(properties).map(([name, field]) => [
+          name,
+          { ...typesOnly(field), nullable: field.type ? true : undefined },
+        ]),
+      ),
+    items: items && typesOnly(items),
+    anyOf: (anyOf ?? oneOf)?.map(typesOnly),
+  };
+}
+
 export function createMcpServer(
   run: <T>(action: () => T | Promise<T>) => Promise<T> = async (action) => action(),
 ): Server {
@@ -132,12 +167,22 @@ export function createMcpServer(
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request, context) => {
-    const { name, arguments: args } = request.params;
+    const { name, arguments: args = {} } = request.params;
     const tool = toolMap.get(name);
-    if (!tool) {
-      return { content: [{ type: 'text', text: `Unknown tool: ${name}` }] };
+    if (!tool) throw new McpError(ErrorCode.InvalidParams, `Unknown tool: ${name}`);
+    // An error result, not a JSON-RPC error: the model reads it and can correct the call.
+    // Compiled per call: extendTool can change a tool's schema after it is registered.
+    const checkTypes = new AjvJsonSchemaValidator().getValidator(
+      typesOnly(tool.tool.inputSchema as JsonSchema) as Record<string, unknown>,
+    );
+    const { errorMessage } = checkTypes(args);
+    if (errorMessage) {
+      return {
+        content: [{ type: 'text', text: `Error: Invalid arguments for ${name}: ${errorMessage}` }],
+        isError: true,
+      };
     }
-    return run(() => tool.handler(args ?? {}, { signal: context.signal }));
+    return run(() => tool.handler(args, { signal: context.signal }));
   });
   return server;
 }
