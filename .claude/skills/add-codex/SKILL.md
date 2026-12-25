@@ -199,7 +199,7 @@ pnpm exec tsx setup/index.ts --step provider-auth codex
 
 The same walk-through fresh installs get from the setup picker: ChatGPT subscription (browser login or device pairing) or an OpenAI API key, landed in the selected gateway’s vault. Idempotent — it short-circuits when a matching secret already exists, so it never replaces an expired login; use **Recover a ChatGPT login** for that. It finishes with the install check.
 
-**With OneCLI: one vault, one ChatGPT account.** Two stored logins of the same account are fine. With logins for two accounts, OneCLI's stand-in login keeps its placeholder account id, which Codex won't accept, and the host log says to keep one login. The fix is in [docs/onecli-upgrades.md](../../../docs/onecli-upgrades.md).
+**With OneCLI: one vault, one ChatGPT account.** With logins for two accounts, OneCLI's stand-in login keeps its placeholder account id, which Codex won't accept, and the host log says to keep one login ([how to fix it](../../../docs/onecli-upgrades.md#certificate-and-credential-stub-files)). Two logins of the same account are fine for the account id, but two entries named `Codex` stop a re-login (next section).
 
 ## Recover a ChatGPT login
 
