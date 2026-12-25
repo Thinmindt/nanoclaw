@@ -706,7 +706,7 @@ Edit a previously sent message.
 {
   name: 'edit_message',
   params: {
-    messageId: string,     // integer ID as shown to the agent
+    messageId: number,     // integer ID as shown to the agent
     text: string,          // new content
   }
 }
@@ -722,7 +722,7 @@ Add an emoji reaction to a message.
 {
   name: 'add_reaction',
   params: {
-    messageId: string,     // integer ID as shown to the agent
+    messageId: number,     // integer ID as shown to the agent
     emoji: string,         // emoji name (e.g., 'thumbs_up')
   }
 }
