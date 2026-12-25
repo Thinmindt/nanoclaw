@@ -2,11 +2,11 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
-  # A post-merge run on main, so main itself carries a verdict and not only the
+    branches: [main, channels]
+  # A post-merge run, so the branch itself carries a verdict and not only the
   # pull requests that fed it. Nothing below reads the pull_request payload.
   push:
-    branches: [main]
+    branches: [main, channels]
 
 # The static checks, the host suite and the container suite are independent,
 # so each gets its own runner and the gate waits for the slowest one, not the
