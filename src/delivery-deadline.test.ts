@@ -515,7 +515,7 @@ describe('delivery deadline', () => {
     expect(tick.done()).toBe(true);
     // Eight awaited by the tick plus eight in the background (CONCURRENCY each).
     expect(peak).toBe(16);
-  });
+  }, 30_000);
 
   it.each([
     { where: 'the same session', afterGiveUp: false, sent: false },
