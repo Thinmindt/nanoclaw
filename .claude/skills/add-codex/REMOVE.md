@@ -81,11 +81,19 @@ node -e '
 '
 ```
 
-## 5. Vault secret (optional)
+## 5. Regenerate the skill-pins mirror
+
+```bash
+pnpm run skill-pins:generate
+```
+
+`.github/skill-pins/package.json` lists `container/cli-tools.json` as a source of the Codex pin, so CI's skill-pins check fails until the mirror is rewritten. Commit it with the removal.
+
+## 6. Vault secret (optional)
 
 The ChatGPT/OpenAI secret in the OneCLI vault grants nothing once the provider is gone. To remove it: `onecli secrets list`, then `onecli secrets delete --id <id>` for the `chatgpt.com` / `api.openai.com` entry.
 
-## 6. Rebuild and verify
+## 7. Rebuild and verify
 
 ```bash
 pnpm run build
