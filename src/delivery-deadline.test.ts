@@ -20,12 +20,12 @@ vi.mock('./config.js', async () => {
   const actual = await vi.importActual<typeof import('./config.js')>('./config.js');
   return {
     ...actual,
-    DATA_DIR: '/tmp/nanoclaw-test-delivery-deadline',
-    GROUPS_DIR: '/tmp/nanoclaw-test-delivery-deadline/groups',
+    DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-delivery-deadline`,
+    GROUPS_DIR: `${process.env.TEST_TMP}/nanoclaw-test-delivery-deadline/groups`,
   };
 });
 
-const TEST_DIR = '/tmp/nanoclaw-test-delivery-deadline';
+const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-delivery-deadline`;
 const DEADLINE_MS = 60_000; // DELIVERY_DEADLINE_MS in delivery.ts
 const GIVE_UP_MS = 60 * 60_000; // OVERDUE_GIVE_UP_MS in delivery.ts
 const TICK_WAIT_MS = 5_000; // TICK_DRAIN_WAIT_MS in delivery.ts
