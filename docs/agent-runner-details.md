@@ -145,7 +145,7 @@ What a provider declares:
   implement `afterExchange` with `archiveProviderExchange` from
   `provider-contracts/exchange-archive.ts`, which appends each exchange to one markdown
   file per thread in `conversations/`. Anything else a provider does with its own
-  transcript — Claude's pre-compact archive and continuation rotation, for example — is
+  transcript — Claude's conversation archive and continuation rotation, for example — is
   provider-internal code (`providers/claude-history.ts`), not a contract field.
 - `textDelivery`, `commands` — read by the poll-loop and formatter. The formatter's
   native command lists and `/upload-trace` read the **active** provider's contract only;
@@ -258,7 +258,7 @@ SDK message (so the idle timer stays honest) and maps recognized messages to `Pr
 - `TOOL_ALLOWLIST` (Bash, Read, Write, Edit, Glob, Grep, WebSearch, WebFetch, Task, Skill, …) extended at the call site with a `mcp__<server>__*` pattern per registered MCP server; `SDK_DISALLOWED_TOOLS` blocks SDK builtins that collide with NanoClaw's own scheduling/interaction model (CronCreate/Delete/List, ScheduleWakeup, AskUserQuestion, Enter/ExitPlanMode, Enter/ExitWorktree)
 - **PreToolUse hook** records the current tool + its declared timeout to `container_state` (so the host sweep widens its stuck tolerance while a long Bash runs) and, as defense-in-depth, blocks any `SDK_DISALLOWED_TOOLS` call that slips through. It does **not** sanitize bash env vars — there is no such hook.
 - **PostToolUse / PostToolUseFailure** hooks clear the in-flight tool
-- **PreCompact** hook archives the transcript to `conversations/` before compaction
+- The transcript is archived to `conversations/` after each turn's result, when a turn ends without one, before compaction (**PreCompact** hook) and before a runner resumes a session (see [Transcript Archiving](#transcript-archiving))
 - `maybeRotateContinuation` drops a continuation whose transcript is gone (Claude Code deletes transcripts after `cleanupPeriodDays`, 30 by default) or oversized/aged (default caps 12 MB / 14 days, both operator-overridable), so a cold container neither resumes into a deleted transcript nor is killed reloading days of `.jsonl` before the host idle ceiling; `isSessionInvalid` clears a continuation whose resume still fails
 - No `additionalDirectories`: an extra mount under `/workspace/extra` is data. The file tools and the shell reach it in bypass mode; nothing in it loads as instructions, skills, commands or subagents
 
@@ -837,9 +837,16 @@ For `task` kind messages with a `script` field in the content:
 
 ### Transcript Archiving
 
-The agent-runner archives conversation transcripts before context compaction. For Claude, this is handled via the PreCompact hook (provider-internal). For other providers that don't have hooks, the agent-runner archives after each query completes based on the provider's output.
+Conversations are archived as markdown in `/workspace/agent/conversations/`. The Claude provider reads the SDK's own transcript (`providers/claude-history.ts`); a provider with no on-disk transcript appends each exchange instead (`history.afterExchange`, above).
 
-Archive location: `/workspace/agent/conversations/{date}-{summary}.md`
+For Claude there is one file per session and day, `{date}-{first eight characters of the session id}.md`. Each write replaces it whole with the session so far, through a temporary name that does not end in `.md`. It is written:
+
+- after each turn's result, once the reply is out and the messages are marked done
+- when a turn ends without a result: a stream error, or an abort such as `/clear`
+- before a compaction (the PreCompact hook)
+- as a runner starts on an earlier session, before the first turn, so a turn a killed container left behind is archived
+
+A turn that runs past midnight is in the new day's file. User messages are kept whole, including those that arrived mid-turn; assistant text is cut at 2,000 characters, and compaction summaries are left out. A failed write is logged and the turn goes on. At a runner's start, the ids of messages that Claude Code queued but the archive lacks are logged.
 
 ### Session Resume
 
