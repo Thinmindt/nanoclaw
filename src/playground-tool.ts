@@ -529,20 +529,30 @@ export function parseRunnerOutput(stdout: string): PlaygroundOutput {
   return out;
 }
 
-/** Runs a command and returns stdout; injectable for tests. A failure carries the command's exit code. */
+/**
+ * Runs a command and returns stdout; injectable for tests. A failure carries the command's exit code, and
+ * whether its time limit ended it.
+ */
 export type Runner = (bin: string, args: string[], timeoutMs: number) => Promise<string>;
 
 /** Docker's exit code when the sandbox's runner was killed (128 + SIGKILL). */
 const RUNNER_KILLED = 137;
 
+/** What the agent is told when its sandbox outlives the host's time limit, as one with a frozen runner does. */
+export const NO_ANSWER = "the sandbox didn't answer within its time and was stopped, and its output is lost";
+
 export const defaultRunner: Runner = (bin, args, timeoutMs) =>
   new Promise((resolve, reject) => {
-    execFile(bin, args, { timeout: timeoutMs, maxBuffer: MAX_STDOUT_BYTES }, (err, stdout, stderr) => {
+    // SIGKILL: the docker client only passes a SIGTERM on to the container and waits for that to end, which a
+    // frozen runner never does.
+    const limits = { timeout: timeoutMs, maxBuffer: MAX_STDOUT_BYTES, killSignal: 'SIGKILL' } as const;
+    execFile(bin, args, limits, (err, stdout, stderr) => {
       if (!err) return resolve(stdout);
       const failed = new Error(`sandbox run failed: ${stderr.trim().slice(-500) || err.message}`);
       // No exit code when Node killed the command itself (its time limit, too much output).
       const exitCode = !err.killed && typeof err.code === 'number' ? err.code : null;
-      reject(Object.assign(failed, { exitCode }));
+      // Node sets `killed` only when the time limit ended the command.
+      reject(Object.assign(failed, { exitCode, timedOut: err.killed }));
     });
   });
 
@@ -805,9 +815,15 @@ export async function runPlayground(
       );
     } catch (err) {
       // A run killed from outside leaves its container behind; --rm only cleans up on a normal exit.
-      await runner(config.dockerBin, ['rm', '-f', name], 30_000).catch(() => undefined);
+      await runner(config.dockerBin, ['rm', '-f', name], 30_000).catch((rmErr: Error) => {
+        // --rm may have removed it already, or be doing so.
+        if (/No such container|is already in progress/.test(rmErr.message)) return;
+        log.warn('Could not remove a playground sandbox; it may still be running', { container: name, err: rmErr });
+      });
       if (removedAtHold) return { ...lost, removed_at_hold: true };
-      if ((err as { exitCode?: unknown }).exitCode !== RUNNER_KILLED) throw err;
+      const { exitCode, timedOut } = err as { exitCode?: unknown; timedOut?: unknown };
+      if (timedOut) throw new Error(NO_ANSWER, { cause: err });
+      if (exitCode !== RUNNER_KILLED) throw err;
       return { ...lost, runner_killed: true };
     }
     const output = parseRunnerOutput(stdout);

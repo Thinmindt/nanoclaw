@@ -31,6 +31,7 @@ import {
   MAX_PROJECT_FILE_BYTES,
   MAX_STILLS,
   MAX_VIDEO_BYTES,
+  NO_ANSWER,
   parseEntry,
   parseFps,
   parseGpu,
@@ -47,6 +48,7 @@ import { AnchoredDir } from './anchored-dir.js';
 import { DATA_DIR, GROUPS_DIR } from './config.js';
 import type { ContainerConfig } from './container-config.js';
 import { buildMounts } from './container-runner.js';
+import { log } from './log.js';
 import { endRestart, type PlaygroundRun, warnRestart } from './restart-warning.js';
 import type { AgentGroup, Session } from './types.js';
 
@@ -243,17 +245,22 @@ describe('sandboxArgs', () => {
 });
 
 describe('defaultRunner', () => {
+  it("returns the command's output", async () => {
+    await expect(defaultRunner('sh', ['-c', 'echo out'], 10_000)).resolves.toBe('out\n');
+  });
+
   it("carries the command's exit code when it fails", async () => {
     await expect(defaultRunner(process.execPath, ['-e', 'process.exit(137)'], 10_000)).rejects.toMatchObject({
       exitCode: 137,
     });
   });
 
-  it('carries no exit code when it stopped the command at its time limit', async () => {
-    await expect(defaultRunner(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], 200)).rejects.toMatchObject({
+  it('ends a command that ignores SIGTERM at its time limit, and says the limit ended it', async () => {
+    await expect(defaultRunner('sh', ['-c', "trap '' TERM; exec sleep 9"], 1000)).rejects.toMatchObject({
       exitCode: null,
+      timedOut: true,
     });
-  });
+  }, 6000); // 5 s past the limit; the command itself takes 9 s
 });
 
 describe('parseRunnerOutput', () => {
@@ -597,6 +604,57 @@ describe('runPlayground', () => {
     await expect(runPlayground(config, group, PROJECT, OPTS, { runner: async () => result() })).resolves.toMatchObject({
       exit: 0,
     });
+  });
+
+  describe('with the real defaultRunner and a stub docker', () => {
+    const stubDocker = (script: string) => {
+      const dockerBin = path.join(dir, 'docker');
+      fs.writeFileSync(dockerBin, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      // For the runs meant to reach their time limit.
+      const runner: Runner = (bin, args) => defaultRunner(bin, args, 1000);
+      return { cfg: { ...config, dockerBin }, runner };
+    };
+
+    it.each([
+      ['a run whose sandbox cannot be removed', OPTS, 'echo "permission denied" >&2; exit 1'],
+      ['a GPU run whose removal hangs', GPU_OPTS, 'exec sleep 9'],
+    ])(
+      'ends %s at the limit: the slot is back, the agent told, the sandbox logged',
+      async (_what, opts, rm) => {
+        const warned = vi.spyOn(log, 'warn').mockImplementation(() => undefined);
+        const { cfg, runner } = stubDocker(`if [ "$1" = rm ]; then ${rm}; fi\ntrap '' TERM; exec sleep 9`);
+        const run = runPlayground(cfg, group, PROJECT, opts, { runner, run: 'R1' });
+        await expect(run).rejects.toMatchObject({ message: NO_ANSWER });
+        expect(warned.mock.calls).toEqual([
+          [
+            'Could not remove a playground sandbox; it may still be running',
+            { container: 'nanoclaw-playground-r1', err: expect.any(Error) },
+          ],
+        ]);
+        const next = runPlayground(cfg, group, PROJECT, opts, { runner: async () => result() });
+        await expect(next).resolves.toMatchObject({ exit: 0 });
+      },
+      6000, // well before the stub's own end at 9 s
+    );
+
+    it.each([
+      ['printed too much', 'exec head -c 70000000 /dev/zero'],
+      ['was killed by something else', 'kill -9 $$'],
+    ])('does not blame the time limit for a docker client that %s', async (_what, script) => {
+      const { cfg } = stubDocker(`if [ "$1" = rm ]; then exit 0; fi\n${script}`);
+      await expect(runPlayground(cfg, group, PROJECT, OPTS)).rejects.toThrow(/^sandbox run failed: /);
+    });
+  });
+
+  it('logs nothing when --rm got to the sandbox of a failed run first', async () => {
+    const warned = vi.spyOn(log, 'warn');
+    for (const said of ['No such container: n', 'removal of container n is already in progress']) {
+      const runner: Runner = async (_bin, args) => {
+        throw new Error(args[0] === 'rm' ? `sandbox run failed: Error response from daemon: ${said}` : 'killed');
+      };
+      await expect(runPlayground(config, group, PROJECT, OPTS, { runner })).rejects.toThrow('killed');
+    }
+    expect(warned).not.toHaveBeenCalled();
   });
 
   it('starts no sandbox until the leftover sweep is done, so a run begun during it is not swept away', async () => {
