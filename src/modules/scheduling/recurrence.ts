@@ -36,8 +36,8 @@ export function scriptBackoffMinutes(fails: number): number {
   return Math.min(2 * 2 ** (fails - 1), SCRIPT_BACKOFF_CAP_MIN);
 }
 
-/** Host-written line in the series run log: a script-gated series auto-paused
- *  (no agent session exists to call append-log), or the effort a task's
+/** Host-written line in the series run log: a series auto-paused (no agent
+ *  session exists to call append-log), or the effort a task's
  *  container started at. Uses the shared appendRunLog helper (one writer
  *  format). The log sits in the container-writable group folder and
  *  appendRunLog can throw; neither the sweep nor a container start may fail
@@ -80,10 +80,12 @@ export async function handleRecurrence(inDb: InboundMailbox, session: Session): 
           status: 'paused',
         });
         const reason = err instanceof Error ? err.message : String(err);
+        // Commands first: `ncl tasks get` clips each line to 200 code points,
+        // and the reason has no fixed length.
         await appendHostTaskNote(
           session.agent_group_id,
           msg.seriesId,
-          `auto-paused: the schedule \`${msg.recurrence}\` cannot be read (${reason}) (host); fix it with \`ncl tasks update --id ${msg.seriesId} --recurrence "<cron>"\`, then \`ncl tasks resume ${msg.seriesId}\``,
+          `auto-paused: schedule cannot be read; \`ncl tasks update --id ${msg.seriesId} --recurrence "<cron>"\`, then \`ncl tasks resume ${msg.seriesId}\` (${reason})`,
         );
         log.error('Task series auto-paused: schedule cannot be read', {
           seriesId: msg.seriesId,

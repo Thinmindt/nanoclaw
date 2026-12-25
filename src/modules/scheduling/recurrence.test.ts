@@ -191,6 +191,10 @@ describe('handleRecurrence — a schedule that cannot be read', () => {
     expect(note).toContain('cannot be read');
     expect(note).toContain('ncl tasks update --id task-bad --recurrence');
     expect(note).toContain('ncl tasks resume task-bad');
+    // Both commands survive the 200-code-point clip of `ncl tasks get`, even
+    // with the longest task id (29).
+    const commands = note.slice(0, note.indexOf('ncl tasks resume task-bad') + 'ncl tasks resume task-bad'.length);
+    expect(Array.from(commands).length + 2 * (29 - 'task-bad'.length)).toBeLessThanOrEqual(200);
   });
 
   it('pauses a failed occurrence the same way', async () => {
