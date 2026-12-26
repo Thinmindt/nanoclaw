@@ -52,7 +52,9 @@ run's memory and CPUs, the last 4000 characters of output, the frame count, and 
 video, the stills and the other files. The script asks the kernel to kill it first at the memory
 cap (`oom_score_adj`), so the runner lives on, reads the cgroup's `memory.events` and the message says
 "ran out of memory at the 8 GB cap", with what the script saved. If the kernel still kills the runner
-with it, the message says so, with the run's size and no output.
+with it, the message says so, with the run's size and no output. If the runner has not finished 180 seconds
+after the time limit (a script can freeze it), the host removes the sandbox, and the message says its output
+is lost.
 
 The script saves frames in `/out` as `frame-0001.png`, `frame-0002.png`, and so on, as many as it
 likes. As each one lands (once a later-numbered frame exists, so a frame still being written is never
