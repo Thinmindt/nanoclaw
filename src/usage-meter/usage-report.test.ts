@@ -192,7 +192,7 @@ describe('usage meter, /usage reply', () => {
 
   it('throws, and leaves no temp file, when the write fails', () => {
     fs.mkdirSync(path.join(outDir, METER_FILE));
-    expect(() => run(FIXTURE)).toThrow();
+    expect(() => writeReading(outDir, readingFromUsageReport(FIXTURE, NOW))).toThrow();
     expect(fs.readdirSync(outDir)).toEqual([METER_FILE]);
   });
 });
