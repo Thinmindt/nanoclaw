@@ -69,7 +69,7 @@ fork-only skill folders.
 | Skill | Fork change | Pull requests | Check |
 |-------|-------------|---------------|-------|
 | `add-codex` | Web search, apps, plugins, browser and computer use off; feature switches pinned; re-sign-in in place; login plan claim; steering; smoke test | #23, #25, #27, #28, #29, #34, #36, #54, #71 | `test -e .claude/skills/add-codex/payload/container/agent-runner/src/providers/codex-requirements.toml` |
-| `add-discord` | One bot per agent group; approval cards through the asking seat's bot; trunk keeps upstream's gateway test | #21, #42, #71 | `grep -qF DISCORD_INSTANCES .claude/skills/add-discord/SKILL.md` |
+| `add-discord` | One bot per agent group; approval cards through the asking seat's bot; its `channels` branch carries the boot check's time limit and test | #21, #42, #71 | `grep -qF DISCORD_INSTANCES .claude/skills/add-discord/SKILL.md` |
 | `add-onecli` | Temp-file cleanup logs instead of throwing; ChatGPT login refresh notes; admin key sent; provider credential record | #23, #26, #28, #34, #49, #71 | `grep -qF "keeps a good publish when removing the temporary file fails" .claude/skills/add-onecli/payload/src/gateway-providers/onecli-files.test.ts` |
 | `add-clidash` | Reads `inbound.db` from the host-only `.inbound` folder | #41 | `grep -qF "'.inbound'" .claude/skills/add-clidash/add/tools/clidash/activity.js` |
 | `add-dashboard` | Same move | #41 | `grep -qF "'.inbound'" .claude/skills/add-dashboard/resources/dashboard-pusher.ts` |

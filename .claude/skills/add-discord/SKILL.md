@@ -24,11 +24,9 @@ Fetch the `channels` branch and copy the Discord adapter and its tests into
 src/channels/discord.ts
 src/channels/discord.test.ts
 src/channels/discord-registration.test.ts
+src/channels/discord-credential-check.test.ts
+src/channels/discord-gateway.test.ts
 ```
-
-This fork's `channels` branch does not carry upstream's gateway test, so the
-fork keeps `src/channels/discord-gateway.test.ts` in trunk instead of copying
-it; step 5 runs it.
 
 Every install path copies from the first remote that carries `channels`,
 origin first, so a fork that carries its own `channels` branch (for example,
@@ -89,13 +87,13 @@ Pinned to an exact version — the supply-chain policy rejects ranges and `lates
 ### 5. Build and validate
 
 Build first: it guards the typed `createChatSdkBridge(...)` core call and proves
-the dependency is installed. Then run the two tests.
+the dependency is installed. Then run the three tests.
 
 ```nc:run effect:build
 pnpm run build
 ```
 ```nc:run effect:test
-pnpm exec vitest run src/channels/discord-registration.test.ts src/channels/discord-gateway.test.ts
+pnpm exec vitest run src/channels/discord-registration.test.ts src/channels/discord-credential-check.test.ts src/channels/discord-gateway.test.ts
 ```
 
 `discord-registration.test.ts` imports the real channel barrel and asserts the
@@ -103,6 +101,10 @@ registry contains `discord`. It goes red if the import line is deleted or drifts
 if the barrel fails to evaluate, or if `@chat-adapter/discord` isn't installed
 (the import throws) — so it also covers the dependency from step 4. End-to-end
 delivery against a real server is verified manually once the service runs.
+
+`discord-credential-check.test.ts` runs a bot's setup against a stubbed Discord
+and a fake bridge. It goes red when a Discord that never answers, or an error
+other than a refusal, keeps a bot from starting.
 
 `discord-gateway.test.ts` feeds the installed adapter a server message that
 @mentions the bot, with the in-place change discord.js makes to it, and asserts
@@ -238,7 +240,8 @@ DISCORD_PUBLIC_KEY_ARCHITECT=<verify_key>
 Restart (`bash setup/lib/restart.sh`). Each bot starts on its own: a bot missing a
 value is skipped with `Discord bot credentials incomplete, skipping` naming its
 instance, and a value Discord rejects logs `Failed to start channel adapter` for
-that instance only; the other bots run either way. `setup/verify.ts` reports each
+that instance only; the other bots run either way. A bot that gets no answer from
+Discord within 5 seconds starts unchecked, with a warning naming it. `setup/verify.ts` reports each
 named bot as `configured` or `incomplete`.
 
 A room is reached through a bot by its own messaging-group row on that bot's
