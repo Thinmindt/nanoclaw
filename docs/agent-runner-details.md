@@ -661,7 +661,9 @@ structure in content. One schema — `LINK_ACTION_SCHEMA` in
 `container/agent-runner/src/mcp-tools/interactive.ts` — is both advertised in
 the tool's `inputSchema` and compiled once as the validator the handler runs, so
 invalid actions are filtered out before the row is written and the reported
-dropped count matches what was stored. Every link action needs a non-empty
+dropped count matches what was stored. A value of the wrong type never gets
+that far: the server's type check (`server.ts`, same folder) refuses the call
+and names the field. Every link action needs a non-empty
 `label` and a `url` that is a web link — `http://` or `https://`, with a host.
 Those are the only schemes every adapter can render as a button, and the agent
 does not pick the channel, so the tool promises no more than that: `#`,
@@ -704,7 +706,7 @@ Edit a previously sent message.
 {
   name: 'edit_message',
   params: {
-    messageId: string,     // integer ID as shown to the agent
+    messageId: number,     // integer ID as shown to the agent
     text: string,          // new content
   }
 }
@@ -720,7 +722,7 @@ Add an emoji reaction to a message.
 {
   name: 'add_reaction',
   params: {
-    messageId: string,     // integer ID as shown to the agent
+    messageId: number,     // integer ID as shown to the agent
     emoji: string,         // emoji name (e.g., 'thumbs_up')
   }
 }
