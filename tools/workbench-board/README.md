@@ -53,8 +53,13 @@ is wrong and has no button. A request that is not a page load (its `Sec-Fetch-De
 `document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
 out of the store.
 
-The page's button fades in over a second, takes no tap until it has (the server times a tap when it arrives,
-and one held up on its way would pass that check), and posts a form holding only a token. The token is bound
+Above the page's button is a box to tick. The button is hidden, its space kept, until the box is ticked; it
+then fades in over a second and takes no tap until it has. So repeated taps on a link that was where the
+button lands hit nothing, and a quick run of taps down the screen ticks the box at most. That second is the
+page's own: the server checks that the box was ticked, not when. A slow run of taps down the screen, a second
+or more apart, can still tick the box and then hit the button.
+
+The form posts a token and the tick. The token is bound
 to the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
 forgets them. Once its body has ended or passed 4 KiB, a POST spends the token named by the first `token`
 field in its first 4 KiB, if the server holds it, whatever happens after. A POST whose first 4 KiB has no
@@ -64,6 +69,7 @@ refused when:
 
 - its token is missing, unknown, already used, expired, dropped from the store, or from before a restart;
 - its body is over 4 KiB;
+- the box was not ticked;
 - it comes less than 1 s after the page was rendered;
 - `Sec-Fetch-Site` is present and not `same-origin`, or `Sec-Fetch-User` is not `?1`;
 - `Origin` is not exactly `https://<BOARD_HOST>`;

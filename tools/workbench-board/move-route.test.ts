@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, type Reply, TAP, fixture, item, move, startBoard, tokenOf, write } from './harness.js';
+import { type Board, HOST, type Reply, TAP, fixture, item, move, startBoard, ticked, tokenOf, write } from './harness.js';
 import { DAILY_MOVE_CAP, TITLE_CAP, TOKEN_LIFE_MS, TOKEN_STORE } from './move.js';
 import { localIsoTime } from './plants.js';
 
@@ -60,7 +60,7 @@ function recorded(): string {
 const confirm = (id = 'alpha-1', to = 'In review') =>
   board.send('GET', `/move?item=${id}&to=${encodeURIComponent(to)}`);
 const post = (token: string, headers: Record<string, string> = TAP, extra = '') =>
-  board.send('POST', '/move', headers, `token=${token}${extra}`);
+  board.send('POST', '/move', headers, `${ticked(token)}${extra}`);
 
 /** A refusal: not 2xx, a page saying so, nothing recorded changed, and the reason in the log line. */
 async function expectRefused(send: () => Promise<Reply>, reason: string): Promise<Reply> {
@@ -216,14 +216,16 @@ describe('the confirm page', () => {
     expect(reply.body).not.toContain('<form');
   });
 
-  it('posts a form whose only field is the token, on a button that fades in over a second and takes no tap till then', async () => {
+  it('posts the token and a tick box; the button shows only once it is ticked, then takes no tap for a second', async () => {
     const page = (await confirm()).body;
     const form = /<form method="post" action="\/move">(.*?)<\/form>/.exec(page)![1];
-    expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token']);
-    expect(form).toContain('<button class="confirm" type="submit">');
+    expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token', 'tick']);
+    // The style below reaches the button from the box before it.
+    expect(form).toMatch(/<input class="tick" type="checkbox"[^>]*>.*<button class="confirm" type="submit">/);
     expect(page).toContain('<link rel="stylesheet" href="/board.css">');
     const css = fs.readFileSync(path.join(import.meta.dirname, 'board.css'), 'utf8');
-    expect(css).toMatch(/\.confirm \{[^}]*animation:\s*fade-in 1s,\s*arm 1s;/);
+    expect(css).toMatch(/\n\.confirm \{[^}]*visibility: hidden;/);
+    expect(css).toMatch(/\.tick:checked ~ \.confirm \{\s*visibility: visible;\s*animation:\s*fade-in 1s,\s*arm 1s;/);
     expect(css).toMatch(/@keyframes arm \{\s*from,\s*to \{\s*pointer-events: none;\s*\}\s*\}/);
   });
 
@@ -316,6 +318,13 @@ describe('a refused move', () => {
     const onTime = tokenOf((await confirm()).body);
     board.clock.now += 1000;
     expect((await post(onTime)).status).toBe(200);
+  });
+
+  it('refuses a POST without the tick, and spends its token', async () => {
+    const token = tokenOf((await confirm()).body);
+    board.clock.now += 1000;
+    await expectRefused(() => board.send('POST', '/move', TAP, `token=${token}`), 'not ticked');
+    await expectRefused(() => post(token), 'token already used');
   });
 
   it('refuses a Sec-Fetch-Site that is present and not same-origin, and takes one that is absent', async () => {

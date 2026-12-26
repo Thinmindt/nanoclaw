@@ -4,7 +4,7 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, tokenOf, write } from './harness.js';
+import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, ticked, tokenOf, write } from './harness.js';
 import { readSettings } from './server.js';
 
 let root: string;
@@ -55,10 +55,10 @@ describe('workbench board server', () => {
     const wall = await startBoard({ workbench, exports, now: undefined });
     try {
       const early = tokenOf((await wall.send('GET', '/move?item=alpha-1&to=Done')).body);
-      expect((await wall.send('POST', '/move', TAP, `token=${early}`)).status).toBe(425);
+      expect((await wall.send('POST', '/move', TAP, ticked(early))).status).toBe(425);
       const late = tokenOf((await wall.send('GET', '/move?item=alpha-1&to=Done')).body);
       vi.setSystemTime(Date.now() + 1000);
-      expect((await wall.send('POST', '/move', TAP, `token=${late}`)).status).toBe(200);
+      expect((await wall.send('POST', '/move', TAP, ticked(late))).status).toBe(200);
     } finally {
       vi.useRealTimers();
       await wall.close();

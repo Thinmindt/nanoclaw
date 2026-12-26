@@ -22,7 +22,7 @@ export const TOKEN_LIFE_MS = 10 * 60 * 1000;
 export const TOKEN_STORE = 16;
 /** Recorded moves a day, by the host's local clock. */
 export const DAILY_MOVE_CAP = 20;
-/** A POST's body holds one token; anything over this is refused, read no further. */
+/** A POST's body holds one token and the tick; anything over this is refused, read no further. */
 export const MOVE_BODY_CAP = 4 * 1024;
 
 /** Control and bidirectional-formatting characters: they could make a title read as something else. */
@@ -185,7 +185,7 @@ function page(title: string, body: string): string {
   );
 }
 
-/** Top to bottom: the target, the current state, the id, the title; then the button. */
+/** Top to bottom: the target, the current state, the id, the title; then the box, and the button it shows. */
 export function renderConfirm(plan: Plan, token: string): string {
   const approval =
     plan.to === 'Agreed' || plan.to === 'ToDo' ? ' <span class="approval">This move is an approval.</span>' : '';
@@ -197,6 +197,8 @@ export function renderConfirm(plan: Plan, token: string): string {
       `<h1>${escapeHtml(plan.title)}</h1>` +
       '<form method="post" action="/move">' +
       `<input type="hidden" name="token" value="${escapeHtml(token)}">` +
+      '<input class="tick" type="checkbox" id="tick" name="tick">' +
+      '<label for="tick">This is the move I want</label>' +
       '<button class="confirm" type="submit">Confirm the move</button></form>',
   );
 }
