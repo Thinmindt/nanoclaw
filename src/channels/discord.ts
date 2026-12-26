@@ -139,16 +139,29 @@ export function checkApplicationRecord(
   return { ok: true, checked: true };
 }
 
-async function verifyDiscordCredentials(creds: DiscordCredentials, instanceKey: string): Promise<void> {
+/** How long one bot's start waits for Discord's answer. Bots start one after another, so the waits add up. */
+const CREDENTIAL_CHECK_TIMEOUT_MS = 5_000;
+
+async function verifyDiscordCredentials(
+  creds: DiscordCredentials,
+  instanceKey: string,
+  timeoutMs: number,
+): Promise<void> {
   let res: Response;
   try {
     res = await fetch('https://discord.com/api/v10/oauth2/applications/@me', {
       headers: { Authorization: `Bot ${creds.botToken}` },
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    // eslint-disable-next-line no-catch-all/no-catch-all -- no answer says nothing about the values, so the bot starts
   } catch (err) {
-    // fetch rejects with a TypeError when Discord cannot be reached at all.
-    if (!(err instanceof TypeError)) throw err;
-    log.warn('Discord credential check could not reach Discord, starting unchecked', { instance: instanceKey, err });
+    // Name and code only: Node's error for a malformed header quotes the token.
+    const { name, code, cause } = err as Error & { code?: unknown; cause?: { code?: unknown } };
+    log.warn('Discord credential check did not complete, starting unchecked', {
+      instance: instanceKey,
+      error: name,
+      code: code ?? cause?.code,
+    });
     return;
   }
   const record =
@@ -177,6 +190,8 @@ export interface DiscordBridgeOptions {
    * default instance, keyed by channelType.
    */
   instanceKey?: string;
+  /** Limit on the credential check at setup; past it the bot starts unchecked. */
+  credentialCheckTimeoutMs?: number;
 }
 
 /**
@@ -227,7 +242,11 @@ export function createDiscordBridge(options: DiscordBridgeOptions = {}): Channel
   return {
     ...bridge,
     async setup(hostConfig: ChannelSetup) {
-      await verifyDiscordCredentials(creds, instanceKey);
+      await verifyDiscordCredentials(
+        creds,
+        instanceKey,
+        options.credentialCheckTimeoutMs ?? CREDENTIAL_CHECK_TIMEOUT_MS,
+      );
       return bridge.setup(hostConfig);
     },
   };
