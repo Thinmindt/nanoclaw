@@ -23,6 +23,7 @@ vi.mock('../../container-runner.js', () => ({
 const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-cli-tasks`;
 
 import { initTestDb, closeDb, runMigrations, createAgentGroup } from '../../db/index.js';
+import { ensureContainerConfig, updateContainerConfigScalars } from '../../db/container-configs.js';
 import {
   createSession,
   findSessionByAgentGroup,
@@ -39,6 +40,7 @@ import type { CallerContext } from '../frame.js';
 import { getAgentMailbox } from '../../mailbox/index.js';
 import { SUPERSEDED_TASK_CONTENT } from '../../mailbox/sqlite/tasks.js';
 import { handleRecurrence } from '../../modules/scheduling/recurrence.js';
+import { nextCronRun } from '../../modules/scheduling/create.js';
 import './tasks.js';
 import '../commands/index.js'; // registers tasks-help for the help-topic test
 
@@ -278,6 +280,91 @@ describe('tasks CLI resource', () => {
       expect(text).toContain('wakeAgent');
       expect(text).toContain('Frequency limit');
     }
+  });
+
+  it('update --recurrence moves the next run onto the new schedule', async () => {
+    const created = await dispatch(
+      { id: 'c', command: 'tasks-create', args: { prompt: 'x', name: 'weekly', recurrence: '0 9 * * 1' } },
+      agentCtx(),
+    );
+    expect(created.ok).toBe(true);
+    if (!created.ok) return;
+    const { series_id } = created.data as { series_id: string };
+    const nextRun = async () => {
+      const got = await dispatch({ id: 'g', command: 'tasks-get', args: { id: series_id } }, agentCtx());
+      if (!got.ok) throw new Error('tasks-get failed');
+      return new Date((got.data as { process_after: string }).process_after);
+    };
+    expect((await nextRun()).getUTCDay()).toBe(1);
+
+    await dispatch({ id: 'u', command: 'tasks-update', args: { id: series_id, recurrence: '0 9 * * 5' } }, agentCtx());
+    expect((await nextRun()).toISOString()).toBe(nextCronRun('0 9 * * 5'));
+
+    await dispatch(
+      {
+        id: 'u2',
+        command: 'tasks-update',
+        args: { id: series_id, recurrence: '0 9 * * 1', process_after: '2999-01-01T00:00:00Z' },
+      },
+      agentCtx(),
+    );
+    expect((await nextRun()).toISOString()).toBe('2999-01-01T00:00:00.000Z');
+
+    await dispatch({ id: 'u3', command: 'tasks-update', args: { id: series_id, recurrence: '0 9 * * 1' } }, agentCtx());
+    expect((await nextRun()).toISOString()).toBe('2999-01-01T00:00:00.000Z');
+  });
+
+  it("a changed schedule's next run is in the group's own time zone; clearing the schedule keeps it", async () => {
+    await ensureContainerConfig('ag-1');
+    await updateContainerConfigScalars('ag-1', { timezone: 'Asia/Kolkata' });
+    const created = await dispatch(
+      { id: 'c', command: 'tasks-create', args: { prompt: 'x', recurrence: '0 9 * * 1' } },
+      agentCtx(),
+    );
+    if (!created.ok) throw new Error('tasks-create failed');
+    const { series_id } = created.data as { series_id: string };
+    const update = (recurrence: string) =>
+      dispatch({ id: 'u', command: 'tasks-update', args: { id: series_id, recurrence } }, agentCtx());
+    const get = () => dispatch({ id: 'g', command: 'tasks-get', args: { id: series_id } }, agentCtx());
+
+    expect(await update('0 10 * * 5')).toMatchObject({ ok: true });
+    const moved = await get();
+    // 10:00 in Kolkata (UTC+5:30, no daylight saving) is 04:30 UTC.
+    expect(moved).toMatchObject({ data: { process_after: expect.stringContaining('T04:30:00') } });
+
+    // Sending the same schedule again is accepted, as is clearing it.
+    expect(await update('0 10 * * 5')).toMatchObject({ ok: true });
+    expect(await update('none')).toMatchObject({ ok: true });
+    const { process_after } = (moved as { data: { process_after: string } }).data;
+    expect(await get()).toMatchObject({ data: { recurrence: null, process_after } });
+  });
+
+  it('create and update refuse an oversized wildcard list and write nothing (GHSA-r9w7-75q6-r884)', async () => {
+    // In the day-of-week field, so the task still runs once a day and the frequency limit lets it through.
+    const crafted = `0 9 * * ${'*,'.repeat(65_000)}*`;
+    const refusal = 'invalid --recurrence: Invalid cron expression, too long, expected at most 1024 characters';
+
+    const create = await dispatch(
+      { id: 'c', command: 'tasks-create', args: { prompt: 'x', name: 'crafted', recurrence: crafted } },
+      agentCtx(),
+    );
+    expect(create).toMatchObject({ ok: false, error: { message: refusal } });
+    expect((await getSessionsByAgentGroup('ag-1')).map((s) => s.id)).toEqual(['chat-1']);
+
+    const good = await dispatch(
+      { id: 'c2', command: 'tasks-create', args: { prompt: 'x', name: 'good', recurrence: '0 9 * * 1' } },
+      agentCtx(),
+    );
+    if (!good.ok) throw new Error('tasks-create failed');
+    const { series_id } = good.data as { series_id: string };
+    const get = () => dispatch({ id: 'g', command: 'tasks-get', args: { id: series_id } }, agentCtx());
+    const before = await get();
+    const update = await dispatch(
+      { id: 'u', command: 'tasks-update', args: { id: series_id, recurrence: crafted } },
+      agentCtx(),
+    );
+    expect(update).toMatchObject({ ok: false, error: { message: refusal } });
+    expect(await get()).toEqual(before);
   });
 
   it('agent-shared lookup skips the task system session', async () => {

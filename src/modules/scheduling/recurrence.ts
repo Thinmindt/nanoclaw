@@ -36,8 +36,8 @@ export function scriptBackoffMinutes(fails: number): number {
   return Math.min(2 * 2 ** (fails - 1), SCRIPT_BACKOFF_CAP_MIN);
 }
 
-/** Host-written line in the series run log: a script-gated series auto-paused
- *  (no agent session exists to call append-log), or the effort a task's
+/** Host-written line in the series run log: a series auto-paused (no agent
+ *  session exists to call append-log), or the effort a task's
  *  container started at. Uses the shared appendRunLog helper (one writer
  *  format). The log sits in the container-writable group folder and
  *  appendRunLog can throw; neither the sweep nor a container start may fail
@@ -63,9 +63,38 @@ export async function handleRecurrence(inDb: InboundMailbox, session: Session): 
       // (src/v1/task-scheduler.ts:20-49); without it, a task written "0 9 * * *"
       // by an agent running in a user's local TZ fires at 09:00 UTC instead of
       // 09:00 user-local.
-      const interval = CronExpressionParser.parse(msg.recurrence, { tz });
-      const cronNext = interval.next().toDate();
       const newId = `task-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      let cronNext: Date;
+      try {
+        cronNext = CronExpressionParser.parse(msg.recurrence, { tz }).next().toDate();
+      } catch (err) {
+        // A schedule that cannot produce a next run would fail again on every
+        // sweep. Re-arm PAUSED so the series stays listed and
+        // `ncl tasks update --recurrence` can repair it in place.
+        await inDb.armNextTask(msg.id, {
+          id: newId,
+          seriesId: msg.seriesId,
+          processAfter: new Date().toISOString(),
+          recurrence: msg.recurrence,
+          content: msg.content,
+          status: 'paused',
+        });
+        const reason = err instanceof Error ? err.message : String(err);
+        // Commands first: `ncl tasks get` clips each line to 200 code points,
+        // and the reason has no fixed length.
+        await appendHostTaskNote(
+          session.agent_group_id,
+          msg.seriesId,
+          `auto-paused: schedule cannot be read; \`ncl tasks update --id ${msg.seriesId} --recurrence "<cron>"\`, then \`ncl tasks resume ${msg.seriesId}\` (${reason})`,
+        );
+        log.error('Task series auto-paused: schedule cannot be read', {
+          seriesId: msg.seriesId,
+          recurrence: msg.recurrence,
+          sessionId: session.id,
+          err,
+        });
+        continue;
+      }
 
       const scriptFails = inDb.trailingFailedRuns(msg.seriesId);
 

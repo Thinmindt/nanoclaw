@@ -69,6 +69,9 @@ ncl tasks delete <task-id> --group <agent-group-id>
 `cancel` stops the live task but keeps its history. `delete` permanently removes
 the whole task series and its history.
 
+Changing a task's `--recurrence` moves its next run to the new schedule's next
+time, unless the same command sets `--process-after`.
+
 To test a task immediately without changing its schedule:
 
 ```bash
@@ -257,6 +260,13 @@ own group is filled in.
 
 A valid `wakeAgent: false` decision is a successful run. It does not trigger
 failure backoff.
+
+### Schedules that cannot be read
+
+A stored schedule that the cron parser refuses, for example after an update that
+made it stricter, pauses the task once its current run ends. The run log gets one
+line with the reason and the two commands that repair it: `ncl tasks update` with
+a new `--recurrence`, then `ncl tasks resume`.
 
 ## Template tasks
 
