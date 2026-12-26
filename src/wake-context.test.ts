@@ -32,7 +32,7 @@ import {
   type WakeContextInput,
 } from './wake-context.js';
 
-const TEST_DIR = '/tmp/nanoclaw-test-wake-context';
+const TEST_DIR = `${process.env.TEST_TMP}/nanoclaw-test-wake-context`;
 
 vi.mock('./container-runner.js', () => ({
   wakeContainer: vi.fn().mockResolvedValue(true),
@@ -56,7 +56,7 @@ vi.mock('./modules/cross-session-context/index.js', async () => {
 });
 vi.mock('./config.js', async () => ({
   ...(await vi.importActual<object>('./config.js')),
-  DATA_DIR: '/tmp/nanoclaw-test-wake-context',
+  DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-wake-context`,
 }));
 
 type Provider = (input: WakeContextInput) => Promise<ContextBlock[]>;
