@@ -25,8 +25,12 @@ export const DAILY_MOVE_CAP = 20;
 /** A POST's body holds one token and the tick; anything over this is refused, read no further. */
 export const MOVE_BODY_CAP = 4 * 1024;
 
-/** Control and bidirectional-formatting characters: they could make a title read as something else. */
-const HIDDEN = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+/**
+ * What a title loses, since it could make it read as something else: all but letters, accents, numbers,
+ * punctuation, symbols and plain spaces; then what Unicode calls default ignorable, and U+2800, a symbol
+ * that shows as a blank.
+ */
+const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 export function cleanTitle(title: string): string {
   return Array.from(title.replace(HIDDEN, '')).slice(0, TITLE_CAP).join('');
@@ -60,7 +64,9 @@ export function planMove(query: URLSearchParams, find: (id: string) => Found[]):
   if ('fault' in read) return { problem: `${item} can't be read: ${read.fault}.` };
   if (!isState(to)) return { problem: 'That is not a state.' };
   if (to === read.state) return { problem: `${item} is already ${to}.` };
-  return { item, from: read.state, to, title: cleanTitle(read.title), sha256: sha256(file.bytes) };
+  const title = cleanTitle(read.title);
+  if (title.trim() === '') return { problem: `${item} has no readable title.` };
+  return { item, from: read.state, to, title, sha256: sha256(file.bytes) };
 }
 
 interface Held {

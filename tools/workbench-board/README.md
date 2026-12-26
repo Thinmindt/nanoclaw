@@ -47,9 +47,10 @@ A card's link in the PM's site, `/move?item=<id>&to=<state>` with `target="_top"
 in place of the board. The page shows the state the item moves to (and, for Agreed or ToDo, that the move
 is an approval), its current state, its id and its title, all read by the host from
 `projects/<project>/items/<id>.md`. The id must match `^[a-z0-9-]+-[0-9]+$` and name exactly one item file
-of at most 256 KiB; the target must be one of the workbench states and not the current one. The title has
-control and bidirectional characters stripped and is cut at 120 characters. Otherwise the page says what
-is wrong and has no button. A request that is not a page load (its `Sec-Fetch-Dest` present and not
+of at most 256 KiB; the target must be one of the workbench states and not the current one. The title keeps
+letters, accents, numbers, punctuation, symbols and plain spaces, minus what Unicode calls default ignorable
+(zero-width characters, for one) and the blank U+2800; it is cut at 120 characters, and something must be
+left to read. Otherwise the page says what is wrong and has no button. A request that is not a page load (its `Sec-Fetch-Dest` present and not
 `document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
 out of the store.
 

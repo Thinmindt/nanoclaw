@@ -9,7 +9,19 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, type Reply, TAP, fixture, item, move, startBoard, ticked, tokenOf, write } from './harness.js';
+import {
+  type Board,
+  HOST,
+  type Reply,
+  TAP,
+  fixture,
+  item,
+  move,
+  startBoard,
+  ticked,
+  tokenOf,
+  write,
+} from './harness.js';
 import { DAILY_MOVE_CAP, TITLE_CAP, TOKEN_LIFE_MS, TOKEN_STORE } from './move.js';
 import { localIsoTime } from './plants.js';
 
@@ -97,11 +109,14 @@ describe('the confirm page', () => {
     }
   });
 
-  it('escapes the title, strips control and bidi characters, and cuts it', async () => {
+  it('escapes the title, strips characters that show nothing, and cuts it', async () => {
     const titles = {
       '<script>alert(1)</script>': '&#60;script&#62;alert(1)&#60;/script&#62;',
       '<img src=x onerror=alert(1)>': '&#60;img src=x onerror=alert(1)&#62;',
       'safe\u202Eexe.txt\u0007': 'safeexe.txt',
+      'a\u200Bb\uFEFFc\u00ADd\u3164e\u2800f': 'abcdef',
+      'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5': 'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5',
+      'Move the gateway \u2699': 'Move the gateway \u2699',
       ['x'.repeat(TITLE_CAP + 5)]: 'x'.repeat(TITLE_CAP),
     };
     for (const [title, shown] of Object.entries(titles)) {
@@ -117,6 +132,7 @@ describe('the confirm page', () => {
     write(path.join(root, 'outside.md'), item('Gap', 'Outside'));
     fs.symlinkSync(path.join(root, 'outside.md'), path.join(workbench, 'projects', 'beta', 'items', 'beta-3.md'));
     write(path.join(workbench, 'projects', 'beta', 'items', 'beta-4.md'), item('Gap', 'Fine'));
+    write(path.join(workbench, 'projects', 'beta', 'items', 'beta-5.md'), item('Gap', '\u200B \u2800'));
     // Entries the lookup passes over: a file, a linked project, a linked items folder, a project with no items yet.
     write(path.join(workbench, 'projects', 'README.md'), 'a file among the projects');
     fs.symlinkSync(path.join(workbench, 'projects', 'beta'), path.join(workbench, 'projects', 'linked'));
@@ -136,6 +152,7 @@ describe('the confirm page', () => {
       '/move?item=beta-3&to=Done': 'a link',
       '/move?item=beta-4&to=Someday': 'not a state',
       '/move?item=beta-4&to=Gap': 'already Gap',
+      '/move?item=beta-5&to=Done': 'beta-5 has no readable title',
     };
     for (const [rawPath, problem] of Object.entries(cases)) {
       const reply = await board.send('GET', rawPath);
