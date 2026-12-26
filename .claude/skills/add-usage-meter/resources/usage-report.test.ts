@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { METER_FILE, writeReading } from './meter.js';
 import { readingFromUsageReport } from './usage-report.js';
@@ -178,5 +178,21 @@ describe('usage meter, /usage reply', () => {
   ])('takes its own time as unavailable_since over %s', (_name, before) => {
     before();
     expect(run('').unavailable_since).toBe(AT);
+  });
+
+  it('writes each run through its own temp file in the same folder', () => {
+    const rename = vi.spyOn(fs, 'renameSync');
+    run(FIXTURE);
+    run(FIXTURE);
+    const [first, second] = rename.mock.calls.map(([from]) => String(from));
+    rename.mockRestore();
+    expect(first).not.toBe(second);
+    expect([path.dirname(first), path.dirname(second)]).toEqual([outDir, outDir]);
+  });
+
+  it('throws, and leaves no temp file, when the write fails', () => {
+    fs.mkdirSync(path.join(outDir, METER_FILE));
+    expect(() => writeReading(outDir, readingFromUsageReport(FIXTURE, NOW))).toThrow();
+    expect(fs.readdirSync(outDir)).toEqual([METER_FILE]);
   });
 });
