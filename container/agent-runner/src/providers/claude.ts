@@ -19,7 +19,7 @@ import {
 } from './claude-config.js';
 // Transcript archiving and rotation are this provider's own concern: both
 // read the SDK's on-disk .jsonl, which no other provider has.
-import { archiveClaudeTranscript, rotateClaudeContinuation } from './claude-history.js';
+import { archiveClaudeTranscript, archiveEachTurn, rotateClaudeContinuation } from './claude-history.js';
 import { registerProvider } from './provider-registry.js';
 import type { AgentProvider, AgentQuery, ProviderEvent, ProviderOptions, QueryInput } from './types.js';
 
@@ -277,8 +277,9 @@ export class ClaudeProvider implements AgentProvider {
   }
 
   /**
-   * Pre-resume maintenance: drop a transcript too large or too old to
-   * cold-resume within the host's idle ceiling (see claude-history.ts).
+   * Pre-resume maintenance: archive the session as the last runner left it,
+   * then drop a transcript too large or too old to cold-resume within the
+   * host's idle ceiling (see claude-history.ts).
    */
   maybeRotateContinuation(continuation: string, _cwd: string): string | null {
     return rotateClaudeContinuation({ continuation, assistantName: this.assistantName, log }, REAL_CLOCK);
@@ -514,7 +515,7 @@ export class ClaudeProvider implements AgentProvider {
         unanswered.push(stream.push(msg));
       },
       end: () => stream.end(),
-      events: translateEvents(),
+      events: archiveEachTurn(translateEvents(), { assistantName: this.assistantName, log }, REAL_CLOCK),
       abort: () => {
         aborted = true;
         stream.end();

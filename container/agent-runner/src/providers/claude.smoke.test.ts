@@ -8,7 +8,7 @@
  * CLAUDE_SMOKE_CONTROL=1 runs the same file against a runner from before the
  * change, which still hands extra mounts to the CLI as added directories.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it, spyOn } from 'bun:test';
 import type { Database } from 'bun:sqlite';
 import { execFileSync } from 'child_process';
 import fs from 'fs';
@@ -338,6 +338,9 @@ async function leaveRunning(step: (typeof script)[number]): Promise<Array<number
   }
 }
 
+/** The CLI's own transcript of a session. */
+const transcriptPath = (home: string, sessionId: string) =>
+  path.join(home, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), `${sessionId}.jsonl`);
 const loaded = (bodies: string[], marker: string) => bodies.some((b) => b.includes(marker));
 const occurrences = (body: string, marker: string) => body.split(marker).length - 1;
 /** The first request carrying `prompt` as user text. */
@@ -477,6 +480,8 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     const after = requestFor(bodies, 'AFTER_COMPACT');
     expect(after.includes('FIRST_PROMPT')).toBe(false);
     expect(occurrences(after, MEMORY_MARKER)).toBe(1);
+    // The flag the conversation archive leaves summaries out by.
+    expect(fs.readFileSync(transcriptPath(home, first.continuation!), 'utf-8')).toContain('"isCompactSummary":true');
   }, 180_000);
 
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {
@@ -492,6 +497,58 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     expect([loaded(folded.requests, 'FOLDED_PROMPT'), folded.answeredInputs]).toEqual([true, 2]);
     const alone = await firstResultOfSlowTurn(false);
     expect(alone.answeredInputs).toBeUndefined();
+  }, 120_000);
+
+  // The conversation archive reads the CLI's own transcript format. A CLI that
+  // records a mid-turn message or its queue another way fails here.
+  it('archives a message sent mid-turn by the end of the turn, and names one the archive lacks', async () => {
+    const home = newSeat();
+    const conversations = process.env.NANOCLAW_CONVERSATIONS_DIR!;
+    fs.rmSync(conversations, { recursive: true, force: true });
+    const archived = () => {
+      const files = fs.readdirSync(conversations);
+      expect(files).toHaveLength(1);
+      return fs.readFileSync(path.join(conversations, files[0]), 'utf-8');
+    };
+    const early = '<message id="1" sender="A">EARLY</message>';
+    const midTurn = '<message id="2" sender="A">MID_TURN</message>';
+    requests = [];
+    script = [{ name: 'Bash', input: { command: 'sleep 3', description: 'wait' } }];
+    const previousHome = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = home;
+    const errors = spyOn(console, 'error');
+    const provider = seatProvider(home);
+    const query = provider.query({ prompt: early, cwd });
+    try {
+      let continuation = '';
+      let pushed = false;
+      for await (const event of query.events) {
+        if (event.type === 'init') continuation = event.continuation;
+        if (!pushed && loaded(requests, 'EARLY')) {
+          query.push(midTurn);
+          pushed = true;
+        }
+        if (event.type === 'running_work' && event.count === 0) break; // the first event after the result
+      }
+      expect(archived()).toContain(`**User**: ${early}\n\n**User**: ${midTurn}\n\n**Assistant**: done`);
+
+      const transcript = transcriptPath(home, continuation);
+      const lines = fs.readFileSync(transcript, 'utf-8').split('\n');
+      const start = () => {
+        errors.mockClear();
+        provider.maybeRotateContinuation!(continuation, cwd);
+        return errors.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('not in the archive'));
+      };
+      expect(start()).toEqual([]);
+      fs.writeFileSync(transcript, lines.filter((line) => !line.includes('"queued_command"')).join('\n'));
+      expect(start()).toEqual([expect.stringMatching(/: 2$/)]);
+    } finally {
+      errors.mockRestore();
+      query.end();
+      query.abort();
+      if (previousHome === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = previousHome;
+    }
   }, 120_000);
 
   // The host counts a seat as working on these (docs/db-session.md, session_state). A CLI that
