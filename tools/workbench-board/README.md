@@ -50,9 +50,12 @@ is an approval), its current state, its id and its title, all read by the host f
 of at most 256 KiB; the target must be one of the workbench states and not the current one. The title keeps
 letters, accents, numbers, punctuation, symbols and plain spaces, minus what Unicode calls default ignorable
 (zero-width characters, for one) and the blank U+2800; it is cut at 120 characters, and something must be
-left to read. Otherwise the page says what is wrong and has no button. A request that is not a page load (its `Sec-Fetch-Dest` present and not
-`document`, as for an image or a frame) gets a 400 and no token, so a page cannot push the owner's token
-out of the store.
+left to read. Otherwise the page says what is wrong and has no button.
+
+A request that is not a page load (its `Sec-Fetch-Dest` present and not `document`, as for an image or a
+frame) gets a 400 and no token, so a page cannot push the owner's token out of the store. The page does not
+ask for `Sec-Fetch-User`, which the POST needs: Chrome and Edge 159 on a desktop leave it out when a card is
+clicked in the shell's sandboxed frame.
 
 Above the page's button is a box to tick. The button is hidden, its space kept, until the box is ticked; it
 then fades in over a second and takes no tap until it has. So repeated taps on a link that was where the
@@ -60,19 +63,18 @@ button lands hit nothing, and a quick run of taps down the screen ticks the box 
 page's own: the server checks that the box was ticked, not when. A slow run of taps down the screen, a second
 or more apart, can still tick the box and then hit the button.
 
-The form posts a token and the tick. The token is bound
-to the item file's sha256 as shown; the server holds 16 tokens in memory, each for 10 minutes, and a restart
-forgets them. Once its body has ended or passed 4 KiB, a POST spends the token named by the first `token`
-field in its first 4 KiB, if the server holds it, whatever happens after. A POST whose first 4 KiB has no
-token, or whose first token is one the server does not hold, spends nothing: a client other than the confirm
-page could put the real token later in the body, and that token stays good for its own page. A POST is
-refused when:
+The form posts a token and the tick. The token is bound to the item file's sha256 as shown; the server holds
+16 tokens in memory, each for 10 minutes, and a restart forgets them. Once its body has ended or passed
+4 KiB, a POST spends the token named by the first `token` field in its first 4 KiB, if the server holds it,
+whatever happens after. A POST whose first 4 KiB has no token, or whose first token is one the server does
+not hold, spends nothing: a client other than the confirm page could put the real token later in the body,
+and that token stays good for its own page. A POST is refused when:
 
 - its token is missing, unknown, already used, expired, dropped from the store, or from before a restart;
 - its body is over 4 KiB;
 - the box was not ticked;
 - it comes less than 1 s after the page was rendered;
-- `Sec-Fetch-Site` is present and not `same-origin`, or `Sec-Fetch-User` is not `?1`;
+- `Sec-Fetch-Site` is missing or not `same-origin`, or `Sec-Fetch-User` is not `?1`;
 - `Origin` is not exactly `https://<BOARD_HOST>`;
 - `Tailscale-User-Login` is not `BOARD_LOGIN`;
 - the item file changed by a byte since the page, is gone, or cannot be read (the read error is logged);

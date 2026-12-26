@@ -144,7 +144,8 @@ export function requestRefusal(
 ): Refusal | null {
   if (now - renderedAt < FLOOR_MS) return refusal(425, 'too soon after the page', 'The tap came too soon.');
   const site = headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin') return refusal(403, 'cross-site', 'It came from another site.');
+  if (site === undefined) return refusal(403, 'no Sec-Fetch-Site', 'It did not say where it came from.');
+  if (site !== 'same-origin') return refusal(403, 'cross-site', 'It came from another site.');
   if (headers['sec-fetch-user'] !== '?1') return refusal(403, 'not a user tap', 'It was not a tap.');
   if (headers.origin !== `https://${config.host}`) return refusal(403, 'wrong origin', 'It came from another page.');
   if (headers['tailscale-user-login'] !== config.login) {

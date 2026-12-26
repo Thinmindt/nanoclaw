@@ -344,11 +344,11 @@ describe('a refused move', () => {
     await expectRefused(() => post(token), 'token already used');
   });
 
-  it('refuses a Sec-Fetch-Site that is present and not same-origin, and takes one that is absent', async () => {
+  it('refuses a Sec-Fetch-Site that is not same-origin, and one that is missing for its own reason', async () => {
     await expectRefused(() => move(board, 'alpha-1', 'Done', { ...TAP, 'sec-fetch-site': 'cross-site' }), 'cross-site');
     const { 'sec-fetch-site': _site, ...absent } = TAP;
-    expect((await move(board, 'alpha-1', 'Done', absent)).status).toBe(200);
-    expect((await move(board, 'alpha-1', 'Gap')).status).toBe(200);
+    const reply = await expectRefused(() => move(board, 'alpha-1', 'Done', absent), 'no Sec-Fetch-Site');
+    expect(reply.body).toContain('It did not say where it came from.');
   });
 
   it('refuses a Sec-Fetch-User that is missing or not ?1', async () => {
