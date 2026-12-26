@@ -32,8 +32,11 @@ export const MOVE_BODY_CAP = 4 * 1024;
  */
 const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
+/** The title as the page shows it; any other space becomes a plain one, so no two words join. */
 export function cleanTitle(title: string): string {
-  return Array.from(title.replace(HIDDEN, '')).slice(0, TITLE_CAP).join('');
+  return Array.from(title.replace(/\p{White_Space}/gu, ' ').replace(HIDDEN, ''))
+    .slice(0, TITLE_CAP)
+    .join('');
 }
 
 /** A move the confirm page showed, as its token holds it. */
@@ -192,7 +195,10 @@ function page(title: string, body: string): string {
   );
 }
 
-/** Top to bottom: the target, the current state, the id, the title; then the box, and the button it shows. */
+/**
+ * Top to bottom: the target, the current state, the id, the title; then the box, and the button it shows.
+ * Autocomplete is off so that a browser loading the page again on Back does not tick the box itself.
+ */
 export function renderConfirm(plan: Plan, token: string): string {
   const approval =
     plan.to === 'Agreed' || plan.to === 'ToDo' ? ' <span class="approval">This move is an approval.</span>' : '';
@@ -204,7 +210,7 @@ export function renderConfirm(plan: Plan, token: string): string {
       `<h1>${escapeHtml(plan.title)}</h1>` +
       '<form method="post" action="/move">' +
       `<input type="hidden" name="token" value="${escapeHtml(token)}">` +
-      '<input class="tick" type="checkbox" id="tick" name="tick">' +
+      '<input class="tick" type="checkbox" id="tick" name="tick" autocomplete="off">' +
       '<label for="tick">This is the move I want</label>' +
       '<button class="confirm" type="submit">Confirm the move</button></form>',
   );

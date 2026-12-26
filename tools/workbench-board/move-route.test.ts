@@ -115,6 +115,7 @@ describe('the confirm page', () => {
       '<img src=x onerror=alert(1)>': '&#60;img src=x onerror=alert(1)&#62;',
       'safe\u202Eexe.txt\u0007': 'safeexe.txt',
       'a\u200Bb\uFEFFc\u00ADd\u3164e\u2800f': 'abcdef',
+      'now\u00A0here\tand\u2028there': 'now here and there',
       'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5': 'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5',
       'Move the gateway \u2699': 'Move the gateway \u2699',
       ['x'.repeat(TITLE_CAP + 5)]: 'x'.repeat(TITLE_CAP),
@@ -237,8 +238,11 @@ describe('the confirm page', () => {
     const page = (await confirm()).body;
     const form = /<form method="post" action="\/move">(.*?)<\/form>/.exec(page)![1];
     expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token', 'tick']);
-    // The style below reaches the button from the box before it.
-    expect(form).toMatch(/<input class="tick" type="checkbox"[^>]*>.*<button class="confirm" type="submit">/);
+    // Whole, since the style below needs the box and the button side by side, and a box that starts unticked.
+    expect(form).toContain(
+      '<input class="tick" type="checkbox" id="tick" name="tick" autocomplete="off">' +
+        '<label for="tick">This is the move I want</label><button class="confirm" type="submit">',
+    );
     expect(page).toContain('<link rel="stylesheet" href="/board.css">');
     const css = fs.readFileSync(path.join(import.meta.dirname, 'board.css'), 'utf8');
     expect(css).toMatch(/\n\.confirm \{[^}]*visibility: hidden;/);
@@ -320,7 +324,7 @@ describe('a recorded move', () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
     for (const method of ['PUT', 'PATCH', 'DELETE']) {
-      const reply = await board.send(method, '/move', TAP, `token=${token}`);
+      const reply = await board.send(method, '/move', TAP, ticked(token));
       expect(reply.status, method).toBe(405);
     }
     expect(recorded()).toBe('nothing');
