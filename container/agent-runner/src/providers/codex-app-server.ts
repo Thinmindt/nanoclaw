@@ -29,7 +29,7 @@ export interface CodexMemorySessionHook {
   readonly sources: readonly string[];
 }
 
-export const STALE_THREAD_RE = /thread\s+not\s+found|unknown\s+thread|thread[_\s]id|no such thread/i;
+export const STALE_THREAD_RE = /thread\s+not\s+found|unknown\s+thread|no rollout found for thread id|no such thread/i;
 
 let nextRequestId = 1;
 

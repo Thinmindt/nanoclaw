@@ -340,6 +340,10 @@ describe('Codex thread resume failures', () => {
     expect(threadId).toBe('thread-new');
     expect(new CodexProvider().isSessionInvalid(new Error(STALE_THREAD))).toBe(true);
   });
+
+  it('does not read an error that only mentions a thread id as a lost thread', () => {
+    expect(new CodexProvider().isSessionInvalid(new Error('thread/start response missing thread ID'))).toBe(false);
+  });
 });
 
 describe('Codex auto-approval', () => {
