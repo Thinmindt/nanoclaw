@@ -9,7 +9,19 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, type Reply, TAP, fixture, item, move, startBoard, tokenOf, write } from './harness.js';
+import {
+  type Board,
+  HOST,
+  type Reply,
+  TAP,
+  fixture,
+  item,
+  move,
+  startBoard,
+  ticked,
+  tokenOf,
+  write,
+} from './harness.js';
 import { DAILY_MOVE_CAP, TITLE_CAP, TOKEN_LIFE_MS, TOKEN_STORE } from './move.js';
 import { localIsoTime } from './plants.js';
 
@@ -60,7 +72,7 @@ function recorded(): string {
 const confirm = (id = 'alpha-1', to = 'In review') =>
   board.send('GET', `/move?item=${id}&to=${encodeURIComponent(to)}`);
 const post = (token: string, headers: Record<string, string> = TAP, extra = '') =>
-  board.send('POST', '/move', headers, `token=${token}${extra}`);
+  board.send('POST', '/move', headers, `${ticked(token)}${extra}`);
 
 /** A refusal: not 2xx, a page saying so, nothing recorded changed, and the reason in the log line. */
 async function expectRefused(send: () => Promise<Reply>, reason: string): Promise<Reply> {
@@ -97,11 +109,15 @@ describe('the confirm page', () => {
     }
   });
 
-  it('escapes the title, strips control and bidi characters, and cuts it', async () => {
+  it('escapes the title, strips characters that show nothing, and cuts it', async () => {
     const titles = {
       '<script>alert(1)</script>': '&#60;script&#62;alert(1)&#60;/script&#62;',
       '<img src=x onerror=alert(1)>': '&#60;img src=x onerror=alert(1)&#62;',
       'safe\u202Eexe.txt\u0007': 'safeexe.txt',
+      'a\u200Bb\uFEFFc\u00ADd\u3164e\u2800f': 'abcdef',
+      'now\u00A0here\tand\u2028there': 'now here and there',
+      'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5': 'Caf\u00E9 cre\u0300me, 2 \u00D7 \u20AC5',
+      'Move the gateway \u2699': 'Move the gateway \u2699',
       ['x'.repeat(TITLE_CAP + 5)]: 'x'.repeat(TITLE_CAP),
     };
     for (const [title, shown] of Object.entries(titles)) {
@@ -117,6 +133,7 @@ describe('the confirm page', () => {
     write(path.join(root, 'outside.md'), item('Gap', 'Outside'));
     fs.symlinkSync(path.join(root, 'outside.md'), path.join(workbench, 'projects', 'beta', 'items', 'beta-3.md'));
     write(path.join(workbench, 'projects', 'beta', 'items', 'beta-4.md'), item('Gap', 'Fine'));
+    write(path.join(workbench, 'projects', 'beta', 'items', 'beta-5.md'), item('Gap', '\u200B \u2800'));
     // Entries the lookup passes over: a file, a linked project, a linked items folder, a project with no items yet.
     write(path.join(workbench, 'projects', 'README.md'), 'a file among the projects');
     fs.symlinkSync(path.join(workbench, 'projects', 'beta'), path.join(workbench, 'projects', 'linked'));
@@ -136,6 +153,7 @@ describe('the confirm page', () => {
       '/move?item=beta-3&to=Done': 'a link',
       '/move?item=beta-4&to=Someday': 'not a state',
       '/move?item=beta-4&to=Gap': 'already Gap',
+      '/move?item=beta-5&to=Done': 'beta-5 has no readable title',
     };
     for (const [rawPath, problem] of Object.entries(cases)) {
       const reply = await board.send('GET', rawPath);
@@ -216,14 +234,19 @@ describe('the confirm page', () => {
     expect(reply.body).not.toContain('<form');
   });
 
-  it('posts a form whose only field is the token, on a button that fades in over a second and takes no tap till then', async () => {
+  it('posts the token and a tick box; the button shows only once it is ticked, then takes no tap for a second', async () => {
     const page = (await confirm()).body;
     const form = /<form method="post" action="\/move">(.*?)<\/form>/.exec(page)![1];
-    expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token']);
-    expect(form).toContain('<button class="confirm" type="submit">');
+    expect([...form.matchAll(/name="([^"]+)"/g)].map((match) => match[1])).toEqual(['token', 'tick']);
+    // Whole, since the style below needs the box and the button side by side, and a box that starts unticked.
+    expect(form).toContain(
+      '<input class="tick" type="checkbox" id="tick" name="tick" autocomplete="off">' +
+        '<label for="tick">This is the move I want</label><button class="confirm" type="submit">',
+    );
     expect(page).toContain('<link rel="stylesheet" href="/board.css">');
     const css = fs.readFileSync(path.join(import.meta.dirname, 'board.css'), 'utf8');
-    expect(css).toMatch(/\.confirm \{[^}]*animation:\s*fade-in 1s,\s*arm 1s;/);
+    expect(css).toMatch(/\n\.confirm \{[^}]*visibility: hidden;/);
+    expect(css).toMatch(/\.tick:checked ~ \.confirm \{\s*visibility: visible;\s*animation:\s*fade-in 1s,\s*arm 1s;/);
     expect(css).toMatch(/@keyframes arm \{\s*from,\s*to \{\s*pointer-events: none;\s*\}\s*\}/);
   });
 
@@ -301,7 +324,7 @@ describe('a recorded move', () => {
     const token = tokenOf((await confirm()).body);
     board.clock.now += 1000;
     for (const method of ['PUT', 'PATCH', 'DELETE']) {
-      const reply = await board.send(method, '/move', TAP, `token=${token}`);
+      const reply = await board.send(method, '/move', TAP, ticked(token));
       expect(reply.status, method).toBe(405);
     }
     expect(recorded()).toBe('nothing');
@@ -318,11 +341,18 @@ describe('a refused move', () => {
     expect((await post(onTime)).status).toBe(200);
   });
 
-  it('refuses a Sec-Fetch-Site that is present and not same-origin, and takes one that is absent', async () => {
+  it('refuses a POST without the tick, and spends its token', async () => {
+    const token = tokenOf((await confirm()).body);
+    board.clock.now += 1000;
+    await expectRefused(() => board.send('POST', '/move', TAP, `token=${token}`), 'not ticked');
+    await expectRefused(() => post(token), 'token already used');
+  });
+
+  it('refuses a Sec-Fetch-Site that is not same-origin, and one that is missing for its own reason', async () => {
     await expectRefused(() => move(board, 'alpha-1', 'Done', { ...TAP, 'sec-fetch-site': 'cross-site' }), 'cross-site');
     const { 'sec-fetch-site': _site, ...absent } = TAP;
-    expect((await move(board, 'alpha-1', 'Done', absent)).status).toBe(200);
-    expect((await move(board, 'alpha-1', 'Gap')).status).toBe(200);
+    const reply = await expectRefused(() => move(board, 'alpha-1', 'Done', absent), 'no Sec-Fetch-Site');
+    expect(reply.body).toContain('It did not say where it came from.');
   });
 
   it('refuses a Sec-Fetch-User that is missing or not ?1', async () => {

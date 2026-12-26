@@ -39,16 +39,36 @@ body {
   color: #6b6b66;
 }
 
+.move .tick {
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  vertical-align: middle;
+}
+
+.move label {
+  padding: 8px;
+}
+
 /*
- * The button fades in over the second the server refuses a tap in, and takes no tap until it has: the
- * server times a tap when it arrives, and one held up on its way would pass that check.
+ * The button is hidden, its space kept, until the box above it is ticked, so repeated taps on a link that
+ * was where the button lands hit nothing. It then fades in over a second and takes no tap until it has, so
+ * a quick run of taps down the screen ticks the box at most. The server cannot check this second: it sees
+ * the tick only when the form is posted.
  */
 .confirm {
+  display: block;
+  visibility: hidden;
+  margin-top: 24px;
   padding: 12px 20px;
   border: 1px solid #a8a29e;
   border-radius: 6px;
   background: #fff;
   font: inherit;
+}
+
+.tick:checked ~ .confirm {
+  visibility: visible;
   animation:
     fade-in 1s,
     arm 1s;

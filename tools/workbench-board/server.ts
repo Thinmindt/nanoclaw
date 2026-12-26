@@ -224,11 +224,13 @@ export function createBoardServer(config: BoardConfig): http.Server {
       error: refusal.reason,
     });
     const at = now();
-    const token = new URLSearchParams(body.toString('utf8')).get('token');
+    const form = new URLSearchParams(body.toString('utf8'));
+    const token = form.get('token');
     if (!token) return refused({ status: 400, reason: 'no token', page: 'The tap carried no confirm.' });
     const taken = tokens.take(token, at);
     if ('refusal' in taken) return refused(taken.refusal);
     if (over) return refused({ status: 413, reason: 'body too large', page: 'The tap carried too much.' });
+    if (!form.has('tick')) return refused({ status: 400, reason: 'not ticked', page: 'The box was not ticked.' });
     const fault = requestRefusal(req.headers, config, taken.renderedAt, at);
     if (fault) return refused(fault);
     const found = findItem(config.workbench, taken.plan.item);

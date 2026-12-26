@@ -97,7 +97,10 @@ export function tokenOf(page: string): string {
   return token;
 }
 
-/** Opens the confirm page, waits the floor out, and taps. */
+/** What the form sends with its box ticked. */
+export const ticked = (token: string) => `token=${token}&tick=on`;
+
+/** Opens the confirm page, waits the floor out, ticks the box and taps. */
 export async function move(
   board: Board,
   id: string,
@@ -106,5 +109,5 @@ export async function move(
 ): Promise<Reply> {
   const confirm = await board.send('GET', `/move?item=${id}&to=${encodeURIComponent(to)}`);
   board.clock.now += 1000;
-  return board.send('POST', '/move', headers, `token=${tokenOf(confirm.body)}`);
+  return board.send('POST', '/move', headers, ticked(tokenOf(confirm.body)));
 }

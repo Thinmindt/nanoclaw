@@ -22,14 +22,21 @@ export const TOKEN_LIFE_MS = 10 * 60 * 1000;
 export const TOKEN_STORE = 16;
 /** Recorded moves a day, by the host's local clock. */
 export const DAILY_MOVE_CAP = 20;
-/** A POST's body holds one token; anything over this is refused, read no further. */
+/** A POST's body holds one token and the tick; anything over this is refused, read no further. */
 export const MOVE_BODY_CAP = 4 * 1024;
 
-/** Control and bidirectional-formatting characters: they could make a title read as something else. */
-const HIDDEN = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+/**
+ * What a title loses, since it could make it read as something else: all but letters, accents, numbers,
+ * punctuation, symbols and plain spaces; then what Unicode calls default ignorable, and U+2800, a symbol
+ * that shows as a blank.
+ */
+const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
+/** The title as the page shows it; any other space becomes a plain one, so no two words join. */
 export function cleanTitle(title: string): string {
-  return Array.from(title.replace(HIDDEN, '')).slice(0, TITLE_CAP).join('');
+  return Array.from(title.replace(/\p{White_Space}/gu, ' ').replace(HIDDEN, ''))
+    .slice(0, TITLE_CAP)
+    .join('');
 }
 
 /** A move the confirm page showed, as its token holds it. */
@@ -60,7 +67,9 @@ export function planMove(query: URLSearchParams, find: (id: string) => Found[]):
   if ('fault' in read) return { problem: `${item} can't be read: ${read.fault}.` };
   if (!isState(to)) return { problem: 'That is not a state.' };
   if (to === read.state) return { problem: `${item} is already ${to}.` };
-  return { item, from: read.state, to, title: cleanTitle(read.title), sha256: sha256(file.bytes) };
+  const title = cleanTitle(read.title);
+  if (title.trim() === '') return { problem: `${item} has no readable title.` };
+  return { item, from: read.state, to, title, sha256: sha256(file.bytes) };
 }
 
 interface Held {
@@ -138,7 +147,8 @@ export function requestRefusal(
 ): Refusal | null {
   if (now - renderedAt < FLOOR_MS) return refusal(425, 'too soon after the page', 'The tap came too soon.');
   const site = headers['sec-fetch-site'];
-  if (site !== undefined && site !== 'same-origin') return refusal(403, 'cross-site', 'It came from another site.');
+  if (site === undefined) return refusal(403, 'no Sec-Fetch-Site', 'It did not say where it came from.');
+  if (site !== 'same-origin') return refusal(403, 'cross-site', 'It came from another site.');
   if (headers['sec-fetch-user'] !== '?1') return refusal(403, 'not a user tap', 'It was not a tap.');
   if (headers.origin !== `https://${config.host}`) return refusal(403, 'wrong origin', 'It came from another page.');
   if (headers['tailscale-user-login'] !== config.login) {
@@ -185,7 +195,10 @@ function page(title: string, body: string): string {
   );
 }
 
-/** Top to bottom: the target, the current state, the id, the title; then the button. */
+/**
+ * Top to bottom: the target, the current state, the id, the title; then the box, and the button it shows.
+ * Autocomplete is off so that a browser loading the page again on Back does not tick the box itself.
+ */
 export function renderConfirm(plan: Plan, token: string): string {
   const approval =
     plan.to === 'Agreed' || plan.to === 'ToDo' ? ' <span class="approval">This move is an approval.</span>' : '';
@@ -197,6 +210,8 @@ export function renderConfirm(plan: Plan, token: string): string {
       `<h1>${escapeHtml(plan.title)}</h1>` +
       '<form method="post" action="/move">' +
       `<input type="hidden" name="token" value="${escapeHtml(token)}">` +
+      '<input class="tick" type="checkbox" id="tick" name="tick" autocomplete="off">' +
+      '<label for="tick">This is the move I want</label>' +
       '<button class="confirm" type="submit">Confirm the move</button></form>',
   );
 }
