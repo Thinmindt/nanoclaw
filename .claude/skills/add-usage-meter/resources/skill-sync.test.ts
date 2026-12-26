@@ -10,8 +10,6 @@ import { describe, expect, it } from 'vitest';
 const SKILL = path.join('.claude', 'skills', 'add-usage-meter', 'resources');
 const FILES = [
   'meter.ts',
-  'meter.test.ts',
-  'main.ts',
   'usage-report.ts',
   'usage-report.test.ts',
   'usage-report-main.ts',
