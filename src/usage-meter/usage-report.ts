@@ -1,8 +1,8 @@
 /**
  * The usage meter's reader for Claude Code's `/usage` reply: turns the stream-json output of
- * `claude -p "/usage"` into the same reading the status line writes, with Fable's weekly row too. It
- * reads only the reply's structured twin, `usage_report` (marked experimental by Claude Code), and
- * classifies each row on its `kind`, never on the text a person sees.
+ * `claude -p "/usage"` into the reading the meter writes. It reads only the reply's structured twin,
+ * `usage_report` (marked experimental by Claude Code), and classifies each row on its `kind`, never
+ * on the text a person sees.
  */
 import type { Reading, Row } from './meter.js';
 
