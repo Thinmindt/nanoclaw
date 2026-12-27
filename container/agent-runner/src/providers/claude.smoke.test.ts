@@ -261,11 +261,11 @@ async function session(
   steps: typeof script,
   home = newSeat(),
   continuation?: string,
-): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
+): Promise<{ requests: string[]; results: Array<{ isError?: boolean; text?: string | null }>; continuation?: string }> {
   requests = [];
   script = steps;
   const query = seatProvider(home).query({ prompt: prompts[0], cwd, continuation });
-  const results: Array<{ isError?: boolean }> = [];
+  const results: Array<{ isError?: boolean; text?: string | null }> = [];
   for await (const event of query.events) {
     if (event.type === 'init') continuation = event.continuation;
     if (event.type !== 'result') continue;
@@ -415,6 +415,13 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
       current_tool: null,
     });
   }, 180_000);
+
+  // Anyone in the seat's chat can type it. The seat watch (src/seat-watch.ts on the host) leaves extra
+  // mounts out because nothing in them loads; a CLI that takes the command fails here.
+  it('refuses to make an extra mount an added directory with /add-dir', async () => {
+    const { results } = await session([`/add-dir ${mount}`], []);
+    expect(results[0].text).toBe("/add-dir isn't available in this environment.");
+  }, 120_000);
 
   it('loads nothing from a clone in a scratch mount, before or after a compaction, edits and git', async () => {
     const home = newSeat();
