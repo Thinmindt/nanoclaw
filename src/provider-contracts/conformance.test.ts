@@ -28,6 +28,17 @@ describe('installed host provider contracts', () => {
     expect(() => assertProviderHostConformance()).not.toThrow();
   });
 
+  it('rejects watched files outside the declared volume or the group folder', () => {
+    const claude = getProviderHostContract('claude')!;
+    for (const [change, message] of [
+      [{ volumeId: 'other' }, /watched\.volumeId/],
+      [{ groupPaths: ['../elsewhere'] }, /watched\.groupPaths/],
+    ] as const) {
+      const contract = { ...claude, watched: { ...claude.watched!, ...change } };
+      expect(() => assertProviderHostContractShape('claude', contract)).toThrow(message);
+    }
+  });
+
   it('rejects a declared provider whose required host adapter is missing', () => {
     const contract: ProviderHostContract = {
       ...cloneContract(getProviderHostContract('claude')!),

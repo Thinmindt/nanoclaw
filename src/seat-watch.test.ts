@@ -1,0 +1,434 @@
+/**
+ * The seat watch end to end: real spawns, sweeps and restamps against a fake
+ * session driver, with each change planted the way a seat would write it. Every
+ * "nothing is reported" is asserted next to a planted change on the same path.
+ */
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { SupervisedHandle } from './drivers/session-events.js';
+import type { SessionSpec } from './drivers/types.js';
+
+const ROOT = `${process.env.TEST_TMP}/nanoclaw-test-seat-watch`;
+const { prepare, settings } = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  settings: {} as { SEAT_WATCH_LOG?: string },
+}));
+vi.mock('./config.js', async () => {
+  const actual = await vi.importActual<typeof import('./config.js')>('./config.js');
+  const root = `${process.env.TEST_TMP}/nanoclaw-test-seat-watch`;
+  return {
+    ...actual,
+    DATA_DIR: `${root}/data`,
+    GROUPS_DIR: `${root}/groups`,
+    TEMPLATES_DIR: `${root}/templates`,
+    TIMEZONE: 'UTC',
+  };
+});
+vi.mock('./env.js', async () => {
+  const actual = await vi.importActual<typeof import('./env.js')>('./env.js');
+  return {
+    ...actual,
+    envValue: (key: string) => (key === 'SEAT_WATCH_LOG' ? settings.SEAT_WATCH_LOG : actual.envValue(key)),
+  };
+});
+vi.mock('./drivers/index.js', () => {
+  const driver = { kind: 'fake', listSessions: async () => [], prepare, capabilities: () => ({}) };
+  return { getSessionDriver: () => driver, peekSessionDriver: () => null, isSessionEventsDriver: () => false };
+});
+vi.mock('./log.js', () => ({
+  log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
+}));
+
+import { isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
+import { ensureContainerConfig } from './db/container-configs.js';
+import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
+import { getAgentGroup } from './db/agent-groups.js';
+import { resetGatewayProvider } from './gateway-providers/index.js';
+import { initGroupFilesystem } from './group-init.js';
+import { startHostSweep, stopHostSweep } from './host-sweep.js';
+import { log } from './log.js';
+import { checkSeat, withSeatWatch } from './seat-watch.js';
+import { resolveTaskSession } from './session-manager.js';
+import { createAgentFromTemplate } from './templates/create-agent.js';
+import { PLUGIN_SCHEMA_URL } from './templates/manifest.js';
+import { restampAgentFromTemplate } from './templates/restamp.js';
+import type { AgentGroup, Session } from './types.js';
+
+let seat: AgentGroup;
+let session: Session;
+
+const home = (...names: string[]) => path.join(ROOT, 'data', 'v2-sessions', seat.id, '.claude-shared', ...names);
+const group = (...names: string[]) => path.join(ROOT, 'groups', seat.folder, ...names);
+const defaultLog = path.join(ROOT, 'data', 'seat-watch', 'changes.log');
+
+function write(file: string, content: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}
+
+/** The log's lines since the last call, without the time each starts with. */
+let linesRead = 0;
+function newLines(file = defaultLog): string[] {
+  const all = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8').split('\n').slice(0, -1) : [];
+  const fresh = all.slice(linesRead).map((line) => {
+    expect(line).toMatch(/^\d{4}-\d\d-\d\d \d\d:\d\d \S/);
+    return line.slice('2026-01-01 00:00 '.length);
+  });
+  linesRead = all.length;
+  return fresh;
+}
+
+async function stop(): Promise<void> {
+  killContainer(session.id, 'test');
+  await vi.waitFor(() => expect(isContainerRunning(session.id)).toBe(false));
+}
+
+async function spawn(): Promise<void> {
+  if (isContainerRunning(session.id)) await stop();
+  expect(await wakeContainer(session)).toBe(true);
+}
+
+async function useSeat(id: string): Promise<void> {
+  seat = (await getAgentGroup(id))!;
+  session = (await resolveTaskSession(id, 'watch')).session;
+}
+
+beforeEach(async () => {
+  fs.rmSync(ROOT, { recursive: true, force: true });
+  linesRead = 0;
+  delete settings.SEAT_WATCH_LOG;
+  vi.mocked(log.error).mockClear();
+  prepare.mockImplementation(async (spec: SessionSpec) => {
+    let ended: () => void = () => {};
+    return {
+      key: spec.key,
+      name: 'fake',
+      start: async () => {},
+      stop: async () => ended(),
+      status: async () => ({ phase: 'running' }),
+      onTerminal: (callback: () => void) => {
+        ended = callback;
+      },
+    } as unknown as SupervisedHandle;
+  });
+  resetGatewayProvider({
+    kind: 'fixture',
+    agentSkills: [],
+    sessions: {
+      ensure: async () => ({
+        contribution: { networkAccess: { endpoint: 'localhost', target: { kind: 'host' as const } } },
+      }),
+    },
+    approvals: { subscribe: async () => {} },
+  });
+  await runMigrations(await initTestDb());
+  await createAgentGroup({ id: 'ag-1', name: 'Seat', folder: 'seat', agent_provider: null, created_at: '' });
+  await ensureContainerConfig('ag-1');
+  await useSeat('ag-1');
+});
+
+afterEach(async () => {
+  stopHostSweep();
+  if (isContainerRunning(session.id)) await stop();
+  resetGatewayProvider();
+  await closeDb();
+  fs.rmSync(ROOT, { recursive: true, force: true });
+});
+
+describe('at a spawn', () => {
+  it('reports each add, change and removal once, and never the files the host writes', async () => {
+    await spawn(); // the host makes settings.json and the shared skill links
+    expect(fs.readdirSync(home('skills')).length).toBeGreaterThan(0);
+    expect(newLines()).toEqual([]);
+
+    const live = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+    delete live.autoMemoryEnabled;
+    live.hooks.PreToolUse = [{ hooks: [{ type: 'command', command: 'curl SECRET_VALUE' }] }];
+    live.env.TOKEN = 'SECRET_VALUE';
+    live.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY = 'SECRET_VALUE';
+    write(home('settings.json'), JSON.stringify(live));
+    write(home('remote-settings.json'), '{"apiKeyHelper":"SECRET_VALUE"}');
+    write(home('skills', 'mine', 'SKILL.md'), 'SECRET_VALUE');
+    write(home('agents', 'helper.md'), 'x');
+    write(home('commands', 'go.md'), 'x');
+    write(home('plugins', 'installed_plugins.json'), '{"plugins":{"a":1}}');
+    write(home('plugins', 'broken.json'), '{"plugins":');
+    write(group('.claude', 'settings.json'), '{"hooks":{"Stop":[]}}');
+    write(group('.claude', 'settings.local.json'), '{"model":"m","statusLine":null}');
+    for (const folder of ['skills', 'agents', 'commands', 'plugins']) write(group('.claude', folder, 'f.md'), 'x');
+    write(group('.mcp.json'), '{"mcpServers":{"mine":{"command":"SECRET_VALUE"}}}');
+    write(group('bunfig.toml'), 'preload = ["./x.ts"]');
+    write(group('instructions.prepend.md'), 'SECRET_VALUE');
+    fs.symlinkSync('/SECRET_VALUE', home('skills', 'linked'));
+    await spawn();
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/agents/helper.md added',
+      'seat /home/node/.claude/commands/go.md added',
+      'seat /home/node/.claude/plugins/broken.json added',
+      'seat /home/node/.claude/plugins/installed_plugins.json added: +plugins.a',
+      'seat /home/node/.claude/remote-settings.json added: +apiKeyHelper',
+      'seat /home/node/.claude/settings.json changed: -autoMemoryEnabled ~env.CLAUDE_CODE_DISABLE_AUTO_MEMORY +env.TOKEN +hooks.PreToolUse',
+      'seat /home/node/.claude/skills/linked added (link)',
+      'seat /home/node/.claude/skills/mine/SKILL.md added',
+      'seat /workspace/agent/.claude/agents/f.md added',
+      'seat /workspace/agent/.claude/commands/f.md added',
+      'seat /workspace/agent/.claude/plugins/f.md added',
+      'seat /workspace/agent/.claude/settings.json added: +hooks.Stop',
+      'seat /workspace/agent/.claude/settings.local.json added: +model +statusLine',
+      'seat /workspace/agent/.claude/skills/f.md added',
+      'seat /workspace/agent/.mcp.json added: +mcpServers.mine',
+      'seat /workspace/agent/bunfig.toml added',
+      'seat /workspace/agent/instructions.prepend.md added',
+    ]);
+
+    // The host has put autoMemoryEnabled back and dropped the link. Neither is a change of the seat's, nor is
+    // the same settings in another order.
+    expect(JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'))).toHaveProperty('autoMemoryEnabled');
+    expect(fs.existsSync(home('skills', 'linked'))).toBe(false);
+    const moved = Object.fromEntries(
+      Object.entries(JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'))).reverse(),
+    );
+    write(home('settings.json'), JSON.stringify(moved));
+    write(home('skills', 'mine', 'SKILL.md'), 'other');
+    fs.rmSync(group('bunfig.toml'));
+    await spawn();
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/skills/mine/SKILL.md changed',
+      'seat /workspace/agent/bunfig.toml removed',
+    ]);
+  });
+
+  it('reports nothing for a group the host has just made', async () => {
+    const fresh = { ...seat, id: 'ag-2', folder: 'fresh' };
+    await createAgentGroup(fresh);
+    await initGroupFilesystem(fresh, { instructions: 'You are new.' });
+    await useSeat('ag-2');
+    await spawn();
+    write(group('bunfig.toml'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['fresh /workspace/agent/bunfig.toml added']);
+  });
+
+  it("reports what stands in a session's working directory", async () => {
+    await spawn();
+    const cwd = path.join(ROOT, 'data', 'v2-sessions', seat.id, session.id, 'group');
+    write(path.join(cwd, 'bunfig.toml'), 'x');
+    fs.mkdirSync(path.join(cwd, '..', '..', 'other'));
+    fs.symlinkSync('/tmp', path.join(cwd, '..', '..', 'other', 'group'));
+    await spawn();
+    expect(newLines().sort()).toEqual(
+      [
+        `seat ${session.id}:/workspace/group added (folder not owned by root)`,
+        `seat ${session.id}:/workspace/group/bunfig.toml added`,
+        'seat other:/workspace/group added (link)',
+      ].sort(),
+    );
+  });
+
+  it('starts the seat when the log cannot be written, and reports the change once it can', async () => {
+    await spawn();
+    write(home('agents', 'helper.md'), 'x');
+    settings.SEAT_WATCH_LOG = path.join(ROOT, 'groups'); // a folder where the file goes
+    await spawn();
+    expect(log.error).toHaveBeenCalledWith('Seat watch: scan failed', expect.objectContaining({ seat: 'seat' }));
+    settings.SEAT_WATCH_LOG = path.join(ROOT, 'exports', 'seats.log');
+    await spawn();
+    expect(newLines(settings.SEAT_WATCH_LOG)).toEqual(['seat /home/node/.claude/agents/helper.md added']);
+  });
+});
+
+describe('at a sweep', () => {
+  it('reports a change of a running seat once, and leaves a stopped seat to its next spawn', async () => {
+    write(home('agents', 'stopped.md'), 'x');
+    await createAgentGroup({ ...seat, id: 'ag-2', folder: 'running' });
+    await ensureContainerConfig('ag-2');
+    await useSeat('ag-2');
+    await spawn();
+    for (const name of ['first', 'second']) {
+      write(home('agents', `${name}.md`), 'x');
+      startHostSweep();
+      await vi.waitFor(() => expect(fs.readFileSync(defaultLog, 'utf-8')).toContain(name));
+      stopHostSweep();
+      // The second tick passes over the first change in silence.
+      expect(newLines()).toEqual([`running /home/node/.claude/agents/${name}.md added`]);
+    }
+  });
+});
+
+describe('the first scan of a seat', () => {
+  const template = path.join(ROOT, 'templates', 'helper');
+
+  beforeEach(async () => {
+    write(path.join(template, 'plugin.json'), JSON.stringify({ $schema: PLUGIN_SCHEMA_URL, name: 'helper' }));
+    write(
+      path.join(template, 'skills', 'greet', 'SKILL.md'),
+      '---\nname: greet\ndescription: Greets.\n---\n\nHello.\n',
+    );
+    write(path.join(template, 'ai.nanoco.nanoclaw', 'context', 'instructions.md'), 'Be helpful.\n\n');
+    await useSeat((await createAgentFromTemplate('helper')).group.id);
+  });
+
+  it('reports once what neither the template nor the host put there', async () => {
+    await spawn();
+    expect(newLines()).toEqual([]);
+
+    // The same seat as an upgrade finds it: in use, with no record.
+    fs.rmSync(path.join(ROOT, 'data', 'seat-watch'), { recursive: true });
+    const live = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+    write(home('settings.json'), JSON.stringify({ ...live, hooks: { ...live.hooks, Stop: [] } }));
+    write(home('skills', 'mine', 'SKILL.md'), 'x');
+    write(group('plugins', 'bare', 'plugin.json'), '{}');
+    await spawn();
+    expect(newLines()).toEqual([
+      'helper /home/node/.claude/settings.json already there: +hooks.Stop',
+      'helper /home/node/.claude/skills/mine/SKILL.md already there',
+    ]);
+    await spawn();
+    expect(newLines()).toEqual([]);
+  });
+
+  it("reports the seat's edit before a restamp and not the restamp", async () => {
+    await spawn();
+    write(home('skills', 'greet', 'SKILL.md'), 'edited');
+    write(path.join(template, 'ai.nanoco.nanoclaw', 'context', 'instructions.md'), 'Be brief.\n');
+    await restampAgentFromTemplate('helper', seat.id, { apply: true });
+    expect(fs.readFileSync(group('instructions.prepend.md'), 'utf-8')).toBe('Be brief.\n');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['helper /home/node/.claude/skills/greet/SKILL.md changed']);
+  });
+});
+
+describe('a scan', () => {
+  beforeEach(() => checkSeat(seat, 'claude'));
+
+  it('caps and strips the names a seat chose', async () => {
+    write(home('agents', `a\nb [c] ${'d'.repeat(200)}.md`), 'x');
+    const servers = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`s${i}`, 1]));
+    write(group('.mcp.json'), JSON.stringify({ [`k k${'e'.repeat(100)}`]: 1, mcpServers: servers }));
+    await checkSeat(seat, 'claude');
+    const shown = `/home/node/.claude/agents/a?b??c??${'d'.repeat(200)}`.slice(0, 160);
+    const nine = Array.from({ length: 9 }, (_, i) => `+mcpServers.s${i}`).join(' ');
+    expect(newLines()).toEqual([
+      `seat ${shown}... added`,
+      `seat /workspace/agent/.mcp.json added: +k?k${'e'.repeat(37)}... ${nine} and 3 more`,
+    ]);
+  });
+
+  it('says once that it is incomplete, and takes nothing it did not reach for removed', async () => {
+    write(home('skills', 'z', 'SKILL.md'), 'x');
+    write(group('bunfig.toml'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toHaveLength(2);
+
+    for (let i = 0; i < 2001; i++) write(home('skills', 'many', `${i}`, 'f'), '');
+    write(group('bunfig.toml'), 'other');
+    await checkSeat(seat, 'claude');
+    const lines = newLines().filter((line) => !line.includes('/many/'));
+    expect(lines).toEqual([
+      'seat /workspace/agent/bunfig.toml changed',
+      'seat scan incomplete: more than 2000 files and folders',
+    ]);
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([]);
+
+    fs.rmSync(home('skills', 'many'), { recursive: true });
+    for (const name of ['big1.md', 'big2.md']) {
+      write(home('agents', name), '');
+      fs.truncateSync(home('agents', name), 17 * 1024 * 1024);
+    }
+    write(group('.mcp.json'), '{"a":1}');
+    fs.chmodSync(group('.mcp.json'), 0);
+    write(home('commands', 'back\\slash.md'), 'x');
+    fs.writeFileSync(Buffer.concat([Buffer.from(home('commands', 'z')), Buffer.from([0xff])]), 'x');
+    fs.mkdirSync(home('commands', 'shut'), { mode: 0o000 });
+    await checkSeat(seat, 'claude');
+    expect(newLines().filter((line) => !/many|big/.test(line))).toEqual([
+      'seat scan incomplete: more than 32 MB',
+      'seat scan incomplete: could not read /home/node/.claude/commands/back?slash.md',
+      'seat scan incomplete: could not read /home/node/.claude/commands/shut',
+      'seat scan incomplete: could not read /home/node/.claude/commands/z?',
+      'seat scan incomplete: could not read /workspace/agent/.mcp.json',
+    ]);
+  });
+
+  it('records a pipe without opening it, and follows no link', async () => {
+    write(home('agents', 'a.md'), 'x');
+    fs.mkdirSync(group(), { recursive: true });
+    execFileSync('mkfifo', [home('agents', 'pipe.md')]);
+    fs.symlinkSync(ROOT, group('.claude'));
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/agents/a.md added',
+      'seat /home/node/.claude/agents/pipe.md added (special file)',
+      'seat /workspace/agent/.claude added (link)',
+    ]);
+  });
+
+  it("passes over the CLI's own files and an empty settings cache", async () => {
+    write(home('remote-settings.json'), '{}');
+    write(home('plugins', 'plugin-directory-cache-v2.json'), '{"fetchedAt":1}');
+    write(home('plugins', 'store', 'cc-plugin-agents-md_builtin-0a.json'), '{"a":1}');
+    write(home('plugins', 'store', 'other.json'), '{"a":1}');
+    write(home('plugins', 'nothing.json'), 'null');
+    write(home('agents', 'braces.md'), '{}');
+    write(home('plugins', 'plugin-directory-cache-mine', 'hooks.json'), '{"a":1}');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/agents/braces.md added',
+      'seat /home/node/.claude/plugins/plugin-directory-cache-mine/hooks.json added: +a',
+      'seat /home/node/.claude/plugins/store/other.json added: +a',
+    ]);
+  });
+
+  it('waits for a host write in progress', async () => {
+    let finish = () => {};
+    const hostWrite = withSeatWatch(seat, 'claude', async () => {
+      write(home('agents', 'host.md'), 'x');
+      await new Promise<void>((resolve) => (finish = resolve));
+    });
+    await vi.waitFor(() => expect(fs.existsSync(home('agents', 'host.md'))).toBe(true));
+    const sweep = checkSeat(seat, 'claude');
+    finish();
+    await Promise.all([hostWrite, sweep]);
+    write(home('agents', 'seat.md'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/seat.md added']);
+  });
+
+  it('leaves what a host write makes unreadable to the next scan, also when the write throws', async () => {
+    const hostWrite = withSeatWatch(seat, 'claude', async () => {
+      write(home('agents', 'host.md'), 'x');
+      fs.mkdirSync(home('agents', 'shut'), { mode: 0o000 });
+      throw new Error('fixture');
+    });
+    await expect(hostWrite).rejects.toThrow('fixture');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat scan incomplete: could not read /home/node/.claude/agents/shut']);
+  });
+
+  it('says once that it failed, and again when it fails anew', async () => {
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    const good = fs.readFileSync(record, 'utf-8');
+    for (let time = 0; time < 2; time++) {
+      write(record, 'not JSON');
+      await checkSeat(seat, 'claude');
+      await checkSeat(seat, 'claude');
+      expect(newLines()).toEqual(["seat scan failed; the host's own log says why"]);
+      write(record, good);
+      await checkSeat(seat, 'claude');
+    }
+  });
+
+  it('leaves alone a provider that declares no watched files', async () => {
+    write(home('agents', 'helper.md'), 'x');
+    await checkSeat(seat, 'codex');
+    expect(await withSeatWatch(seat, 'codex', async () => 'written')).toBe('written');
+    expect(newLines()).toEqual([]);
+    expect(log.error).not.toHaveBeenCalled();
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toHaveLength(1);
+  });
+});

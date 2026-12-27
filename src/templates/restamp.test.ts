@@ -161,14 +161,14 @@ async function stamp(): Promise<AgentGroup> {
 const overlaySkill = (groupId: string, skill: string): string =>
   path.join(DATA_DIR, 'v2-sessions', groupId, '.claude-shared', 'skills', skill, 'SKILL.md');
 
-/** Replace the directory's path after apply has pinned it, before it uses the returned handle. */
+/** Replace the directory's path after apply has pinned it for writing, before it uses the returned handle. */
 function replaceDirectoryAfterOpen(directory: string, outside: string): string {
   const moved = `${directory}-moved`;
   const openDir = AnchoredDir.prototype.openDir;
   let replaced = false;
   vi.spyOn(AnchoredDir.prototype, 'openDir').mockImplementation(function (this: AnchoredDir, name, create) {
     const dir = openDir.call(this, name, create);
-    if (!replaced && dir && name === path.basename(directory)) {
+    if (!replaced && dir && create && name === path.basename(directory)) {
       replaced = true;
       fs.renameSync(directory, moved);
       fs.symlinkSync(outside, directory);

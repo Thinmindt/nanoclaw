@@ -9,6 +9,7 @@ import { prepareClaudeMemorySettings } from './migrate-claude-memory-settings.js
 import { getProviderHostContract } from './provider-contracts/registry.js';
 import { initializeProviderGroupSurfaces } from './provider-contracts/realize.js';
 import { providerProvidesAgentSurfaces } from './providers/provider-container-registry.js';
+import { withSeatWatch } from './seat-watch.js';
 import type { AgentGroup } from './types.js';
 
 /**
@@ -30,8 +31,6 @@ export async function initGroupFilesystem(
   group: AgentGroup,
   opts?: { instructions?: string; provider?: string | null },
 ): Promise<void> {
-  const initialized: string[] = [];
-
   // `opts.provider` absent means "caller has no provider opinion" — for a
   // brand-new group that resolves to the instance default, so the scaffold and
   // the stamped config row both match it. A caller that knows the provider
@@ -40,6 +39,11 @@ export async function initGroupFilesystem(
   // default. ensureContainerConfig is INSERT OR IGNORE, so this only stamps a
   // genuinely new group; existing rows are never touched.
   const providerHint = (opts?.provider ?? DEFAULT_AGENT_PROVIDER).toLowerCase();
+  await withSeatWatch(group, providerHint, () => scaffold(group, providerHint, opts?.instructions));
+}
+
+async function scaffold(group: AgentGroup, providerHint: string, instructions: string | undefined): Promise<void> {
+  const initialized: string[] = [];
 
   // Default agent surfaces apply unless the provider declares (at registration)
   // that it provides its own.
@@ -61,7 +65,7 @@ export async function initGroupFilesystem(
     initialized.push('plugins/');
   }
 
-  if (opts?.instructions && stageGroupPersona(groupDir, opts.instructions)) {
+  if (instructions && stageGroupPersona(groupDir, instructions)) {
     initialized.push('instructions.prepend.md');
   }
 

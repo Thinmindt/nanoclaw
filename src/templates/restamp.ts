@@ -28,6 +28,8 @@ import { PERSONA_PREPEND_FILE, readGroupPersona } from '../group-persona.js';
 import { log } from '../log.js';
 import { createScheduledTask, taskNameSlug } from '../modules/scheduling/create.js';
 import { parseTaskContent } from '../modules/scheduling/task-content.js';
+import { resolveProviderName } from '../providers/provider-name.js';
+import { withSeatWatch } from '../seat-watch.js';
 import { withExistingMailboxSession } from '../session-manager.js';
 import type { AgentGroup } from '../types.js';
 import { groupSkillsOverlayDir, markPluginServers } from './create-agent.js';
@@ -411,17 +413,19 @@ export async function restampAgentFromTemplate(
   // Ops are independent and idempotent; a mid-list throw names how far it
   // got so the operator knows a re-run converges the rest.
   if (opts.apply) {
-    for (const [index, op] of ops.entries()) {
-      try {
-        await op();
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        throw new Error(
-          `Restamp failed after applying ${index} of ${ops.length} changes (re-run to converge the rest): ${message}`,
-          { cause: err },
-        );
+    await withSeatWatch(group, resolveProviderName(null, configRow.provider), async () => {
+      for (const [index, op] of ops.entries()) {
+        try {
+          await op();
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          throw new Error(
+            `Restamp failed after applying ${index} of ${ops.length} changes (re-run to converge the rest): ${message}`,
+            { cause: err },
+          );
+        }
       }
-    }
+    });
   }
 
   const anyChange = changes.some((c) => c.action !== 'unchanged' && c.action !== 'skip');
