@@ -16,6 +16,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const SKILL_DIR = path.resolve(__dirname, '../.claude/skills/add-vercel');
+const LOOKUP = '.claude/skills/add-onecli/scripts/list-agents.sh';
 
 /** The first ```bash block after `heading` in `file`, skipping `skip` blocks. */
 function block(file: string, heading: string, skip = 0): string {
@@ -55,6 +56,9 @@ beforeEach(() => {
   calls = path.join(root, 'calls.log');
   fs.writeFileSync(calls, '');
   vault([MODEL, VERCEL]);
+  // The blocks run the shared agent lookup from the project root.
+  fs.mkdirSync(path.join(root, path.dirname(LOOKUP)), { recursive: true });
+  fs.copyFileSync(path.resolve(__dirname, '..', LOOKUP), path.join(root, LOOKUP));
   const bin = path.join(root, 'bin');
   fs.mkdirSync(bin);
   fs.writeFileSync(

@@ -38,7 +38,7 @@ else
        echo "set VERCEL_SECRET to the one to remove (check its name and time; ask if unsure) and run this again" >&2; exit 1 ;;
   esac
 fi
-AG=$(onecli agents list --max 0) || { echo "could not list OneCLI agents" >&2; exit 1; }
+AG=$(sh .claude/skills/add-onecli/scripts/list-agents.sh) || { echo "could not list OneCLI agents" >&2; exit 1; }
 for agent in $(printf '%s' "$AG" | jq -r '.data[].id'); do
   onecli agents grants detach-secret --id "$agent" --secret-id "$S" >/dev/null
 done
