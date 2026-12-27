@@ -139,6 +139,7 @@ afterEach(async () => {
   if (isContainerRunning(session.id)) await stop();
   resetGatewayProvider();
   await closeDb();
+  execFileSync('chmod', ['-R', 'u+rwX', ROOT]); // a test that fails leaves what it shut
   fs.rmSync(ROOT, { recursive: true, force: true });
 });
 
@@ -546,9 +547,7 @@ describe('a scan', () => {
   });
 
   it('forgets a place it did not reach, and names what is there later that the host did not put there', async () => {
-    await withSeatWatch(seat, 'claude', () =>
-      initGroupFilesystem(seat, { instructions: 'From the host.', provider: 'claude' }),
-    );
+    await initGroupFilesystem(seat, { instructions: 'From the host.', provider: 'claude' });
     await withSeatWatch(seat, 'claude', async () => void syncSharedSkillLinks(home(), ['skills'], ['shared'], true));
     for (const name of ['kept', 'gone']) write(home('skills', name, 'SKILL.md'), 'x');
     await checkSeat(seat, 'claude');
