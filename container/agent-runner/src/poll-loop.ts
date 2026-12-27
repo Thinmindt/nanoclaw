@@ -233,7 +233,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
     let skipped: Array<{ id: string; reason: string }> = [];
     // MODULE-HOOK:scheduling-pre-task:start
     const { applyPreTaskScripts } = await import('./scheduling/task-script.js');
-    const preTask = await applyPreTaskScripts(normalMessages);
+    const preTask = await applyPreTaskScripts(normalMessages, config.cwd);
     keep = preTask.keep;
     skipped = preTask.skipped;
     if (skipped.length > 0) {
@@ -288,6 +288,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
         continuation,
         midTurnCompleteDelivery,
         config.signal,
+        config.cwd,
       );
       if (result.continuation && result.continuation !== continuation) {
         continuation = result.continuation;
@@ -379,6 +380,8 @@ export async function processQuery(
    */
   midTurnCompleteDelivery = false,
   signal?: AbortSignal,
+  /** Where a follow-up task's gate script starts. */
+  cwd = '/workspace/agent',
 ): Promise<QueryResult> {
   // adoptTurn mutates routing in place; keep the caller's batch route intact.
   routing = { ...routing };
@@ -595,7 +598,7 @@ export async function processQuery(
         let skipped: Array<{ id: string; reason: string }> = [];
         // MODULE-HOOK:scheduling-pre-task-followup:start
         const { applyPreTaskScripts } = await import('./scheduling/task-script.js');
-        const preTask = await applyPreTaskScripts(newMessages);
+        const preTask = await applyPreTaskScripts(newMessages, cwd);
         keep = preTask.keep;
         skipped = preTask.skipped;
         if (skipped.length > 0) {

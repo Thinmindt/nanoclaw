@@ -300,7 +300,7 @@ it('lets a follow-up task finish its script before the next batch reads its row'
           )
           .run(
             new Date().toISOString(),
-            JSON.stringify({ prompt: 'check', script: `echo run >> ${runs}; sleep 1; echo '{"wakeAgent":false}'` }),
+            JSON.stringify({ prompt: 'check', script: `echo run >> runs; sleep 1; echo '{"wakeAgent":false}'` }),
           );
         await waitFor(() => fs.existsSync(runs)); // the poller's script has started
         throw new Error('SDK crashed mid-turn');
@@ -314,7 +314,7 @@ it('lets a follow-up task finish its script before the next batch reads its row'
     provider,
     providerContract: CONTRACT,
     providerName: 'mock',
-    cwd: '/workspace/agent',
+    cwd: dir,
     signal: controller.signal,
   });
   try {

@@ -66,7 +66,7 @@ A failure holds the bump. If check 2 fails, a seat's clones are no longer safe i
 ## Session wake (two paths)
 
 1. **Base image ENTRYPOINT** — used for stdin-piped test invocations like the sample in `container/build.sh`: `tini --> entrypoint.sh` captures stdin to `/tmp/input.json`, then `exec bun run src/index.ts`.
-2. **Host-spawned session** — `src/container-runner.ts` at line ~503 uses `--entrypoint bash` with `-c 'exec bun run /app/src/index.ts'`. Bypasses tini (Docker's default PID 1 handling applies). Stdin is unused; all IO flows through the mounted session DBs.
+2. **Host-spawned session** — `composeSessionSpec` in `src/container-runner.ts` uses `--entrypoint bash` with `-c 'cd /app && exec bun run /app/src/index.ts'`. The `cd` leaves the image's `/workspace/group`, which the seat can write: Bun loads `.env` and `bunfig.toml` from the folder it starts in. Bypasses tini (Docker's default PID 1 handling applies). Stdin is unused; all IO flows through the mounted session DBs.
 
 Both paths end with Bun running the same source file from `/app/src/index.ts`.
 
