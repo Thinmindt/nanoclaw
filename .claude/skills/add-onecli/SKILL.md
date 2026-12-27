@@ -78,7 +78,8 @@ command arguments, or the container environment.
 Do not run `onecli agents list` in a coding session: it prints every agent's gateway
 token into the session's log. The script above prints names and ids only. To have
 Claude Code refuse the command, merge this into `~/.claude/settings.json` on the
-machine the sessions run on, with the path of its NanoClaw folder:
+machine the sessions run on, with the path of its NanoClaw folder (forward slashes
+on Windows too):
 
 ```json
 {
@@ -87,13 +88,16 @@ machine the sessions run on, with the path of its NanoClaw folder:
       {
         "matcher": "Bash|PowerShell",
         "hooks": [
-          { "type": "command", "command": "node <nanoclaw-folder>/.claude/skills/add-onecli/scripts/block-agents-list.mjs" }
+          { "type": "command", "command": "node \"<nanoclaw-folder>/.claude/skills/add-onecli/scripts/block-agents-list.mjs\"" }
         ]
       }
     ]
   }
 }
 ```
+
+A wrong path lets every command through. To check it, have a new session run
+`echo onecli agents list`: it must be refused.
 
 - Only a selected OneCLI adapter uses `ONECLI_URL` and `ONECLI_API_KEY`.
 - Moving an API key to another exact host keeps its stored value, so a blank
