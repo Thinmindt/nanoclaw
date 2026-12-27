@@ -2,12 +2,14 @@
  * `ncl running show` and `stop` through the real command barrel and dispatch, against real session mailboxes and
  * the real restart of a conversation. The fakes are the clock and the containers: which run, and a kill that ends
  * one. What a playground run does with its stop time is in `playground-tool.test.ts`, and what a fresh container
- * reads first in `container/agent-runner/src/poll-loop.restart-note.test.ts`.
+ * reads first in `container/agent-runner/src/poll-loop.restart-note.test.ts`. The board's requests are read from a
+ * real file.
  */
+import { randomUUID } from 'crypto';
 import fs from 'fs';
 
 import Database from 'better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 
 const TEST_DIR = `${process.env.TEST_TMP}/running-command`;
 vi.mock('../../config.js', async () => ({
@@ -15,6 +17,15 @@ vi.mock('../../config.js', async () => ({
   DATA_DIR: `${process.env.TEST_TMP}/running-command`,
   GROUPS_DIR: `${process.env.TEST_TMP}/running-command/groups`,
 }));
+/** The setting that names the request file, as `.env` would hold it. */
+const settings = vi.hoisted((): { RUNNING_STOP_REQUESTS?: string } => ({}));
+vi.mock('../../env.js', async (importOriginal) => {
+  const env = await importOriginal<typeof import('../../env.js')>();
+  return {
+    ...env,
+    envValue: (key: string) => (key === 'RUNNING_STOP_REQUESTS' ? settings[key] : env.envValue(key)),
+  };
+});
 /** Start times of the containers that are up, by session. */
 const up = vi.hoisted(() => new Map<string, number>());
 const wake = vi.hoisted(() => vi.fn(async ({ id }: { id: string }) => void (up.has(id) || up.set(id, Date.now()))));
@@ -345,5 +356,149 @@ describe('what is refused', () => {
       expect(JSON.stringify(await ncl(command, { id: 'busy', by: 'x' }, agent))).toContain('operator-only');
     }
     expect(inbox('busy')).toHaveLength(1);
+  });
+});
+
+describe("the board's requests", () => {
+  const FILE = `${TEST_DIR}/stop-requests.jsonl`;
+  /** The one line both sides test: this reader, and the board's page that writes it. */
+  const EXAMPLE = fs.readFileSync('.claude/skills/add-playground/resources/stop-request.example.jsonl', 'utf-8');
+  const line = (id: string, stampedAgoS = 0) =>
+    `${JSON.stringify({ ...JSON.parse(EXAMPLE), time: new Date(Date.now() - stampedAgoS * 1000).toISOString(), id })}\n`;
+  const ask = (...lines: string[]) => fs.appendFileSync(FILE, lines.join(''));
+  const startHost = () => startHostModules({} as Parameters<typeof startHostModules>[0]);
+  /** A working conversation, a new one for each test: a stop time outlives its test. */
+  let busy: string;
+  let logged: MockInstance<typeof log.info>;
+  /** What was logged for each request, and how many were skipped at each start. */
+  const outcomes = () =>
+    logged.mock.calls.flatMap(([message, data]) =>
+      message === 'Stop request' ? [data!.outcome] : message === 'Taking stop requests' ? [data!.skipped] : [],
+    );
+  const ACTED = expect.stringMatching(/^acted on, stops at /);
+
+  beforeEach(async () => {
+    busy = `busy-${randomUUID()}`;
+    settings.RUNNING_STOP_REQUESTS = FILE;
+    logged = vi.spyOn(log, 'info').mockClear();
+    await conversation(busy);
+    await work(busy);
+  });
+  afterEach(() => {
+    delete settings.RUNNING_STOP_REQUESTS;
+  });
+
+  it('are not read until the setting names their file, and the list says when they are', async () => {
+    delete settings.RUNNING_STOP_REQUESTS;
+    await startHost();
+    ask(line(busy));
+    await pass(10);
+    expect(await ncl('running-show')).not.toHaveProperty('data.requests_read_at', expect.anything());
+    expect([outcomes(), inbox(busy).length]).toEqual([[], 1]);
+
+    settings.RUNNING_STOP_REQUESTS = FILE;
+    fs.rmSync(FILE);
+    await startHost();
+    ask(line(busy));
+    const read = new Date(Date.now() + 5000).toISOString();
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([0, ACTED]));
+    expect(await ncl('running-show')).toHaveProperty('data.requests_read_at', read);
+  });
+
+  it('start the 5 minutes, at a time the host sets, in the name of the board and the login', async () => {
+    const { time, id, login } = JSON.parse(EXAMPLE) as Record<string, string>;
+    vi.setSystemTime(Date.parse(time) - 1000);
+    await conversation(id);
+    await work(id);
+    await startHost();
+    await pass(1);
+    ask(EXAMPLE);
+    await pass(4);
+    await vi.waitFor(() => expect(outcomes()).toEqual([0, ACTED]));
+    const stop_at = new Date(Date.parse(time) + 304_000).toISOString();
+    expect(records()).toMatchObject([{ event: 'asked', by: `board (${login})`, id, stop_at }]);
+    expect(inbox(id)).toMatchObject([{}, { text: expect.stringContaining('is stopping the job') }]);
+  });
+
+  it('act once each, and one that is refused or bad does not stop the next', async () => {
+    await startHost();
+    const unsigned = line(busy).replace('"login"', '"who"');
+    ask(line('gone'), 'not json\n', unsigned, line(busy, -60), line(busy));
+    await pass(5);
+    const first = [0, expect.stringMatching(/^refused: gone is not on the list/), 'bad', 'bad', 'bad', ACTED];
+    await vi.waitFor(() => expect(outcomes()).toEqual(first));
+    await conversation('gone');
+    await work('gone');
+    await pass(10);
+    expect(outcomes()).toEqual(first);
+    ask(line('gone'));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([...first, ACTED]));
+  });
+
+  it('do not act when they were there before the host started, or are over 20 seconds old', async () => {
+    ask(line(busy, 1), line(busy, 90));
+    await startHost();
+    await pass(30);
+    expect(outcomes()).toEqual([2]);
+    ask(line(busy, 21));
+    await pass(5);
+    expect([outcomes(), inbox(busy).length]).toEqual([[2, 'too old'], 1]);
+    ask(line(busy, 15));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([2, 'too old', ACTED]));
+  });
+
+  it('wait for the end of their line', async () => {
+    await startHost();
+    const whole = line(busy);
+    ask(whole.slice(0, 40));
+    await pass(5);
+    expect(outcomes()).toEqual([0]);
+    ask(whole.slice(40));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([0, ACTED]));
+  });
+
+  it('are read from the top when the file shrinks, the ones from before then skipped', async () => {
+    await startHost();
+    ask(line('gone'), line('gone'), line('gone'));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toHaveLength(4));
+    fs.writeFileSync(FILE, line(busy, 1));
+    await pass(5);
+    expect([outcomes().slice(4), inbox(busy).length]).toEqual([[1], 1]);
+    ask(line(busy));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes().slice(4)).toEqual([1, ACTED]));
+  });
+
+  it('do not keep the host from starting when they cannot be read, and act once they can', async () => {
+    fs.mkdirSync(FILE);
+    const warned = vi.spyOn(log, 'warn').mockClear();
+    await startHost();
+    expect(warned).toHaveBeenCalledWith('Could not read the stop requests', expect.anything());
+    fs.rmdirSync(FILE);
+    ask(line(busy));
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([ACTED, 0]));
+  });
+
+  it("have no side door: nothing here can open the host's command socket or run `ncl`", () => {
+    // Any import of a way to start a program, open a socket, or reach the command client, server or dispatcher.
+    const SIDE_DOOR =
+      /['"](node:)?(child_process|net|http)['"]|['"][./]*(socket-client|socket-server|dispatch|client)\.js['"]|\.sock\b/;
+    const source = fs.readFileSync('src/cli/resources/running.ts', 'utf-8');
+    expect(source).not.toMatch(SIDE_DOOR);
+    for (const planted of [
+      "import { execFile } from 'child_process';",
+      "const net = await import('node:net');",
+      "import { DEFAULT_SOCKET_PATH } from '../socket-client.js';",
+      "import { dispatch } from '../dispatch.js';",
+      "path.join(DATA_DIR, 'ncl.sock')",
+    ]) {
+      expect(`${source}${planted}\n`).toMatch(SIDE_DOOR);
+    }
   });
 });

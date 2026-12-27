@@ -177,6 +177,22 @@ again. An `asked` with no second line was dropped by a host restart, or its warn
 No agent can list or stop: the host refuses both commands to any caller inside a container, and mounts neither
 file, nor its own command socket, into one.
 
+The workbench board can ask for a stop too, once `RUNNING_STOP_REQUESTS` in `.env` names the file it writes its
+requests to (step 5). Without the setting the host reads nothing. Each request is one line, as in
+`resources/stop-request.example.jsonl`: when it was confirmed, the entry's id, kind and seat, and the login that
+confirmed it. The host reads the file every 5 seconds and treats a request like `ncl running stop <id> --by
+"board (<login>)"`: only a working entry on its own list, 5 minutes from when it takes the request.
+
+- **An old request does nothing**: the host acts only on one stamped after it started and at most 20 seconds ago.
+- **Each request counts once.** If the file shrinks, the host reads it from the top, and what was stamped before
+  then does nothing.
+- **The host log has a `Stop request` line for each**, with the outcome: `acted on`, `refused` and why, `too old`
+  or `bad`. Old ones found at a start are only counted, in the line `Taking stop requests`.
+- **`requests_read_at`** in `data/running.json` is when the host last read the file. It is absent while the setting is
+  unset, and stops changing when the file can't be read.
+
+Whoever can write that file can stop any entry, so keep it in a folder that no agent's container can write.
+
 ## Steps
 
 Run every step from the NanoClaw project root. Each step is safe to re-run.
@@ -287,6 +303,14 @@ GPU runs, all optional:
 - `PLAYGROUND_GPU_WEIGHTS`: a host folder of model weights, mounted read-only at `/weights`; none by
   default.
 - `PLAYGROUND_GPU_GRACE`: the seconds a running GPU run has between a hold and its stop, 300 by default.
+
+To take the workbench board's requests to stop an entry ("What is running" above), optional:
+
+```
+RUNNING_STOP_REQUESTS=<the board's BOARD_EXPORTS>/board/stop-requests.jsonl
+```
+
+The host reads this setting when it starts.
 
 The host refuses any call while (`PLAYGROUND_SLOTS` − 1) × `PLAYGROUND_MEMORY`, plus the larger of
 `PLAYGROUND_MEMORY` and `PLAYGROUND_GPU_MEMORY`, plus `PLAYGROUND_MEMORY_RESERVE`, is more than the

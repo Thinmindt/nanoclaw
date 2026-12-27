@@ -28,7 +28,7 @@ systemctl --user restart $(systemd_unit)                 # Linux
 
 ## 3. Operator leftovers
 
-Delete the `PLAYGROUND_*` lines from `.env`, the images (`docker image rm nanoclaw-playground:latest
+Delete the `PLAYGROUND_*` and `RUNNING_STOP_REQUESTS` lines from `.env`, the images (`docker image rm nanoclaw-playground:latest
 nanoclaw-playground-gpu:latest`) and the GPU hold, if set (`rm -f data/playground-gpu-hold`). Delete the list of what was
 running and the record of stops: `rm -f data/running.json data/running-stops.jsonl`.
 Each agent's `playground/` folder of past runs is its own; leave it or delete it by hand.
