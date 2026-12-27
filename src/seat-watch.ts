@@ -11,18 +11,20 @@
  * made while the write ran. No seat can write the record or the log;
  * a seat reads the log only where SEAT_WATCH_LOG puts it in a folder it mounts.
  *
- * Without a record (none yet, or dropped because the host wrote while the seat's
- * provider was not watched), the next scan is a first scan: it reports what neither the
- * host nor the seat's template put there (`hostContent`). A new agent's template
- * is stamped without `withSeatWatch` for that reason.
+ * What a scan did not reach is forgotten. When it is reached again, the record
+ * says nothing about it, so what neither the host nor the seat's template put
+ * there (`hostContent`) is reported as "already there". Without a record (none
+ * yet, or dropped because the host wrote while the seat's provider was not
+ * watched) that goes for all of it, so a new agent's template is stamped
+ * without `withSeatWatch`.
  *
  * Every tree here is writable by the seat: it is read through an AnchoredDir,
  * links are recorded and never followed, and nothing but a regular file is opened.
  * The seat also chooses how much is there, so each scan has one `Budget`. What it
  * did not reach is named on one line, repeated while it lasts.
  *
- * Not seen: a change made and undone between two scans, or replaced by a host
- * write that did not read it; what a link points to; what the CLI's own files hold
+ * Not seen: a change made and undone between two scans, or while its place was
+ * not reached, or replaced by a host write that did not read it; what a link points to; what the CLI's own files hold
  * (`cliOwnFiles`); settings folders deeper in the group folder; the container's
  * own home and temp folders.
  */
@@ -46,9 +48,12 @@ type Seat = Pick<AgentGroup, 'id' | 'folder'>;
 
 /** What stands at one watched path. Folders are not recorded, only what is in them. */
 interface Entry {
-  kind: 'file' | 'large file' | 'link' | 'special file' | 'folder not owned by root';
+  kind: 'file' | 'settings not listed' | 'large file' | 'link' | 'special file' | 'folder not owned by root';
   hash: string;
-  /** For a JSON file the watch list names, a hash of each setting, by its path in JSON: `["key"]` or `["key","subkey"]`. */
+  /**
+   * For a JSON file the watch list names, a hash of each setting, by its path in JSON: `["key"]` or
+   * `["key","subkey"]`. While they cannot be listed, those last listed, so the next list is compared with them.
+   */
   settings: Map<string, string>;
 }
 
@@ -58,6 +63,8 @@ interface Snapshot {
   unreached: Map<string, string>;
   /** When the log last named `unreached`, in milliseconds. */
   saidAt?: number;
+  /** The files on the watch list that the host made whole, as it made them; no template need hold them. */
+  hostMade?: Map<string, Entry>;
 }
 
 const MAX_NAMES = 2000;
@@ -71,8 +78,10 @@ const MAX_MILLISECONDS = 1000;
 const SMALL_FOLDER = 4096;
 /** Each file the watch list names has this much of its own. A larger one is not read. */
 const MAX_NAMED_BYTES = 1024 * 1024;
-/** Each setting costs a hash and a place in the record, so a seat must not choose how many there are. */
+/** Each setting costs a hash and a place in the record, so both the file and its place there have this limit. */
 const MAX_SETTINGS_BYTES = 64 * 1024;
+/** Beside its name as the record holds it: the hash, and what JSON puts around the two. */
+const TEXT_PER_SETTING = 70;
 const MAX_PATH = 160;
 const MAX_SETTING = 40;
 const MAX_SETTINGS = 10;
@@ -258,29 +267,40 @@ function entryOf(kind: Entry['kind'], content: string | Uint8Array, settings = n
 /** `named` when the watch list names the file itself, not a folder above it. Undefined for one that sets nothing. */
 function fileEntry(at: string, content: Uint8Array, named: boolean): Entry | undefined {
   if (!named || !at.endsWith('.json')) return entryOf('file', content);
-  if (content.length > MAX_SETTINGS_BYTES) return entryOf('large file', content);
-  const settings = jsonSettings(Buffer.from(content).toString('utf-8'));
+  const settings = jsonSettings(content);
+  if (!settings) return entryOf('settings not listed', content);
   // The CLI writes an empty object as its cache of server-managed settings at every start.
-  return settings?.size === 0 ? undefined : entryOf('file', content, settings);
+  return settings.size === 0 ? undefined : entryOf('file', content, settings);
 }
 
-/** Undefined when the text is not JSON. */
-function jsonSettings(text: string): Map<string, string> | undefined {
-  let parsed: unknown;
+/** Undefined where they cannot be listed: too large, not a JSON object, nested too deep, or too many names. */
+function jsonSettings(content: Uint8Array): Map<string, string> | undefined {
+  if (content.length > MAX_SETTINGS_BYTES) return undefined;
+  const settings = new Map<string, string>();
+  let left = MAX_SETTINGS_BYTES;
+  const add = (names: string[], value: unknown): boolean => {
+    const name = JSON.stringify(names);
+    left -= Buffer.byteLength(JSON.stringify(name)) + TEXT_PER_SETTING;
+    if (left >= 0) settings.set(name, digest('', JSON.stringify(value)));
+    return left >= 0;
+  };
   try {
-    parsed = JSON.parse(text);
+    const parsed: unknown = JSON.parse(Buffer.from(content).toString('utf-8'));
+    if (!isObject(parsed)) return undefined;
+    for (const [key, value] of Object.entries(parsed)) {
+      const children = isObject(value) ? Object.entries(value) : [];
+      if (children.length === 0 && !add([key], value)) return undefined;
+      for (const [child, inner] of children) if (!add([key, child], inner)) return undefined;
+    }
   } catch {
+    // Not JSON, or nested deeper than JSON.parse and JSON.stringify can go.
     return undefined;
   }
-  const settings = new Map<string, string>();
-  for (const [key, value] of Object.entries(parsed ?? {})) {
-    const children = typeof value === 'object' ? Object.entries((value ?? {}) as object) : [];
-    if (children.length === 0) settings.set(JSON.stringify([key]), digest('', JSON.stringify(value)));
-    for (const [child, inner] of children) {
-      settings.set(JSON.stringify([key, child]), digest('', JSON.stringify(inner)));
-    }
-  }
   return settings;
+}
+
+function isObject(value: unknown): value is object {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 interface WatchedRoot {
@@ -314,14 +334,25 @@ function scanSeat(seat: Seat, contract: ProviderHostContract): Snapshot {
 }
 
 /**
- * What the host and the seat's template put in the watched set, for the first
- * scan of a seat: the links to the shared skills, the files the contract
- * creates, and the stamped template's skills and standing instructions.
+ * What the host and the seat's template put at a watched path the record says
+ * nothing about: the links to the shared skills, the files the contract
+ * creates, the stamped template's skills and standing instructions, and what
+ * the host made whole. Read when it is first asked for.
  */
-function hostContent(seat: Seat, contract: ProviderHostContract, now: Snapshot): Snapshot {
+function hostContent(seat: Seat, contract: ProviderHostContract, record: Snapshot | undefined): HostContent {
+  const home = watchedRoots(seat, contract)[0].shown;
+  let made: Map<string, Entry> | undefined;
+  return (at) => {
+    made ??= new Map([...(record?.hostMade ?? []), ...templateContent(seat, contract, home)]);
+    const skill = path.posix.basename(at);
+    return made.get(at) ?? (at === `${home}/skills/${skill}` ? entryOf('link', `/app/skills/${skill}`) : undefined);
+  };
+}
+
+type HostContent = (at: string) => Entry | undefined;
+
+function templateContent(seat: Seat, contract: ProviderHostContract, home: string): Map<string, Entry> {
   const scan = new Scan();
-  const home = contract.stateVolumes.find((volume) => volume.id === contract.watched!.volumeId)!.containerPath;
-  for (const at of now.entries.keys()) scan.add(at, 'link', `/app/skills/${path.posix.basename(at)}`);
   for (const file of contract.files) {
     if (file.prepare.operation !== 'create-if-missing') continue;
     const at = `${home}/${file.relativePath}`;
@@ -335,7 +366,7 @@ function hostContent(seat: Seat, contract: ProviderHostContract, now: Snapshot):
     if (!fs.existsSync(persona)) continue;
     scan.add(`${GROUP_DIR}/${PERSONA_PREPEND_FILE}`, 'file', `${fs.readFileSync(persona, 'utf-8').trimEnd()}\n`);
   }
-  return scan;
+  return scan.entries;
 }
 
 // ── compare ──
@@ -355,24 +386,40 @@ function describeSettings(was: Entry | undefined, is: Entry | undefined): string
 }
 
 function describeChange(at: string, what: string, was: Entry | undefined, is: Entry | undefined): string {
-  const detail = is && is.kind !== 'file' ? ` (${is.kind})` : describeSettings(was, is);
+  const noted = is?.kind === 'large file' && at.endsWith('.json') ? 'large file, settings not listed' : is?.kind;
+  const detail = is && is.kind !== 'file' ? ` (${noted})` : describeSettings(was, is);
   return `${clean(at, MAX_PATH)} ${what}${detail}`;
 }
 
-function changeKind(was: Entry | undefined, is: Entry | undefined): string {
-  return !was ? 'added' : !is ? 'removed' : 'changed';
+/** The line for one path that is not as the record has it, if any. The record is undefined before the first scan. */
+function describeDifference(
+  record: Snapshot | undefined,
+  at: string,
+  is: Entry | undefined,
+  host: HostContent,
+): string | undefined {
+  const was = record?.entries.get(at);
+  if (is && !was && (!record || isUnreached(record, at))) {
+    const own = host(at);
+    return own?.hash === is.hash ? undefined : describeChange(at, 'already there', own, is);
+  }
+  if (was?.hash === is?.hash) return undefined;
+  return describeChange(at, !was ? 'added' : !is ? 'removed' : 'changed', was, is);
 }
 
-/** One line per difference, in path order. On a seat's first scan, `before` is what the host put there. */
-function describeChanges(before: Snapshot, now: Snapshot, firstScan = false): string[] {
-  const lines: string[] = [];
-  for (const at of [...new Set([...before.entries.keys(), ...now.entries.keys()])].sort()) {
-    const was = before.entries.get(at);
-    const is = now.entries.get(at);
-    if (was?.hash === is?.hash || (!is && (firstScan || isUnreached(now, at)))) continue;
-    lines.push(describeChange(at, firstScan ? 'already there' : changeKind(was, is), was, is));
-  }
-  return lines;
+/** One line per difference, in path order. */
+function describeChanges(record: Snapshot | undefined, now: Snapshot, host: HostContent): string[] {
+  return [...new Set([...(record?.entries.keys() ?? []), ...now.entries.keys()])]
+    .sort()
+    .filter((at) => now.entries.has(at) || !isUnreached(now, at))
+    .map((at) => describeDifference(record, at, now.entries.get(at), host))
+    .filter((line) => line !== undefined);
+}
+
+/** Settings that cannot be listed now, but could before: keep those, so the next list names what is new in it. */
+function keepSettings(entry: Entry, last: Entry | undefined): Entry {
+  const listed = entry.kind !== 'settings not listed' && entry.kind !== 'large file';
+  return listed || !last ? entry : { ...entry, settings: last.settings };
 }
 
 /** The line on what the scan did not reach: when that changes, hourly while it lasts, and once when it is over. */
@@ -393,19 +440,26 @@ function describeUnreached(before: Snapshot | undefined, now: Snapshot, time: nu
 
 // ── record and log ──
 
+type EntryRows = Array<[string, Omit<Entry, 'settings'> & { settings: Array<[string, string]> }]>;
+
+function toRows(entries: Map<string, Entry>): EntryRows {
+  return [...entries].map(([at, entry]) => [at, { ...entry, settings: [...entry.settings] }]);
+}
+
+function fromRows(rows: EntryRows): Map<string, Entry> {
+  return new Map(rows.map(([at, entry]) => [at, { ...entry, settings: new Map(entry.settings) }]));
+}
+
 /** Undefined when there is none, or none that can be read: the next scan is then a first scan. */
 function readRecord(file: string): Snapshot | undefined {
   try {
-    const { entries, unreached, saidAt } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
-      entries: Array<[string, Omit<Entry, 'settings'> & { settings: Array<[string, string]> }]>;
+    const { entries, unreached, saidAt, hostMade } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+      entries: EntryRows;
       unreached: Array<[string, string]>;
       saidAt?: number;
+      hostMade: EntryRows;
     };
-    return {
-      entries: new Map(entries.map(([at, entry]) => [at, { ...entry, settings: new Map(entry.settings) }])),
-      unreached: new Map(unreached),
-      saidAt,
-    };
+    return { entries: fromRows(entries), unreached: new Map(unreached), saidAt, hostMade: fromRows(hostMade) };
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
       log.warn('Seat watch: record not read', { record: file, err });
@@ -417,13 +471,14 @@ function readRecord(file: string): Snapshot | undefined {
 function saveRecord(
   seat: Seat,
   file: string,
-  { entries, unreached, saidAt }: Snapshot,
+  { entries, unreached, saidAt, hostMade = new Map() }: Snapshot,
   lines: readonly string[],
 ): void {
   const text = JSON.stringify({
-    entries: [...entries].map(([at, entry]) => [at, { ...entry, settings: [...entry.settings] }]),
+    entries: toRows(entries),
     unreached: [...unreached],
     saidAt,
+    hostMade: toRows(hostMade),
   });
   if (fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === text) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -494,6 +549,8 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
     const record = readRecord(file);
     if (!record) return; // the next scan is a first scan, which knows what the host puts there
     const { entries } = record;
+    const hostMade = (record.hostMade ??= new Map<string, Entry>());
+    const host = hostContent(seat, contract, record);
     const reported = new Map<string, Entry | undefined>();
     const lines: string[] = [];
     const roots = watchedRoots(seat, contract);
@@ -511,16 +568,18 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
       } else {
         const found = standingEntry(at, was, named);
         const sameLarge = named && isLarge(was) && last?.kind === 'large file';
-        if (!sameLarge && found?.hash !== last?.hash) {
-          lines.push(describeChange(at, changeKind(last, found), last, found));
-          if (!reported.has(at)) reported.set(at, last);
-        }
+        const line = sameLarge ? undefined : describeDifference(record, at, found, host);
+        if (line) lines.push(line);
+        if (line && !reported.has(at)) reported.set(at, last);
       }
       // Compared by its change time, which only the next scan sees: that one gives it a line.
       if (named && isLarge(is)) continue;
       const left = standingEntry(at, is, named);
-      if (left) entries.set(at, left);
+      if (left) entries.set(at, keepSettings(left, last));
       else entries.delete(at);
+      if (!named) continue;
+      if (left && (was === undefined || was === 'unread')) hostMade.set(at, left);
+      else if (!left) hostMade.delete(at);
     }
     try {
       saveRecord(seat, file, record, lines);
@@ -541,13 +600,9 @@ function scanAndRecord(seat: Seat, contract: ProviderHostContract): void {
   guarded(seat, (file) => {
     const now = scanSeat(seat, contract);
     const record = readRecord(file);
-    // Where this scan did not reach, what was last seen stands: a named file always, what is in a folder up to a
-    // limit, or a seat that keeps renaming the files of a filled folder would grow the record without end.
-    for (const [at, entry] of record?.entries ?? []) {
-      if (now.entries.has(at) || !isUnreached(now, at)) continue;
-      if (now.unreached.has(at) || now.entries.size < 2 * MAX_NAMES) now.entries.set(at, entry);
-    }
-    const changes = describeChanges(record ?? hostContent(seat, contract, now), now, record === undefined);
+    now.hostMade = record?.hostMade;
+    for (const [at, entry] of now.entries) now.entries.set(at, keepSettings(entry, record?.entries.get(at)));
+    const changes = describeChanges(record, now, hostContent(seat, contract, record));
     saveRecord(seat, file, now, [...changes, ...describeUnreached(record, now, Date.now())]);
   });
 }

@@ -200,7 +200,7 @@ describe('at a spawn', () => {
     await spawn();
     expect(newLines()).toEqual([
       'seat /home/node/.claude/skills/mine/SKILL.md changed',
-      'seat /workspace/agent/.mcp.json changed: -mcpServers.mine',
+      'seat /workspace/agent/.mcp.json changed (settings not listed)',
       'seat /workspace/agent/bunfig.toml removed',
     ]);
   });
@@ -223,7 +223,7 @@ describe('at a spawn', () => {
     for (let i = 0; i < 2001; i++) fs.symlinkSync('/x', home('skills', `${i}`));
     write(home('agents', 'hidden.md'), 'x');
     await spawn(); // the host drops the links, so the scan after its write reaches agents
-    expect(newLines()).toContain('seat /home/node/.claude/agents/hidden.md added');
+    expect(newLines()).toContain('seat /home/node/.claude/agents/hidden.md already there');
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([]);
   });
@@ -435,7 +435,6 @@ describe('a scan', () => {
     write(home('plugins', 'plugin-directory-cache-v2.json'), '{"fetchedAt":1}');
     write(home('plugins', 'store', 'cc-plugin-agents-md_builtin-0a.json'), '{"a":1}');
     write(home('plugins', 'store', 'other.json'), '{"a":1}');
-    write(group('.mcp.json'), 'null');
     write(group('bunfig.toml'), '{}');
     write(home('plugins', 'plugin-directory-cache-mine', 'hooks.json'), '{"a":1}');
     await checkSeat(seat, 'claude');
@@ -480,26 +479,96 @@ describe('a scan', () => {
     expect(newLines()).toEqual([`seat /home/node/.claude/agents/${reached} changed`]);
   });
 
-  it('keeps a bounded record of a folder over the limit whose files keep changing names', async () => {
-    write(home('skills', 'real', 'SKILL.md'), 'x');
-    write(group('bunfig.toml'), 'x');
+  it('holds in its record no more than the last scan reached, whatever a seat writes', async () => {
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    const files = [
+      home('settings.json'),
+      home('remote-settings.json'),
+      group('.claude', 'settings.json'),
+      group('.claude', 'settings.local.json'),
+      group('.mcp.json'),
+    ];
+    const keys = (count: number, name = 'k') =>
+      Object.fromEntries(Array.from({ length: count }, (_, i) => [`${name}${i}`, i]));
+    const contents = {
+      'one long string': 'a'.repeat(64_000),
+      'a list': Array(30_000).fill(1),
+      'a long key': { ['k'.repeat(4000)]: keys(5000) },
+      'too many keys': keys(5000),
+      'as many keys as are listed': keys(700),
+      'escaped characters': keys(300, '\u0001'.repeat(10)),
+    };
+    const listed = ['as many keys as are listed', 'escaped characters'];
+    for (const [name, content] of Object.entries(contents)) {
+      fs.rmSync(home('agents'), { recursive: true, force: true });
+      for (let i = 0; i < 2001; i++) write(home('agents', `${name}-${i}-${'n'.repeat(80)}`), '');
+      for (const file of files) write(file, JSON.stringify(content));
+      await checkSeat(seat, 'claude');
+      const { size } = fs.statSync(record);
+      expect(size, name).toBeLessThan(852_000); // 512 KB for names, 64 KB for each settings file, seven named files
+      const { entries } = JSON.parse(fs.readFileSync(record, 'utf-8'));
+      expect(entries.length, name).toBeLessThanOrEqual(2000 + 7);
+      const lines = newLines().filter((line) => line.includes('.json '));
+      expect(lines, name).toHaveLength(files.length);
+      for (const line of lines) {
+        if (listed.includes(name)) expect(line).toMatch(/: .* and \d+ more$/);
+        else expect(line).toMatch(/ \(settings not listed\)$/);
+      }
+    }
+  });
+
+  it('names a new hook in the settings however much else the seat has put there', async () => {
+    write(home('settings.json'), '{"model":"m"}');
     await checkSeat(seat, 'claude');
-    fs.chmodSync(group('bunfig.toml'), 0);
-    for (let round = 0; round < 4; round++) {
-      fs.rmSync(home('skills', 'many'), { recursive: true, force: true });
-      for (let i = 0; i < 2001; i++) write(home('skills', 'many', `${round}-${i}`), '');
+    for (let i = 0; i < 2001; i++) write(home('agents', `${i}.md`), '');
+    write(home('settings.json'), '{"model":"m","hooks":{"Stop":[]}}');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toContain('seat /home/node/.claude/settings.json changed: +hooks.Stop');
+  });
+
+  it('names once a hook added while the settings could not be listed', async () => {
+    write(home('settings.json'), '{"model":"m"}');
+    await checkSeat(seat, 'claude');
+    const nested = `${'['.repeat(20_000)}${']'.repeat(20_000)}`;
+    for (const pad of [`"${'x'.repeat(70_000)}"`, nested]) {
+      write(home('settings.json'), `{"model":"m","hooks":{"Stop":[]},"pad":${pad}}`);
       await checkSeat(seat, 'claude');
     }
-    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
-    // Twice what a scan of folders may hold, and the one named file.
-    expect(JSON.parse(fs.readFileSync(record, 'utf-8')).entries.length).toBeLessThanOrEqual(4000 + 1);
-    expect(newLines().filter((line) => line.endsWith('removed'))).toEqual([]);
-    // What was last seen of a file the watch names is never crowded out.
-    fs.rmSync(group('bunfig.toml'));
+    write(home('settings.json'), '{"model":"m","hooks":{"Stop":[]}}');
+    await checkSeat(seat, 'claude');
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([
-      'seat /workspace/agent/bunfig.toml removed',
-      expect.stringMatching(/^seat not fully scanned: \/home\/node\/\.claude\/skills /),
+      'seat /home/node/.claude/settings.json added: +model',
+      'seat /home/node/.claude/settings.json changed (settings not listed)',
+      'seat /home/node/.claude/settings.json changed (settings not listed)',
+      'seat /home/node/.claude/settings.json changed: +hooks.Stop',
+    ]);
+  });
+
+  it('forgets a place it did not reach, and names what is there later that the host did not put there', async () => {
+    await withSeatWatch(seat, 'claude', () =>
+      initGroupFilesystem(seat, { instructions: 'From the host.', provider: 'claude' }),
+    );
+    await withSeatWatch(seat, 'claude', async () => void syncSharedSkillLinks(home(), ['skills'], ['shared'], true));
+    for (const name of ['kept', 'gone']) write(home('skills', name, 'SKILL.md'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toHaveLength(2);
+
+    const places = [home('skills'), home('settings.json'), group('instructions.prepend.md')];
+    for (const place of places) fs.chmodSync(place, 0);
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([expect.stringMatching(/^seat not fully scanned: ([^,]*, ){2}[^,]*$/)]);
+
+    for (const place of places) fs.chmodSync(place, 0o700);
+    fs.rmSync(home('skills', 'gone'), { recursive: true });
+    const live = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+    write(home('settings.json'), JSON.stringify({ ...live, hooks: { ...live.hooks, Stop: [] } }));
+    await checkSeat(seat, 'claude');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/settings.json already there: +hooks.Stop',
+      'seat /home/node/.claude/skills/kept/SKILL.md already there',
+      'seat fully scanned again',
     ]);
   });
 
@@ -620,7 +689,7 @@ describe('a scan', () => {
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([
       'seat /home/node/.claude/plugins/large.json added',
-      'seat /workspace/agent/.mcp.json changed (large file)',
+      'seat /workspace/agent/.mcp.json changed (settings not listed)',
     ]);
     const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
     expect(fs.statSync(record).size).toBeLessThan(1024 * 1024);
