@@ -61,11 +61,27 @@ export const CLAUDE_COMPATIBLE_HOST_SURFACES = {
 // The payload owns its transformer: core names no provider's implementation.
 registerProviderFileTransformer('claude-settings', claudeSettingsTransformer);
 
+/** The folders the CLI loads code and prompts from, in the home volume and in a project's `.claude`. */
+const EXTENSION_FOLDERS = ['skills', 'agents', 'commands', 'plugins'];
+
 registerProviderHostContract('claude', {
   modelEndpoints: { api: 'https://api.anthropic.com' },
   modelDomains: ['anthropic.com'],
   seamVersion: PROVIDER_HOST_CONTRACT_SEAM_VERSION,
   ...CLAUDE_COMPATIBLE_HOST_SURFACES,
+  watched: {
+    volumeId: 'claude-home',
+    // remote-settings.json is the CLI's cache of server-managed settings.
+    volumePaths: ['settings.json', 'remote-settings.json', ...EXTENSION_FOLDERS],
+    // The marketplace catalogue and a usage queue, rewritten at a start. The runner's claude.smoke.test.ts
+    // fails when a CLI writes others.
+    cliOwnFiles: ['plugins/plugin-directory-cache-', 'plugins/store/cc-plugin-agents-md_builtin-'],
+    groupPaths: [
+      ...CLAUDE_COMPATIBLE_HOST_SURFACES.projectSettingsFiles,
+      ...EXTENSION_FOLDERS.map((folder) => `.claude/${folder}`),
+      '.mcp.json',
+    ],
+  },
   // The SDK runs a command under its aliases too, so each alias is listed
   // with its command: /usage and /stats are /cost, /reset and /new are the
   // SDK's own /clear, /checkup is /doctor, /settings is /config, /rc is

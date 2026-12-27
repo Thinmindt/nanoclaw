@@ -207,6 +207,16 @@ export class AnchoredDir {
     return fs.readdirSync(this.alias);
   }
 
+  /** The entry names, read as they are asked for, so a caller can stop in a folder of any size. */
+  *names(): Generator<string> {
+    const listing = fs.opendirSync(this.alias);
+    try {
+      for (let entry = listing.readSync(); entry; entry = listing.readSync()) yield entry.name;
+    } finally {
+      listing.closeSync();
+    }
+  }
+
   lstat(name: string): fs.Stats {
     return fs.lstatSync(this.entryPath(name));
   }

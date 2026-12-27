@@ -116,6 +116,17 @@ export interface ProviderInferenceDeclaration {
   speedTiers: readonly string[];
 }
 
+/** Files and folders, by relative path, whose changes the seat watch reports. A folder means all of it. */
+export interface ProviderWatchedFiles {
+  /** The group's state volume that holds `volumePaths`. */
+  volumeId: string;
+  volumePaths: readonly string[];
+  /** Regular files under `volumePaths` that the provider's CLI rewrites by itself, by path prefix: never reported. */
+  cliOwnFiles: readonly string[];
+  /** Below the group folder. */
+  groupPaths: readonly string[];
+}
+
 export interface ProviderHostContract {
   /** HTTPS domains used by this runtime, exempt from default gateway approval. */
   modelDomains?: readonly string[];
@@ -136,10 +147,12 @@ export interface ProviderHostContract {
   files: readonly ProviderPreparedFile[];
   /**
    * Settings files the provider's CLI reads from the group folder, relative to
-   * it. At every spawn core leaves each absent or a regular file holding a
-   * JSON object, moving anything else aside.
+   * it. At every spawn core leaves each absent or a regular file of up to
+   * 1 MB holding a JSON object, moving anything else aside.
    */
   projectSettingsFiles?: readonly string[];
+  /** What the seat watch (src/seat-watch.ts) compares for this provider's seats; absent means they are not watched. */
+  watched?: ProviderWatchedFiles;
   /** Present only when the mixed-version compatibility adapter must be registered. */
   legacyHostAdapter?: 'required';
   commands?: {
@@ -425,6 +438,15 @@ export function assertProviderHostContractShape(provider: string, contract: Prov
 
   for (const relativePath of contract.projectSettingsFiles ?? []) {
     assertRelativePath(relativePath, `${provider}.projectSettingsFiles`);
+  }
+
+  if (contract.watched !== undefined) {
+    assertReference(volumeIds, contract.watched.volumeId, `${provider}.watched.volumeId`);
+    for (const field of ['volumePaths', 'cliOwnFiles', 'groupPaths'] as const) {
+      for (const relativePath of contract.watched[field]) {
+        assertRelativePath(relativePath, `${provider}.watched.${field}`);
+      }
+    }
   }
 
   for (const file of contract.files) {

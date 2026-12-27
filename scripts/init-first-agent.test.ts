@@ -125,6 +125,12 @@ describe('scripts/init-first-agent.ts', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(messagingGroups()).toEqual([{ channel_type: 'telegram', platform_id: 'telegram:42', instance: 'telegram' }]);
     expect((await w).to).toMatchObject({ platformId: 'telegram:42', instance: 'telegram' });
+
+    // The seat watch (src/seat-watch.ts) has the instructions the script wrote on record, as the host's.
+    const watch = path.join(cwd, 'data', 'seat-watch');
+    const [record] = fs.readdirSync(path.join(watch, 'records'));
+    expect(fs.readFileSync(path.join(watch, 'records', record), 'utf-8')).toContain('instructions.prepend.md');
+    expect(fs.existsSync(path.join(watch, 'changes.log'))).toBe(false);
   }, 60_000);
 
   // The same chat paired on the default bot and on a named bot: two rows,

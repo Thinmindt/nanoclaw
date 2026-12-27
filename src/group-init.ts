@@ -2,20 +2,22 @@ import fs from 'fs';
 import path from 'path';
 
 import { DATA_DIR, DEFAULT_AGENT_PROVIDER, GROUPS_DIR } from './config.js';
-import { ensureContainerConfig } from './db/container-configs.js';
+import { ensureContainerConfig, getContainerConfig } from './db/container-configs.js';
 import { stageGroupPersona } from './group-persona.js';
 import { log } from './log.js';
 import { prepareClaudeMemorySettings } from './migrate-claude-memory-settings.js';
 import { getProviderHostContract } from './provider-contracts/registry.js';
 import { initializeProviderGroupSurfaces } from './provider-contracts/realize.js';
 import { providerProvidesAgentSurfaces } from './providers/provider-container-registry.js';
+import { resolveProviderName } from './providers/provider-name.js';
+import { withSeatWatch } from './seat-watch.js';
 import type { AgentGroup } from './types.js';
 
 /**
  * Initialize the on-disk filesystem state for an agent group. Idempotent:
  * re-running on a healthy, already-initialized group changes nothing. A Claude
- * settings file that is not a JSON object in a regular file is moved aside on
- * every call (provider-contracts/realize.ts).
+ * settings file that is not a JSON object in a regular file, or is over 1 MB, is
+ * moved aside on every call (provider-contracts/realize.ts).
  *
  * Called once per group lifetime at creation, or defensively from
  * `buildMounts()` for groups that pre-date this code path.
@@ -30,8 +32,6 @@ export async function initGroupFilesystem(
   group: AgentGroup,
   opts?: { instructions?: string; provider?: string | null },
 ): Promise<void> {
-  const initialized: string[] = [];
-
   // `opts.provider` absent means "caller has no provider opinion" — for a
   // brand-new group that resolves to the instance default, so the scaffold and
   // the stamped config row both match it. A caller that knows the provider
@@ -40,6 +40,14 @@ export async function initGroupFilesystem(
   // default. ensureContainerConfig is INSERT OR IGNORE, so this only stamps a
   // genuinely new group; existing rows are never touched.
   const providerHint = (opts?.provider ?? DEFAULT_AGENT_PROVIDER).toLowerCase();
+  // A group that exists already is on the provider in its row, whatever this call was given.
+  const row = await getContainerConfig(group.id);
+  const provider = row ? resolveProviderName(null, row.provider) : providerHint;
+  await withSeatWatch(group, provider, () => scaffold(group, providerHint, opts?.instructions));
+}
+
+async function scaffold(group: AgentGroup, providerHint: string, instructions: string | undefined): Promise<void> {
+  const initialized: string[] = [];
 
   // Default agent surfaces apply unless the provider declares (at registration)
   // that it provides its own.
@@ -61,7 +69,7 @@ export async function initGroupFilesystem(
     initialized.push('plugins/');
   }
 
-  if (opts?.instructions && stageGroupPersona(groupDir, opts.instructions)) {
+  if (instructions && stageGroupPersona(groupDir, instructions)) {
     initialized.push('instructions.prepend.md');
   }
 

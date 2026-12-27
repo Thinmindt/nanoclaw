@@ -261,11 +261,11 @@ async function session(
   steps: typeof script,
   home = newSeat(),
   continuation?: string,
-): Promise<{ requests: string[]; results: Array<{ isError?: boolean }>; continuation?: string }> {
+): Promise<{ requests: string[]; results: Array<{ isError?: boolean; text?: string | null }>; continuation?: string }> {
   requests = [];
   script = steps;
   const query = seatProvider(home).query({ prompt: prompts[0], cwd, continuation });
-  const results: Array<{ isError?: boolean }> = [];
+  const results: Array<{ isError?: boolean; text?: string | null }> = [];
   for await (const event of query.events) {
     if (event.type === 'init') continuation = event.continuation;
     if (event.type !== 'result') continue;
@@ -416,6 +416,13 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     });
   }, 180_000);
 
+  // Anyone in the seat's chat can type it. The seat watch (src/seat-watch.ts on the host) leaves extra
+  // mounts out because nothing in them loads; a CLI that takes the command fails here.
+  it('refuses to make an extra mount an added directory with /add-dir', async () => {
+    const { results } = await session([`/add-dir ${mount}`], []);
+    expect(results[0].text).toBe("/add-dir isn't available in this environment.");
+  }, 120_000);
+
   it('loads nothing from a clone in a scratch mount, before or after a compaction, edits and git', async () => {
     const home = newSeat();
     const inClone = (file: string) => path.join(clone, file);
@@ -482,6 +489,17 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     expect(occurrences(after, MEMORY_MARKER)).toBe(1);
     // The flag the conversation archive leaves summaries out by.
     expect(fs.readFileSync(transcriptPath(home, first.continuation!), 'utf-8')).toContain('"isCompactSummary":true');
+
+    // What the CLI wrote by itself where the host's seat watch looks. A CLI that writes another name fails here:
+    // add it to `cliOwnFiles` in the host's src/provider-contracts/claude.ts, or the watch reports it as the seat's.
+    const written = fs
+      .readdirSync(home, { recursive: true, withFileTypes: true })
+      .filter((entry) => !entry.isDirectory())
+      .map((entry) => path.relative(home, path.join(entry.parentPath, entry.name)))
+      .filter((file) => /^(skills|agents|commands|plugins)\//.test(file));
+    const own = /^plugins\/(plugin-directory-cache-|store\/cc-plugin-agents-md_builtin-)[^/]*$/;
+    expect(written.length).toBeGreaterThan(0);
+    expect(written.filter((file) => !own.test(file))).toEqual([]);
   }, 180_000);
 
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {

@@ -60,8 +60,14 @@ import { normalizeName } from '../src/modules/agent-to-agent/db/agent-destinatio
 import { addMember } from '../src/modules/permissions/db/agent-group-members.js';
 import { getUserRoles, grantRole } from '../src/modules/permissions/db/user-roles.js';
 import { upsertUser } from '../src/modules/permissions/db/users.js';
-import { ensureContainerConfig, updateContainerConfigScalars } from '../src/db/container-configs.js';
+import {
+  ensureContainerConfig,
+  getContainerConfig,
+  updateContainerConfigScalars,
+} from '../src/db/container-configs.js';
 import { namespacedPlatformId } from '../src/platform-id.js';
+import { resolveProviderName } from '../src/providers/provider-name.js';
+import { withSeatWatch } from '../src/seat-watch.js';
 import type { AgentGroup, MessagingGroup } from '../src/types.js';
 
 type Role = 'owner' | 'admin' | 'member';
@@ -292,11 +298,13 @@ async function main(): Promise<void> {
     }
     // A reused group keeps its provider because this insert is idempotent.
     await ensureContainerConfig(ag.id, pickedProvider);
-    stageGroupPersona(
-      path.resolve(GROUPS_DIR, folder),
-      `# ${args.agentName}\n\n` +
-        `You are ${args.agentName}, a personal NanoClaw agent for ${args.displayName}. ` +
-        'When the user first reaches out (or you receive a system welcome prompt), introduce yourself briefly and invite them to chat. Keep replies concise.',
+    await withSeatWatch(ag, resolveProviderName(null, (await getContainerConfig(ag.id))?.provider), async () =>
+      stageGroupPersona(
+        path.resolve(GROUPS_DIR, folder),
+        `# ${args.agentName}\n\n` +
+          `You are ${args.agentName}, a personal NanoClaw agent for ${args.displayName}. ` +
+          'When the user first reaches out (or you receive a system welcome prompt), introduce yourself briefly and invite them to chat. Keep replies concise.',
+      ),
     );
   }
 

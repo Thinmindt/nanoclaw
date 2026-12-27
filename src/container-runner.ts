@@ -60,6 +60,7 @@ import { initGroupFilesystem } from './group-init.js';
 import { getAgentMailbox } from './mailbox/index.js';
 import { inboundMailboxDir } from './mailbox/sqlite/paths.js';
 import { stopTypingRefresh } from './modules/typing/index.js';
+import { withSeatWatch } from './seat-watch.js';
 import { log } from './log.js';
 import { invalidPackage } from './package-names.js';
 import { validateAdditionalMounts } from './modules/mount-security/index.js';
@@ -482,12 +483,13 @@ async function spawnContainer(session: Session): Promise<void> {
   void refreshStaleGroupImage(agentGroup.id, containerConfig.imageTag);
 
   const providerName = resolveProviderName(session.agent_provider, containerConfig.provider);
-  await initGroupFilesystem(agentGroup, { provider: providerName });
-
   // Resolve the effective provider + any host-side contribution it declares
   // (extra mounts, env passthrough). Computed once and threaded through both
   // buildMounts and buildContainerArgs so side effects (mkdir, etc.) fire once.
-  const { provider, contribution, surfaces } = await resolveProviderContribution(session, agentGroup, containerConfig);
+  const { provider, contribution, surfaces } = await withSeatWatch(agentGroup, providerName, async () => {
+    await initGroupFilesystem(agentGroup, { provider: providerName });
+    return resolveProviderContribution(session, agentGroup, containerConfig);
+  });
 
   const containerName = `nanoclaw-v2-${agentGroup.folder}-${Date.now()}`;
   const mounts = await buildMounts(agentGroup, session, containerConfig, provider, contribution, surfaces);

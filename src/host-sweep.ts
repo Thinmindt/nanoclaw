@@ -12,16 +12,20 @@
  * stable.
  */
 import { INSTALL_SLUG } from './config.js';
-import { retryPendingAdoptions, stopOrphanedSessions } from './container-runner.js';
+import { isContainerRunning, retryPendingAdoptions, stopOrphanedSessions } from './container-runner.js';
+import { getAgentGroup } from './db/agent-groups.js';
+import { getContainerConfig } from './db/container-configs.js';
 import { ensureEgressNetwork } from './egress-lockdown.js';
 import { getActiveSessions } from './db/sessions.js';
 import { peekSessionDriver } from './drivers/index.js';
 import type { SessionWatch } from './drivers/types.js';
 import { log } from './log.js';
+import { resolveProviderName } from './providers/provider-name.js';
 import { registerReconcileEnqueue } from './reconcile-feeds.js';
 import { createReconcileQueue, type InProcessReconcileQueue } from './reconcile-queue.js';
 import { reconcileSession } from './reconcile-session.js';
 import { sessionKey } from './reconcile.js';
+import { checkSeat } from './seat-watch.js';
 
 export {
   ABSOLUTE_CEILING_MS,
@@ -124,6 +128,7 @@ export function startHostSweep(): void {
         }
       },
       // MODULE-HOOK:approvals-reason-sweep:end
+      'singleton:seat-watch': checkRunningSeats,
     },
   });
   // Event feeds — additive over the resync floor: mail writes and runtime
@@ -132,6 +137,21 @@ export function startHostSweep(): void {
   registerReconcileEnqueue(feedEnqueue);
   armRuntimeWatch();
   void sweep();
+}
+
+async function checkRunningSeats(): Promise<void> {
+  const checked = new Set<string>();
+  for (const session of await getActiveSessions()) {
+    if (!isContainerRunning(session.id)) continue;
+    const group = (await getAgentGroup(session.agent_group_id))!;
+    const config = await getContainerConfig(group.id);
+    const provider = resolveProviderName(session.agent_provider, config?.provider);
+    if (checked.has(`${group.id} ${provider}`)) continue;
+    checked.add(`${group.id} ${provider}`);
+    await checkSeat(group, provider);
+    // A scan holds the event loop, so let other work run between two seats.
+    await new Promise((resolve) => setImmediate(resolve));
+  }
 }
 
 export function stopHostSweep(): void {
@@ -160,8 +180,8 @@ async function sweep(): Promise<void> {
   if (!running || !tickQueue) return;
 
   // Enqueue order matches the loop this replaces: egress re-heal, then every
-  // active session, then the approvals scan; the orphan-container stop last. Keys START in that order; up to
-  // RECONCILE_CONCURRENCY of them run at once.
+  // active session, then the approvals scan and the seat watch; the orphan-container stop last.
+  // Keys START in that order; up to RECONCILE_CONCURRENCY of them run at once.
   tickQueue.add('singleton:egress-reheal');
   try {
     const sessions = await getActiveSessions();
@@ -172,6 +192,7 @@ async function sweep(): Promise<void> {
     log.error('Host sweep error', { err });
   }
   tickQueue.add('singleton:approvals-scan');
+  tickQueue.add('singleton:seat-watch');
   tickQueue.add('singleton:orphan-containers');
 
   // The tick ends — and the next one is armed — only after everything this
