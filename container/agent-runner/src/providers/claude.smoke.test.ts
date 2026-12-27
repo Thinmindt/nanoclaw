@@ -489,6 +489,18 @@ const requestFor = (bodies: string[], prompt: string) => bodies.find((b) => b.in
     expect(occurrences(after, MEMORY_MARKER)).toBe(1);
     // The flag the conversation archive leaves summaries out by.
     expect(fs.readFileSync(transcriptPath(home, first.continuation!), 'utf-8')).toContain('"isCompactSummary":true');
+
+    // What the CLI wrote by itself where the host's seat watch looks. A CLI that writes another name fails here:
+    // add it to `cliOwnFiles` in the host's src/provider-contracts/claude.ts, or the watch reports it as the seat's.
+    const written = ['skills', 'agents', 'commands', 'plugins'].flatMap((folder) =>
+      fs
+        .globSync(`${folder}/**`, { cwd: home, withFileTypes: true })
+        .filter((entry) => !entry.isDirectory())
+        .map((entry) => path.relative(home, path.join(entry.parentPath, entry.name))),
+    );
+    const own = /^plugins\/(plugin-directory-cache-|store\/cc-plugin-agents-md_builtin-)[^/]*$/;
+    expect(written.length).toBeGreaterThan(0);
+    expect(written.filter((file) => !own.test(file))).toEqual([]);
   }, 180_000);
 
   it('completes a turn with a corrupt user settings file (criterion 2)', async () => {
