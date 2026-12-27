@@ -1,7 +1,8 @@
 /**
  * `ncl running show` and `ncl running stop`: what is running, and a warned stop of one entry. Installed by the
  * add-playground skill, operator-only. The host also writes the list to `data/running.json` every few seconds,
- * and each stop to `data/running-stops.jsonl`. No agent's container mounts either file.
+ * and each stop to `data/running-stops.jsonl`. No agent's container mounts either file. With RUNNING_STOP_REQUESTS
+ * set, the host also takes the workbench board's requests to stop an entry, from the file it names.
  *
  * An entry is a playground run, or a seat's conversation with everything its container has running. Stopping a
  * conversation stops the job, not the seat: the host would start a seat stopped in mid-job again on the same
@@ -16,6 +17,7 @@ import { getContainerStartedAtMs, isContainerRunning } from '../../container-run
 import { getAgentGroup } from '../../db/agent-groups.js';
 import { getMessagingGroup } from '../../db/messaging-groups.js';
 import { getActiveSessions, getSession } from '../../db/sessions.js';
+import { envValue } from '../../env.js';
 import { onHostStart } from '../../host-lifecycle.js';
 import { log } from '../../log.js';
 import { notifyAgent } from '../../modules/approvals/index.js';
@@ -26,6 +28,9 @@ import { register } from '../registry.js';
 import { isSeatWorking } from './restart.js';
 
 const LIST_EVERY_MS = 5000;
+const REQUESTS_EVERY_MS = 5000;
+/** The board tells its reader after 30 seconds that a request was not taken, so an older one must not act. */
+const REQUEST_MAX_AGE_MS = 20_000;
 const NOTE =
   'A conversation is working while it has a message in hand, or a helper or background command running. What a ' +
   'Codex seat leaves running after its answer is not seen: that seat looks idle.';
@@ -50,12 +55,19 @@ interface RunningEntry {
 
 /** The stop times asked for, by entry id. */
 const stops = new Map<string, number>();
+/** When the board's request file was last read; unset while the host takes no requests. */
+let requestsReadAt: string | undefined;
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Every playground run, and every conversation whose container is up. */
-async function listRunning(): Promise<{ written_at: string; note: string; running: RunningEntry[] }> {
+async function listRunning(): Promise<{
+  written_at: string;
+  requests_read_at?: string;
+  note: string;
+  running: RunningEntry[];
+}> {
   const running: RunningEntry[] = [];
   for (const [id, run] of playgroundRuns) {
     running.push({
@@ -84,7 +96,7 @@ async function listRunning(): Promise<{ written_at: string; note: string; runnin
     const due = stops.get(entry.id);
     if (due) entry.stop_at = iso(due);
   }
-  return { written_at: iso(Date.now()), note: NOTE, running };
+  return { written_at: iso(Date.now()), requests_read_at: requestsReadAt, note: NOTE, running };
 }
 
 onHostStart(() => {
@@ -173,6 +185,74 @@ async function stopEntry(id: string, by: string): Promise<{ what: string; stop_a
     });
   return { what: `${seat}'s ${kind} ${id}`, stop_at: iso(stopAt) };
 }
+
+/** One line of the request file. The skill's `resources/stop-request.example.jsonl` is the shape both sides test. */
+interface StopRequest {
+  /** When the owner confirmed it. */
+  time: string;
+  id: string;
+  kind: string;
+  seat: string;
+  /** Who confirmed it, as Tailscale names them. */
+  login: string;
+}
+
+function parseRequest(line: string): StopRequest | null {
+  try {
+    const request = JSON.parse(line) as StopRequest;
+    // A time still to come would be good again after the next host start.
+    return request.login && Date.parse(request.time) <= Date.now() ? request : null;
+  } catch {
+    return null;
+  }
+}
+
+async function takeRequest({ id, login }: StopRequest): Promise<string> {
+  try {
+    const { stop_at } = await stopEntry(id, `board (${login})`);
+    return `acted on, stops at ${stop_at}`;
+  } catch (err) {
+    return `refused: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+onHostStart(() => {
+  const file = envValue('RUNNING_STOP_REQUESTS');
+  if (!file) return;
+  let since = Date.now();
+  const isOld = ({ time }: StopRequest) => Date.parse(time) < Math.max(since, Date.now() - REQUEST_MAX_AGE_MS);
+  /** How many bytes of the file are dealt with. */
+  let done = 0;
+  let atStart = true;
+  const poll = async () => {
+    try {
+      // The board makes the file with its first request.
+      const bytes = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+      requestsReadAt = iso(Date.now());
+      if (bytes.length < done) {
+        since = Date.now();
+        done = 0;
+        atStart = true;
+      }
+      let skipped = 0;
+      for (let end = bytes.indexOf('\n', done); end !== -1; end = bytes.indexOf('\n', done)) {
+        const line = bytes.toString('utf8', done, end);
+        done = end + 1;
+        const request = parseRequest(line);
+        if (!request) log.info('Stop request', { outcome: 'bad', line });
+        else if (!isOld(request)) log.info('Stop request', { outcome: await takeRequest(request), line });
+        else if (atStart) skipped += 1;
+        else log.info('Stop request', { outcome: 'too old', line });
+      }
+      if (atStart) log.info('Taking stop requests', { file, skipped });
+      atStart = false;
+    } catch (err) {
+      log.warn('Could not read the stop requests', { err });
+    }
+    setTimeout(() => void poll(), REQUESTS_EVERY_MS).unref();
+  };
+  void poll();
+});
 
 register({
   name: 'running-show',
