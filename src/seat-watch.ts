@@ -25,7 +25,7 @@
  *
  * Not seen: a change made and undone between two scans, or while its place was
  * not reached, or replaced by a host write that did not read it; what a link points to; what the CLI's own files hold
- * (`cliOwnFiles`); settings folders deeper in the group folder; the container's
+ * (`cliOwnFiles`); settings folders deeper in the group folder, and a `.env` in it; the container's
  * own home and temp folders.
  */
 import { createHash } from 'crypto';
@@ -572,8 +572,6 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
         if (line) lines.push(line);
         if (line && !reported.has(at)) reported.set(at, last);
       }
-      // Compared by its change time, which only the next scan sees: that one gives it a line.
-      if (named && isLarge(is)) continue;
       const left = standingEntry(at, is, named);
       if (left) entries.set(at, keepSettings(left, last));
       else entries.delete(at);

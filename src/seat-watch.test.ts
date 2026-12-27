@@ -493,7 +493,8 @@ describe('a scan', () => {
       Object.fromEntries(Array.from({ length: count }, (_, i) => [`${name}${i}`, i]));
     const contents = {
       'one long string': 'a'.repeat(64_000),
-      'a list': Array(30_000).fill(1),
+      'a long list': Array(30_000).fill(1),
+      'a short list': Array(300).fill(1),
       'a long key': { ['k'.repeat(4000)]: keys(5000) },
       'too many keys': keys(5000),
       'as many keys as are listed': keys(700),
@@ -703,6 +704,33 @@ describe('a scan', () => {
     fs.rmdirSync(blocked);
     await checkSeat(seat, 'claude');
     expect(newLines().filter((line) => line.includes('a.md'))).toHaveLength(1);
+  });
+
+  it('names what a host write replaced once the log can be written again', async () => {
+    write(group('instructions.prepend.md'), 'Before.');
+    await checkSeat(seat, 'claude');
+    newLines();
+    await withSeatWatch(seat, 'claude', async () => {
+      write(group('instructions.prepend.md'), 'From the seat.');
+      settings.SEAT_WATCH_LOG = ROOT; // a folder, so no line can be added to it
+      stageGroupPersona(group(), 'From the host.');
+    });
+    settings.SEAT_WATCH_LOG = undefined;
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /workspace/agent/instructions.prepend.md changed']);
+  });
+
+  it('stops when a scan takes too long, and still sees a change to the settings', async () => {
+    write(home('agents', 'a.md'), 'x');
+    write(home('settings.json'), '{"model":"m"}');
+    let time = 0;
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => (time += 1001));
+    await checkSeat(seat, 'claude');
+    clock.mockRestore();
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/settings.json added: +model',
+      expect.stringMatching(/^seat not fully scanned: .*agents \(out of time\)/),
+    ]);
   });
 
   it('waits for a host write in progress', async () => {
