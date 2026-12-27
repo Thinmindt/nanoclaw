@@ -73,7 +73,8 @@ registerProviderHostContract('claude', {
     volumeId: 'claude-home',
     // remote-settings.json is the CLI's cache of server-managed settings.
     volumePaths: ['settings.json', 'remote-settings.json', ...EXTENSION_FOLDERS],
-    // The marketplace catalogue and a usage queue, rewritten at a start.
+    // The marketplace catalogue and a usage queue, rewritten at a start. The runner's claude.smoke.test.ts
+    // fails when a CLI writes others.
     cliOwnFiles: ['plugins/plugin-directory-cache-', 'plugins/store/cc-plugin-agents-md_builtin-'],
     groupPaths: [
       ...CLAUDE_COMPATIBLE_HOST_SURFACES.projectSettingsFiles,

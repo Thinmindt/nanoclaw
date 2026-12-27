@@ -4,17 +4,21 @@
  *
  * The watched names come from the provider's host contract (`watched`), plus the
  * few that any provider's runner reads. A seat is compared with the record of
- * what the host last saw there before every host write to those names
+ * what the host last saw there before a host write to those names
  * (`withSeatWatch`, so at every spawn) and once a minute while it runs
- * (`checkSeat`, from the host sweep). The record and the log are host-only;
- * without a record, the next scan is a first scan again.
+ * (`checkSeat`, from the host sweep). The record and the log are host-only.
+ *
+ * Without a record, the next scan is a first scan: it reports what neither the
+ * host nor the seat's template put there (`hostContent`). A new agent's template
+ * is stamped without `withSeatWatch` for that reason.
  *
  * Every tree here is writable by the seat: it is read through an AnchoredDir,
  * links are recorded and never followed, and nothing but a regular file is opened.
  *
  * Not seen: a change made and undone between two scans, or made while a host
- * write runs; what the CLI's own files hold (`cliOwnFiles`); settings folders
- * deeper in the group folder; the container's own home and temp folders.
+ * write runs; what a link points to; what the CLI's own files hold
+ * (`cliOwnFiles`); settings folders deeper in the group folder; the container's
+ * own home and temp folders.
  */
 import { createHash } from 'crypto';
 import fs from 'fs';
@@ -35,20 +39,24 @@ type Seat = Pick<AgentGroup, 'id' | 'folder'>;
 
 /** What stands at one watched path. Folders are not recorded, only what is in them. */
 interface Entry {
-  kind: 'file' | 'link' | 'special file' | 'folder not owned by root';
+  kind: 'file' | 'file over 64 KB' | 'link' | 'special file' | 'folder not owned by root';
   hash: string;
-  /** A hash of each setting in a JSON file, by its path in JSON: `["key"]` or `["key","subkey"]`. */
+  /** For a JSON file the watch list names, a hash of each setting, by its path in JSON: `["key"]` or `["key","subkey"]`. */
   settings: Map<string, string>;
 }
 
 interface Snapshot {
   entries: Map<string, Entry>;
-  /** Why the scan did not see everything. */
-  problems: Set<string>;
+  /** The paths the scan did not reach, or not fully, and why. */
+  unreached: Map<string, string>;
 }
 
 const MAX_ENTRIES = 2000;
 const MAX_BYTES = 32 * 1024 * 1024;
+/** Each setting costs a hash and a place in the record, so a seat must not choose how many there are. */
+const MAX_SETTINGS_BYTES = 64 * 1024;
+/** The record holds the full path of every file, so a seat must not choose how long it is. */
+const MAX_FOLDER_PATH = 1024;
 const MAX_PATH = 160;
 const MAX_SETTING = 40;
 const MAX_SETTINGS = 10;
@@ -73,7 +81,7 @@ function clean(text: string, max: number): string {
 
 class Scan implements Snapshot {
   entries = new Map<string, Entry>();
-  problems = new Set<string>();
+  unreached = new Map<string, string>();
   private seen = 0;
   private bytes = 0;
 
@@ -95,19 +103,17 @@ class Scan implements Snapshot {
 
   /**
    * Record `name` in `dir`: only `rest` below it when given, else all of it.
-   * `listed` when a folder listing named it; only those count towards the cap,
+   * `listed` when a folder listing named it. The limits hold back only those,
    * so a seat cannot fill a folder to hide a change to its settings.
    */
   private visit(dir: AnchoredDir, name: string, at: string, rest: string[], listed = false): void {
     try {
       const stat = dir.lstat(name);
-      if (listed && ++this.seen > MAX_ENTRIES) {
-        this.problems.add(`more than ${MAX_ENTRIES} files and folders`);
-      } else if (stat.isDirectory()) {
+      if (stat.isDirectory()) {
         const child = dir.openDir(name)!;
         try {
           if (rest.length > 0) this.visit(child, rest[0], `${at}/${rest[0]}`, rest.slice(1));
-          else for (const next of child.entries()) this.visit(child, next, `${at}/${next}`, [], true);
+          else this.list(child, at);
         } finally {
           child.close();
         }
@@ -116,28 +122,45 @@ class Scan implements Snapshot {
       } else if (stat.isFile()) {
         // The file itself, not one in a folder a seat gave such a name.
         const own = this.cliOwnFiles.some((prefix) => at.startsWith(prefix) && !at.slice(prefix.length).includes('/'));
-        if (!own) this.file(dir, name, at);
+        if (!own) this.file(dir, name, at, listed);
       } else {
         this.add(at, 'special file', '');
       }
     } catch (err) {
       if (!listed && (err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      this.problems.add(`could not read ${clean(at, MAX_PATH)}`);
+      this.unreached.set(at, 'could not be read');
     }
   }
 
-  private file(dir: AnchoredDir, name: string, at: string): void {
+  private list(dir: AnchoredDir, at: string): void {
+    if (at.length > MAX_FOLDER_PATH) {
+      this.unreached.set(at, 'path too long');
+      return;
+    }
+    for (const name of dir.entries()) {
+      if (this.seen === MAX_ENTRIES) {
+        this.unreached.set(at, `more than ${MAX_ENTRIES} files and folders`);
+        return;
+      }
+      this.seen++;
+      this.visit(dir, name, `${at}/${name}`, [], true);
+    }
+  }
+
+  private file(dir: AnchoredDir, name: string, at: string, listed: boolean): void {
     const fd = dir.openReadFd(name);
     try {
       const { size } = fs.fstatSync(fd);
-      if (this.bytes + size > MAX_BYTES) {
-        this.problems.add(`more than ${MAX_BYTES / 1024 / 1024} MB`);
+      if ((listed ? this.bytes : 0) + size > MAX_BYTES) {
+        this.unreached.set(at, `more than ${MAX_BYTES / 1024 / 1024} MB`);
         return;
       }
       this.bytes += size;
       const buffer = Buffer.alloc(size);
       const content = buffer.subarray(0, fs.readSync(fd, buffer, 0, size, 0));
-      const settings = name.endsWith('.json') ? jsonSettings(content.toString('utf-8')) : undefined;
+      if (listed || !name.endsWith('.json')) return this.add(at, 'file', content);
+      if (size > MAX_SETTINGS_BYTES) return this.add(at, 'file over 64 KB', content);
+      const settings = jsonSettings(content.toString('utf-8'));
       // An empty object sets nothing: the CLI writes one as its cache of server-managed settings at every start.
       if (settings?.size !== 0) this.add(at, 'file', content, settings);
     } finally {
@@ -155,6 +178,8 @@ class Scan implements Snapshot {
   workingDirectories(sessionsRoot: string): void {
     if (!fs.existsSync(sessionsRoot)) return;
     for (const session of fs.readdirSync(sessionsRoot)) {
+      // The group's own state, such as .claude-shared.
+      if (session.startsWith('.')) continue;
       const root = path.join(sessionsRoot, session);
       const shown = `${session}:/workspace`;
       this.tree(root, shown, [RUNNER_CWD]);
@@ -242,11 +267,11 @@ function describeChanges(before: Snapshot, now: Snapshot, firstScan = false): st
     const is = now.entries.get(at);
     if (was?.hash === is?.hash || (firstScan && !is)) continue;
     const what = firstScan ? 'already there' : !was ? 'added' : !is ? 'removed' : 'changed';
-    const kind = is && is.kind !== 'file' ? ` (${is.kind})` : '';
-    lines.push(`${clean(at, MAX_PATH)} ${what}${kind}${describeSettings(was, is)}`);
+    const detail = is && is.kind !== 'file' ? ` (${is.kind})` : describeSettings(was, is);
+    lines.push(`${clean(at, MAX_PATH)} ${what}${detail}`);
   }
-  for (const problem of now.problems) {
-    if (!before.problems.has(problem)) lines.push(`scan incomplete: ${problem}`);
+  for (const [at, why] of now.unreached) {
+    if (!before.unreached.has(at)) lines.push(`${clean(at, MAX_PATH)} not fully scanned: ${why}`);
   }
   return lines;
 }
@@ -255,24 +280,25 @@ function describeChanges(before: Snapshot, now: Snapshot, firstScan = false): st
 
 function readRecord(file: string): Snapshot | undefined {
   if (!fs.existsSync(file)) return undefined;
-  const { entries, problems } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+  const { entries, unreached } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
     entries: Array<[string, Omit<Entry, 'settings'> & { settings: Array<[string, string]> }]>;
-    problems: string[];
+    unreached: Array<[string, string]>;
   };
   return {
     entries: new Map(entries.map(([at, entry]) => [at, { ...entry, settings: new Map(entry.settings) }])),
-    problems: new Set(problems),
+    unreached: new Map(unreached),
   };
 }
 
-function writeRecord(file: string, { entries, problems }: Snapshot): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const text = JSON.stringify({
+function recordText({ entries, unreached }: Snapshot): string {
+  return JSON.stringify({
     entries: [...entries].map(([at, entry]) => [at, { ...entry, settings: [...entry.settings] }]),
-    problems: [...problems],
+    unreached: [...unreached],
   });
-  fs.writeFileSync(`${file}.tmp`, text, { flush: true });
-  fs.renameSync(`${file}.tmp`, file);
+}
+
+function recordFile(seat: Seat): string {
+  return path.join(DATA_DIR, 'seat-watch', 'records', `${seat.id}.json`);
 }
 
 /** SEAT_WATCH_LOG in `.env` names a file in a folder some seat mounts read-only; unset, no seat sees the log. */
@@ -286,25 +312,40 @@ function appendLines(seat: Seat, lines: readonly string[]): void {
 /** Records whose last scan failed, so a lasting failure is said once. */
 const failing = new Set<string>();
 
+/** Whether `at` is, or lies below, a path a scan did not reach. */
+function isUnreached(scan: Snapshot, at: string): boolean {
+  return [...scan.unreached.keys()].some((missed) => at === missed || at.startsWith(`${missed}/`));
+}
+
 /** Report what changed since the record and update it; after a host write, only update it. */
 function scanAndRecord(seat: Seat, contract: ProviderHostContract, hostWrote: boolean): void {
-  const file = path.join(DATA_DIR, 'seat-watch', 'records', `${seat.id}.json`);
+  const file = recordFile(seat);
   // The failed scan before the write reported nothing, so recording now would hide what the seat changed.
   if (hostWrote && failing.has(file)) return;
   try {
     const now = scanSeat(seat, contract);
     const record = readRecord(file);
-    if (now.problems.size > 0) {
-      // What this scan did not reach still stands as last seen.
-      for (const [at, entry] of record?.entries ?? []) if (!now.entries.has(at)) now.entries.set(at, entry);
+    // Where this scan did not reach, what was last seen stands.
+    for (const [at, entry] of record?.entries ?? []) {
+      if (!now.entries.has(at) && isUnreached(now, at)) now.entries.set(at, entry);
     }
     if (hostWrote) {
-      now.problems = record!.problems;
-    } else {
-      // Before the record is written: a line that could not be written is found again at the next scan.
+      // Where the scan before the write did not reach, a difference may be the seat's: the next scan reports it.
+      for (const at of [...now.entries.keys()].filter((name) => isUnreached(record!, name))) {
+        const last = record!.entries.get(at);
+        if (last) now.entries.set(at, last);
+        else now.entries.delete(at);
+      }
+      now.unreached = record!.unreached;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(`${file}.tmp`, recordText(now), { flush: true });
+    // Between the write and the rename: no line for a change that would not be recorded, and a line that
+    // could not be written is found again at the next scan.
+    if (!hostWrote) {
       appendLines(seat, describeChanges(record ?? hostContent(seat, contract, now), now, record === undefined));
     }
-    writeRecord(file, now);
+    fs.renameSync(`${file}.tmp`, file);
     failing.delete(file);
   } catch (err) {
     if (failing.has(file)) return;
@@ -352,4 +393,9 @@ export async function withSeatWatch<T>(seat: Seat, provider: string, write: () =
       scanAndRecord(seat, contract, true);
     }
   });
+}
+
+/** Drop a seat's record, for a host write to its files while its provider is not watched. */
+export function forgetSeat(seat: Seat): void {
+  fs.rmSync(recordFile(seat), { force: true });
 }

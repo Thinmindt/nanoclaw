@@ -28,8 +28,9 @@ import { PERSONA_PREPEND_FILE, readGroupPersona } from '../group-persona.js';
 import { log } from '../log.js';
 import { createScheduledTask, taskNameSlug } from '../modules/scheduling/create.js';
 import { parseTaskContent } from '../modules/scheduling/task-content.js';
+import { getProviderHostContract } from '../provider-contracts/index.js';
 import { resolveProviderName } from '../providers/provider-name.js';
-import { withSeatWatch } from '../seat-watch.js';
+import { forgetSeat, withSeatWatch } from '../seat-watch.js';
 import { withExistingMailboxSession } from '../session-manager.js';
 import type { AgentGroup } from '../types.js';
 import { groupSkillsOverlayDir, markPluginServers } from './create-agent.js';
@@ -413,7 +414,10 @@ export async function restampAgentFromTemplate(
   // Ops are independent and idempotent; a mid-list throw names how far it
   // got so the operator knows a re-run converges the rest.
   if (opts.apply) {
-    await withSeatWatch(group, resolveProviderName(null, configRow.provider), async () => {
+    const provider = resolveProviderName(null, configRow.provider);
+    // The files are written for any provider; a seat that comes back to a watched one starts from a first scan.
+    if (!getProviderHostContract(provider)?.watched) forgetSeat(group);
+    await withSeatWatch(group, provider, async () => {
       for (const [index, op] of ops.entries()) {
         try {
           await op();

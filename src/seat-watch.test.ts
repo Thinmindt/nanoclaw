@@ -42,8 +42,9 @@ vi.mock('./log.js', () => ({
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn() },
 }));
 
+import { AnchoredDir } from './anchored-dir.js';
 import { isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
-import { ensureContainerConfig } from './db/container-configs.js';
+import { ensureContainerConfig, updateContainerConfigScalars } from './db/container-configs.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { resetGatewayProvider } from './gateway-providers/index.js';
@@ -155,7 +156,6 @@ describe('at a spawn', () => {
     write(home('agents', 'helper.md'), 'x');
     write(home('commands', 'go.md'), 'x');
     write(home('plugins', 'installed_plugins.json'), '{"plugins":{"a":1}}');
-    write(home('plugins', 'broken.json'), '{"plugins":');
     write(group('.claude', 'settings.json'), '{"hooks":{"Stop":[]}}');
     write(group('.claude', 'settings.local.json'), '{"model":"m","statusLine":null}');
     for (const folder of ['skills', 'agents', 'commands', 'plugins']) write(group('.claude', folder, 'f.md'), 'x');
@@ -167,8 +167,7 @@ describe('at a spawn', () => {
     expect(newLines()).toEqual([
       'seat /home/node/.claude/agents/helper.md added',
       'seat /home/node/.claude/commands/go.md added',
-      'seat /home/node/.claude/plugins/broken.json added',
-      'seat /home/node/.claude/plugins/installed_plugins.json added: +plugins.a',
+      'seat /home/node/.claude/plugins/installed_plugins.json added',
       'seat /home/node/.claude/remote-settings.json added: +apiKeyHelper',
       'seat /home/node/.claude/settings.json changed: -autoMemoryEnabled ~env.CLAUDE_CODE_DISABLE_AUTO_MEMORY +env.TOKEN +hooks.PreToolUse',
       'seat /home/node/.claude/skills/linked added (link)',
@@ -194,9 +193,11 @@ describe('at a spawn', () => {
     write(home('settings.json'), JSON.stringify(moved));
     write(home('skills', 'mine', 'SKILL.md'), 'other');
     fs.rmSync(group('bunfig.toml'));
+    write(group('.mcp.json'), '{"mcpServers":');
     await spawn();
     expect(newLines()).toEqual([
       'seat /home/node/.claude/skills/mine/SKILL.md changed',
+      'seat /workspace/agent/.mcp.json changed: -mcpServers.mine',
       'seat /workspace/agent/bunfig.toml removed',
     ]);
   });
@@ -212,10 +213,23 @@ describe('at a spawn', () => {
     expect(newLines()).toEqual(['fresh /workspace/agent/bunfig.toml added']);
   });
 
+  it('names later what a flooded folder hid from the scan before a host write', async () => {
+    await spawn();
+    write(home('agents', 'known.md'), 'x');
+    await checkSeat(seat, 'claude');
+    for (let i = 0; i < 2001; i++) fs.symlinkSync('/x', home('skills', `${i}`));
+    write(home('agents', 'hidden.md'), 'x');
+    await spawn(); // the host drops the links, so its own scan reaches agents
+    expect(newLines()).not.toContain('seat /home/node/.claude/agents/hidden.md added');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/hidden.md added']);
+  });
+
   it("reports what stands in a session's working directory", async () => {
     await spawn();
     const cwd = path.join(ROOT, 'data', 'v2-sessions', seat.id, session.id, 'group');
     write(path.join(cwd, 'bunfig.toml'), 'x');
+    write(home('group', 'x'), 'x'); // in the home volume, not a session
     fs.mkdirSync(path.join(cwd, '..', '..', 'other'));
     fs.symlinkSync('/tmp', path.join(cwd, '..', '..', 'other', 'group'));
     await spawn();
@@ -299,6 +313,17 @@ describe('the first scan of a seat', () => {
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual(['helper /home/node/.claude/skills/greet/SKILL.md changed']);
   });
+
+  it('does not take a restamp for the seat, made while its provider was not watched', async () => {
+    await spawn();
+    write(path.join(template, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: Greets.\n---\n\nHi.\n');
+    await updateContainerConfigScalars(seat.id, { provider: 'codex' });
+    await restampAgentFromTemplate('helper', seat.id, { apply: true });
+    expect(fs.readFileSync(home('skills', 'greet', 'SKILL.md'), 'utf-8')).toContain('Hi.');
+    write(group('bunfig.toml'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['helper /workspace/agent/bunfig.toml already there']);
+  });
 });
 
 describe('a scan', () => {
@@ -326,11 +351,10 @@ describe('a scan', () => {
     for (let i = 0; i < 2001; i++) write(home('skills', 'many', `${i}`, 'f'), '');
     write(group('bunfig.toml'), 'other');
     await checkSeat(seat, 'claude');
-    const lines = newLines().filter((line) => !line.includes('/many/'));
-    expect(lines).toEqual([
-      'seat /workspace/agent/bunfig.toml changed',
-      'seat scan incomplete: more than 2000 files and folders',
-    ]);
+    const lines = newLines();
+    expect(lines).toContain('seat /workspace/agent/bunfig.toml changed');
+    expect(lines).toContain('seat /home/node/.claude/skills/many not fully scanned: more than 2000 files and folders');
+    expect(lines.filter((line) => line.endsWith('removed'))).toEqual([]);
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([]);
 
@@ -339,18 +363,20 @@ describe('a scan', () => {
       write(home('agents', name), '');
       fs.truncateSync(home('agents', name), 17 * 1024 * 1024);
     }
-    write(group('.mcp.json'), '{"a":1}');
-    fs.chmodSync(group('.mcp.json'), 0);
+    fs.chmodSync(group('bunfig.toml'), 0);
     write(home('commands', 'back\\slash.md'), 'x');
     fs.writeFileSync(Buffer.concat([Buffer.from(home('commands', 'z')), Buffer.from([0xff])]), 'x');
     fs.mkdirSync(home('commands', 'shut'), { mode: 0o000 });
     await checkSeat(seat, 'claude');
-    expect(newLines().filter((line) => !/many|big/.test(line))).toEqual([
-      'seat scan incomplete: more than 32 MB',
-      'seat scan incomplete: could not read /home/node/.claude/commands/back?slash.md',
-      'seat scan incomplete: could not read /home/node/.claude/commands/shut',
-      'seat scan incomplete: could not read /home/node/.claude/commands/z?',
-      'seat scan incomplete: could not read /workspace/agent/.mcp.json',
+    const after = newLines();
+    expect(after).not.toContain('seat /workspace/agent/bunfig.toml removed');
+    const problems = after.filter((line) => line.includes('not fully scanned'));
+    expect(problems.sort()).toEqual([
+      expect.stringMatching(/agents\/big[12]\.md not fully scanned: more than 32 MB$/),
+      'seat /home/node/.claude/commands/back?slash.md not fully scanned: could not be read',
+      'seat /home/node/.claude/commands/shut not fully scanned: could not be read',
+      'seat /home/node/.claude/commands/z? not fully scanned: could not be read',
+      'seat /workspace/agent/bunfig.toml not fully scanned: could not be read',
     ]);
   });
 
@@ -372,15 +398,79 @@ describe('a scan', () => {
     write(home('plugins', 'plugin-directory-cache-v2.json'), '{"fetchedAt":1}');
     write(home('plugins', 'store', 'cc-plugin-agents-md_builtin-0a.json'), '{"a":1}');
     write(home('plugins', 'store', 'other.json'), '{"a":1}');
-    write(home('plugins', 'nothing.json'), 'null');
-    write(home('agents', 'braces.md'), '{}');
+    write(group('.mcp.json'), 'null');
+    write(group('bunfig.toml'), '{}');
     write(home('plugins', 'plugin-directory-cache-mine', 'hooks.json'), '{"a":1}');
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([
-      'seat /home/node/.claude/agents/braces.md added',
-      'seat /home/node/.claude/plugins/plugin-directory-cache-mine/hooks.json added: +a',
-      'seat /home/node/.claude/plugins/store/other.json added: +a',
+      'seat /home/node/.claude/plugins/plugin-directory-cache-mine/hooks.json added',
+      'seat /home/node/.claude/plugins/store/other.json added',
+      'seat /workspace/agent/bunfig.toml added',
     ]);
+  });
+
+  it('sees a change to a named file when the folders have used up the size limit', async () => {
+    write(home('agents', 'big.md'), '');
+    fs.truncateSync(home('agents', 'big.md'), 32 * 1024 * 1024 - 1024);
+    write(group('bunfig.toml'), 'x'.repeat(2048));
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toContain('seat /workspace/agent/bunfig.toml added');
+  });
+
+  it('reports a removal while a folder elsewhere stays unreadable', async () => {
+    write(home('agents', 'a.md'), 'x');
+    write(home('commands', 'b.md'), 'x');
+    fs.mkdirSync(home('commands', 'shut'), { mode: 0o000 });
+    await checkSeat(seat, 'claude');
+    newLines();
+    fs.rmSync(home('agents', 'a.md'));
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/a.md removed']);
+  });
+
+  it('stops looking at a folder once it is over the limit, and still sees a change to a file it reached', async () => {
+    for (let i = 0; i < 5000; i++) write(home('agents', `${i}.md`), '');
+    const lstat = vi.spyOn(AnchoredDir.prototype, 'lstat');
+    await checkSeat(seat, 'claude');
+    expect(lstat.mock.calls.length).toBeLessThan(2100);
+    lstat.mockRestore();
+    const reached = newLines()[0].match(/agents\/(\d+\.md) added$/)![1];
+    write(home('agents', reached), 'changed');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([`seat /home/node/.claude/agents/${reached} changed`]);
+  });
+
+  it('does not go into a folder whose path is too long', async () => {
+    write(home('skills', ...Array<string>(5).fill('d'.repeat(250)), 'f'), 'x');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([expect.stringMatching(/ not fully scanned: path too long$/)]);
+  });
+
+  it('records a large JSON file without its settings', async () => {
+    write(group('.mcp.json'), '{"mine":1}');
+    await checkSeat(seat, 'claude');
+    const large = JSON.stringify({ mine: 1, a: Array(500_000).fill(0) });
+    write(home('plugins', 'large.json'), large);
+    write(group('.mcp.json'), large);
+    newLines();
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/plugins/large.json added',
+      'seat /workspace/agent/.mcp.json changed (file over 64 KB)',
+    ]);
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    expect(fs.statSync(record).size).toBeLessThan(1024 * 1024);
+  });
+
+  it('reports a change once when its record cannot be written', async () => {
+    const blocked = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json.tmp`);
+    fs.mkdirSync(blocked);
+    write(home('agents', 'a.md'), 'x');
+    await checkSeat(seat, 'claude');
+    await checkSeat(seat, 'claude');
+    fs.rmdirSync(blocked);
+    await checkSeat(seat, 'claude');
+    expect(newLines().filter((line) => line.includes('a.md'))).toHaveLength(1);
   });
 
   it('waits for a host write in progress', async () => {
@@ -406,7 +496,7 @@ describe('a scan', () => {
     });
     await expect(hostWrite).rejects.toThrow('fixture');
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat scan incomplete: could not read /home/node/.claude/agents/shut']);
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/shut not fully scanned: could not be read']);
   });
 
   it('says once that it failed, and again when it fails anew', async () => {
