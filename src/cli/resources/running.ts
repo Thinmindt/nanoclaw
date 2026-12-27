@@ -29,7 +29,7 @@ import { isSeatWorking } from './restart.js';
 
 const LIST_EVERY_MS = 5000;
 const REQUESTS_EVERY_MS = 5000;
-/** The board tells its reader after 30 seconds that a request was not taken, so an older one must not act. */
+/** Under the 30 seconds after which the board is to say that a request was not taken, so none acts after that. */
 const REQUEST_MAX_AGE_MS = 20_000;
 const NOTE =
   'A conversation is working while it has a message in hand, or a helper or background command running. What a ' +
@@ -55,7 +55,7 @@ interface RunningEntry {
 
 /** The stop times asked for, by entry id. */
 const stops = new Map<string, number>();
-/** When the board's request file was last read; unset while the host takes no requests. */
+/** When the host last looked for the board's requests; unset while it takes none. */
 let requestsReadAt: string | undefined;
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -207,6 +207,16 @@ function parseRequest(line: string): StopRequest | null {
   }
 }
 
+/** The request file, empty until the board's first request makes it. */
+function readRequests(file: string): Buffer {
+  try {
+    return fs.readFileSync(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    return Buffer.alloc(0);
+  }
+}
+
 async function takeRequest({ id, login }: StopRequest): Promise<string> {
   try {
     const { stop_at } = await stopEntry(id, `board (${login})`);
@@ -226,8 +236,7 @@ onHostStart(() => {
   let atStart = true;
   const poll = async () => {
     try {
-      // The board makes the file with its first request.
-      const bytes = fs.existsSync(file) ? fs.readFileSync(file) : Buffer.alloc(0);
+      const bytes = readRequests(file);
       requestsReadAt = iso(Date.now());
       if (bytes.length < done) {
         since = Date.now();

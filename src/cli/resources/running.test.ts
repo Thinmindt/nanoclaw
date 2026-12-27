@@ -360,7 +360,8 @@ describe('what is refused', () => {
 });
 
 describe("the board's requests", () => {
-  const FILE = `${TEST_DIR}/stop-requests.jsonl`;
+  const FOLDER = `${TEST_DIR}/board`;
+  const FILE = `${FOLDER}/stop-requests.jsonl`;
   /** The one line both sides test: this reader, and the board's page that writes it. */
   const EXAMPLE = fs.readFileSync('.claude/skills/add-playground/resources/stop-request.example.jsonl', 'utf-8');
   const line = (id: string, stampedAgoS = 0) =>
@@ -380,6 +381,7 @@ describe("the board's requests", () => {
   beforeEach(async () => {
     busy = `busy-${randomUUID()}`;
     settings.RUNNING_STOP_REQUESTS = FILE;
+    fs.mkdirSync(FOLDER, { recursive: true });
     logged = vi.spyOn(log, 'info').mockClear();
     await conversation(busy);
     await work(busy);
@@ -399,6 +401,8 @@ describe("the board's requests", () => {
     settings.RUNNING_STOP_REQUESTS = FILE;
     fs.rmSync(FILE);
     await startHost();
+    // On before the board's first request makes the file.
+    expect(await ncl('running-show')).toHaveProperty('data.requests_read_at', new Date().toISOString());
     ask(line(busy));
     const read = new Date(Date.now() + 5000).toISOString();
     await pass(5);
@@ -442,7 +446,8 @@ describe("the board's requests", () => {
     await startHost();
     await pass(30);
     expect(outcomes()).toEqual([2]);
-    ask(line(busy, 21));
+    // Read 5 seconds after it is written.
+    ask(line(busy, 16));
     await pass(5);
     expect([outcomes(), inbox(busy).length]).toEqual([[2, 'too old'], 1]);
     ask(line(busy, 15));
@@ -474,15 +479,34 @@ describe("the board's requests", () => {
     await vi.waitFor(() => expect(outcomes().slice(4)).toEqual([1, ACTED]));
   });
 
-  it('do not keep the host from starting when they cannot be read, and act once they can', async () => {
-    fs.mkdirSync(FILE);
+  it('cannot be read at the start, or later: the host goes on, the list shows it, and they act once they can', async () => {
+    const block = () => {
+      fs.renameSync(FOLDER, `${FOLDER}.away`);
+      fs.writeFileSync(FOLDER, 'a file where the folder should be');
+    };
+    const unblock = () => {
+      fs.rmSync(FOLDER);
+      fs.renameSync(`${FOLDER}.away`, FOLDER);
+    };
     const warned = vi.spyOn(log, 'warn').mockClear();
+    block();
     await startHost();
     expect(warned).toHaveBeenCalledWith('Could not read the stop requests', expect.anything());
-    fs.rmdirSync(FILE);
+    expect(await ncl('running-show')).not.toHaveProperty('data.requests_read_at', new Date().toISOString());
+    unblock();
     ask(line(busy));
     await pass(5);
     await vi.waitFor(() => expect(outcomes()).toEqual([ACTED, 0]));
+
+    const later = `later-${busy}`;
+    await conversation(later);
+    await work(later);
+    ask(line(later));
+    block();
+    await pass(5);
+    unblock();
+    await pass(5);
+    await vi.waitFor(() => expect(outcomes()).toEqual([ACTED, 0, ACTED]));
   });
 
   it("have no side door: nothing here can open the host's command socket or run `ncl`", () => {
