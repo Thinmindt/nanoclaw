@@ -179,7 +179,6 @@ class Scan implements Snapshot {
           child.close();
         }
       } else if (stat.isSymbolicLink()) {
-        if (listed) this.budget.read(stat.size);
         this.add(at, 'link', dir.readlink(name));
       } else if (stat.isFile()) {
         // The file itself, not one in a folder a seat gave such a name.
@@ -596,7 +595,6 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
       else entries.delete(at);
       if (!named) continue;
       if (left && (was === undefined || was === 'unread')) hostMade.set(at, left);
-      else if (!left) hostMade.delete(at);
     }
     forget(entries, gone);
     try {

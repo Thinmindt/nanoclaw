@@ -262,6 +262,43 @@ describe('at a spawn', () => {
     },
   );
 
+  it('reports a settings file of over 64 KB the seat changes between the scan and the read of the host', async () => {
+    await spawn();
+    const live = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+    delete live.autoMemoryEnabled; // so the host has something to put back
+    const padded = (hooks: object) => JSON.stringify({ ...live, pad: 'x'.repeat(100_000), hooks });
+    write(home('settings.json'), padded(live.hooks));
+    const original = AnchoredDir.prototype.readFile;
+    const spy = vi.spyOn(AnchoredDir.prototype, 'readFile').mockImplementationOnce(function (this: AnchoredDir, name) {
+      write(home('settings.json'), padded({ ...live.hooks, Stop: [] }));
+      return original.call(this, name);
+    });
+    await spawn();
+    spy.mockRestore();
+    const line = 'seat /home/node/.claude/settings.json changed (settings not listed)';
+    expect(newLines()).toEqual([line, line]);
+    await spawn();
+    expect(newLines()).toEqual([]);
+  });
+
+  it.each([
+    ['a file of over 1 MB', { pad: 'x'.repeat(1_100_000) }, 'large file, settings not listed'],
+    ['a link', undefined, 'link'],
+  ])('reports %s the seat adds in the middle of a host write that moves it aside', async (_, content, kind) => {
+    await spawn();
+    const original = AnchoredDir.prototype.readFile;
+    const spy = vi.spyOn(AnchoredDir.prototype, 'readFile').mockImplementationOnce(function (this: AnchoredDir, name) {
+      fs.mkdirSync(group('.claude'), { recursive: true });
+      if (content) write(group('.claude', 'settings.json'), JSON.stringify(content));
+      else fs.symlinkSync('/elsewhere', group('.claude', 'settings.json'));
+      return original.call(this, name);
+    });
+    await spawn();
+    spy.mockRestore();
+    expect(fs.readdirSync(group('.claude'))).toEqual([]);
+    expect(newLines()).toEqual([`seat /workspace/agent/.claude/settings.json added (${kind})`]);
+  });
+
   it('names a link the seat adds in the middle of a host write that removes it, and not the links of the host', async () => {
     await checkSeat(seat, 'claude');
     await withSeatWatch(seat, 'claude', async () => {
@@ -397,9 +434,40 @@ describe('the first scan of a seat', () => {
     write(home('skills', 'greet', 'SKILL.md'), 'edited');
     fs.renameSync(path.join(template, 'skills', 'leave'), path.join(template, 'skills', 'part'));
     write(path.join(template, 'ai.nanoco.nanoclaw', 'context', 'instructions.md'), 'Be brief.\n');
+    write(path.join(template, 'ai.nanoco.nanoclaw', 'context', 'unwatched.md'), 'x');
     await restampAgentFromTemplate('helper', seat.id, { apply: true });
+    expect(fs.existsSync(group('unwatched.md'))).toBe(true);
     expect(fs.readFileSync(group('instructions.prepend.md'), 'utf-8')).toBe('Be brief.\n');
     await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['helper /home/node/.claude/skills/greet/SKILL.md changed']);
+  });
+
+  it('reports instructions of the host that the seat puts back after a restamp has removed them', async () => {
+    const instructions = path.join(template, 'ai.nanoco.nanoclaw', 'context', 'instructions.md');
+    await spawn();
+    write(instructions, 'Be brief.\n');
+    await restampAgentFromTemplate('helper', seat.id, { apply: true });
+    fs.rmSync(instructions);
+    await restampAgentFromTemplate('helper', seat.id, { apply: true });
+    write(group('instructions.prepend.md'), 'Be brief.\n');
+    fs.chmodSync(group('instructions.prepend.md'), 0);
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toHaveLength(1);
+    fs.chmodSync(group('instructions.prepend.md'), 0o644);
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toContain('helper /workspace/agent/instructions.prepend.md already there');
+  });
+
+  it('reports a skill file the seat changes once a restamp has replaced it', async () => {
+    await spawn();
+    write(home('skills', 'greet', 'SKILL.md'), 'edited');
+    await checkSeat(seat, 'claude');
+    newLines();
+    await withSeatWatch(seat, 'claude', async () => {
+      await restampAgentFromTemplate('helper', seat.id, { apply: true });
+      expect(fs.readFileSync(home('skills', 'greet', 'SKILL.md'), 'utf-8')).toContain('Hello.');
+      write(home('skills', 'greet', 'SKILL.md'), 'edited'); // as the record had it before the restamp
+    });
     expect(newLines()).toEqual(['helper /home/node/.claude/skills/greet/SKILL.md changed']);
   });
 });
@@ -579,6 +647,12 @@ describe('a scan', () => {
     }
   });
 
+  it('stops at a limit of session folders, and says so', async () => {
+    for (let i = 0; i < 2001; i++) fs.mkdirSync(path.join(ROOT, 'data', 'v2-sessions', seat.id, `s${i}`));
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat not fully scanned: sessions (more than 2000 files and folders)']);
+  });
+
   it('names a new hook in the settings however much else the seat has put there', async () => {
     write(home('settings.json'), '{"model":"m"}');
     await checkSeat(seat, 'claude');
@@ -666,8 +740,11 @@ describe('a scan', () => {
       expect(newLines()).toEqual([line.replace('shut', 'other')]);
       fs.rmdirSync(home('agents', 'other'));
       await checkSeat(seat, 'claude');
+      const written = fs.statSync(path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`)).ino;
       await checkSeat(seat, 'claude');
       expect(newLines()).toEqual(['seat fully scanned again']);
+      // Nothing new, so the record was not written again.
+      expect(fs.statSync(path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`)).ino).toBe(written);
     } finally {
       vi.useRealTimers();
     }
@@ -798,6 +875,8 @@ describe('a scan', () => {
       fs.unlinkSync(home('skills', 'known'));
       fs.symlinkSync('/two', home('skills', 'known'));
       settings.SEAT_WATCH_LOG = ROOT; // a folder, so no line can be added to it
+      syncSharedSkillLinks(home(), ['skills'], [], true);
+      fs.symlinkSync('/three', home('skills', 'known'));
       syncSharedSkillLinks(home(), ['skills'], [], true);
     });
     settings.SEAT_WATCH_LOG = undefined;

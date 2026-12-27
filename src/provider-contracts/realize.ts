@@ -224,7 +224,7 @@ function initializeFile(
           ? transformer.transform(was.file.toString('utf-8'), filePath)
           : { kind: 'invalid', reason: was ? TOO_LARGE : 'not a regular file' };
       if (result.kind === 'replace' && Buffer.byteLength(result.content) > MAX_NAMED_BYTES) {
-        result = { kind: 'invalid', reason: TOO_LARGE };
+        result = { kind: 'invalid', reason: `${TOO_LARGE} once reconciled` };
       }
       if (result.kind === 'invalid') {
         // A file the seat's next start cannot use, or a too large one, is moved aside
