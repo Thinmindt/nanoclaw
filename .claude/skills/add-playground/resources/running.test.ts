@@ -392,11 +392,12 @@ describe("the board's requests", () => {
 
   it('are not read until the setting names their file, and the list says when they are', async () => {
     delete settings.RUNNING_STOP_REQUESTS;
+    const warned = vi.spyOn(log, 'warn').mockClear();
     await startHost();
     ask(line(busy));
     await pass(10);
     expect(await ncl('running-show')).not.toHaveProperty('data.requests_read_at', expect.anything());
-    expect([outcomes(), inbox(busy).length]).toEqual([[], 1]);
+    expect([outcomes(), inbox(busy).length, warned.mock.calls]).toEqual([[], 1, []]);
 
     settings.RUNNING_STOP_REQUESTS = FILE;
     fs.rmSync(FILE);
