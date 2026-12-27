@@ -4,6 +4,7 @@ import path from 'path';
 import { AnchoredDir } from '../anchored-dir.js';
 import { DATA_DIR } from '../config.js';
 import { materializeTemplateSkills } from '../group-skills.js';
+import { noteHostWrite, standingLink, type HostWrite } from '../host-writes.js';
 import { log } from '../log.js';
 import { BASE_INSTRUCTIONS_PATH, type ProjectDocSpec } from '../project-doc-compose.js';
 
@@ -178,6 +179,7 @@ function initializeFile(
   // the container: the file is reached through its directory's descriptor and
   // a symlink or FIFO planted under its name is refused, never followed.
   const name = path.basename(filePath);
+  const template = Buffer.from(file.prepare.operation === 'create-if-missing' ? file.prepare.content : '');
   let dir: AnchoredDir | null;
   try {
     dir = AnchoredDir.open(root, segmentsWithinRoot(root, path.dirname(filePath)));
@@ -200,7 +202,8 @@ function initializeFile(
     if (!present) {
       if (file.prepare.operation !== 'create-if-missing') return;
       try {
-        dir.writeNewFile(name, Buffer.from(file.prepare.content));
+        dir.writeNewFile(name, template);
+        noteHostWrite(filePath, undefined, { file: template });
       } catch (err) {
         // Something took the name since the lstat; it is the container's entry, not ours.
         log.warn('Provider file not prepared: unsafe entry', { path: filePath, err });
@@ -215,19 +218,22 @@ function initializeFile(
     const transformerProvider = file.reconcile.transformerProvider ?? provider;
     const transformer = providerFileTransformer(file.reconcile.transformer);
     try {
-      const result = dir.lstat(name).isFile()
-        ? transformer.transform(dir.readFile(name).toString('utf-8'), filePath)
+      const was = dir.lstat(name).isFile() ? { file: dir.readFile(name) } : undefined;
+      const result = was
+        ? transformer.transform(was.file.toString('utf-8'), filePath)
         : ({ kind: 'invalid', reason: 'not a regular file' } as const);
       if (result.kind === 'invalid') {
         // A file the seat's next start cannot use is moved aside and the
         // template takes its place, so the seat recovers with no operator.
-        moveAside(dir, name, agentGroupId, `${volume.directory}-${file.relativePath}`, filePath, result.reason);
-        dir.writeNewFile(name, Buffer.from(file.prepare.content));
+        moveAside(dir, name, agentGroupId, `${volume.directory}-${file.relativePath}`, filePath, result.reason, was);
+        dir.writeNewFile(name, template);
+        noteHostWrite(filePath, undefined, { file: template });
         return;
       }
       emitDiagnostics(result.diagnostics);
       if (result.kind === 'replace') {
         dir.replaceFile(name, result.content);
+        noteHostWrite(filePath, was, { file: Buffer.from(result.content) });
         initialized.push(`${file.relativePath} (reconciled ${providerName(transformerProvider)} settings)`);
       }
     } catch (err) {
@@ -249,12 +255,14 @@ function healProjectSettingsFile(groupDir: string, relativePath: string, agentGr
   const filePath = path.join(groupDir, relativePath);
   const label = `group-${relativePath.replaceAll('/', '-')}`;
   let dir = AnchoredDir.open(groupDir, []);
+  let at = groupDir;
   try {
     for (const segment of segments) {
       const entry = dir && lstatIfPresent(dir, segment);
       if (!dir || !entry) return;
+      at = path.join(at, segment);
       if (!entry.isDirectory()) {
-        moveAside(dir, segment, agentGroupId, label, filePath, `${segment} is not a real directory`);
+        moveAside(dir, segment, agentGroupId, label, at, `${segment} is not a real directory`);
         return;
       }
       const child = dir.openDir(segment);
@@ -263,8 +271,9 @@ function healProjectSettingsFile(groupDir: string, relativePath: string, agentGr
     }
     const stat = dir && lstatIfPresent(dir, name);
     if (!dir || !stat) return;
-    const reason = stat.isFile() ? invalidJsonObjectReason(dir.readFile(name).toString('utf-8')) : 'not a regular file';
-    if (reason) moveAside(dir, name, agentGroupId, label, filePath, reason);
+    const was = stat.isFile() ? { file: dir.readFile(name) } : undefined;
+    const reason = was ? invalidJsonObjectReason(was.file.toString('utf-8')) : 'not a regular file';
+    if (reason) moveAside(dir, name, agentGroupId, label, filePath, reason, was);
   } catch (err) {
     log.warn('Project settings file not checked', { path: filePath, err });
   } finally {
@@ -301,11 +310,14 @@ function moveAside(
   label: string,
   filePath: string,
   reason: string,
+  read?: HostWrite['was'],
 ): void {
+  const was = read ?? standingLink(dir, name);
   const folder = path.join(DATA_DIR, 'settings-quarantine', agentGroupId);
   fs.mkdirSync(folder, { recursive: true });
   const movedTo = path.join(folder, `${new Date().toISOString().replaceAll(':', '-')}-${label}`);
   dir.moveOut(name, movedTo);
+  noteHostWrite(filePath, was, undefined);
   log.warn('Settings file moved aside', { path: filePath, reason, movedTo });
 }
 
@@ -424,6 +436,8 @@ function skillBackingAnchorRoot(
   return providerStateVolumeRoot(volume, agentGroupId, sessionDirectory);
 }
 
+const MAX_NOTED_LINKS = 2000;
+
 /**
  * Reconcile the shared-skill symlinks in `root/segments...`: drop links no
  * longer selected, add missing ones pointing at the container's /app/skills.
@@ -452,6 +466,7 @@ export function syncSharedSkillLinks(
 
   try {
     const desired = new Set(desiredSkills);
+    let removed = 0;
     for (const entry of skillsDir.entries()) {
       let isSymlink = false;
       try {
@@ -459,7 +474,11 @@ export function syncSharedSkillLinks(
       } catch {
         continue;
       }
-      if (isSymlink && !desired.has(entry)) skillsDir.unlink(entry);
+      if (!isSymlink || desired.has(entry)) continue;
+      // Noted up to a limit: a seat chooses how many there are, and past it the scan has said so.
+      const was = removed++ < MAX_NOTED_LINKS ? { link: skillsDir.readlink(entry) } : undefined;
+      skillsDir.unlink(entry);
+      if (was) noteHostWrite(path.join(skillsPath, entry), was, undefined);
     }
 
     for (const skill of desiredSkills) {
@@ -470,7 +489,9 @@ export function syncSharedSkillLinks(
         /* missing */
       }
       if (!entry) {
-        skillsDir.symlink(`/app/skills/${skill}`, skill);
+        const link = `/app/skills/${skill}`;
+        skillsDir.symlink(link, skill);
+        noteHostWrite(path.join(skillsPath, skill), undefined, { link });
       } else if (!entry.isSymbolicLink() && warnOnConflict) {
         log.warn(
           'Shared skill not symlinked: real entry occupies the path (template overlay or stale pre-refactor copy)',

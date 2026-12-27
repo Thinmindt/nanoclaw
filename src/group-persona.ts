@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 
+import { noteHostWrite } from './host-writes.js';
 import { log } from './log.js';
 
 /** Per-group standing instructions prepended to every provider's project document. */
@@ -15,8 +16,10 @@ export function stageGroupPersona(groupDir: string, instructions: string): boole
   if (!content.trim()) return false;
 
   fs.mkdirSync(groupDir, { recursive: true });
+  const file = path.join(groupDir, PERSONA_PREPEND_FILE);
   try {
-    fs.writeFileSync(path.join(groupDir, PERSONA_PREPEND_FILE), `${content}\n`, { flag: 'wx' });
+    fs.writeFileSync(file, `${content}\n`, { flag: 'wx' });
+    noteHostWrite(file, undefined, { file: Buffer.from(`${content}\n`) });
     return true;
   } catch (err) {
     if (typeof err === 'object' && err !== null && 'code' in err && err.code === 'EEXIST') return false;

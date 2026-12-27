@@ -25,6 +25,7 @@ import { getContainerConfig, updateContainerConfigJson } from '../db/container-c
 import { findTaskSessions } from '../db/sessions.js';
 import { resolveGroupFolderPath } from '../group-folder.js';
 import { PERSONA_PREPEND_FILE, readGroupPersona } from '../group-persona.js';
+import { noteHostWrite } from '../host-writes.js';
 import { log } from '../log.js';
 import { createScheduledTask, taskNameSlug } from '../modules/scheduling/create.js';
 import { parseTaskContent } from '../modules/scheduling/task-content.js';
@@ -169,10 +170,7 @@ export async function restampAgentFromTemplate(
         ...(livePersona !== null && livePersona !== oldPersona ? { customized: true } : {}),
       });
       ops.push(() => {
-        withWritableDir(groupDir, [], (dir) => {
-          dir.remove(PERSONA_PREPEND_FILE);
-          dir.writeNewFile(PERSONA_PREPEND_FILE, Buffer.from(`${tpl.instructions!.trimEnd()}\n`));
-        });
+        resetFile(groupDir, [], PERSONA_PREPEND_FILE, `${tpl.instructions!.trimEnd()}\n`);
       });
     }
   } else if (oldPersona !== undefined && livePersona !== null) {
@@ -182,7 +180,7 @@ export async function restampAgentFromTemplate(
       action: 'remove',
       ...(livePersona !== oldPersona ? { customized: true } : {}),
     });
-    ops.push(() => withWritableDir(groupDir, [], (dir) => dir.remove(PERSONA_PREPEND_FILE)));
+    ops.push(() => resetFile(groupDir, [], PERSONA_PREPEND_FILE));
   }
 
   // --- context extras ------------------------------------------------------
@@ -205,12 +203,7 @@ export async function restampAgentFromTemplate(
         action: live === undefined ? 'create' : 'update',
         ...(live !== undefined && live !== oldContext.get(name) ? { customized: true } : {}),
       });
-      ops.push(() => {
-        withWritableDir(groupDir, segments, (dir) => {
-          dir.remove(leaf);
-          dir.writeNewFile(leaf, Buffer.from(wanted));
-        });
-      });
+      ops.push(() => resetFile(groupDir, segments, leaf, wanted));
     } else if (live !== undefined) {
       changes.push({
         surface: 'context',
@@ -218,7 +211,7 @@ export async function restampAgentFromTemplate(
         action: 'remove',
         ...(live !== oldContext.get(name) ? { customized: true } : {}),
       });
-      ops.push(() => withWritableDir(groupDir, segments, (dir) => dir.remove(leaf)));
+      ops.push(() => resetFile(groupDir, segments, leaf));
     }
   }
 
@@ -232,11 +225,17 @@ export async function restampAgentFromTemplate(
     try {
       withWritableDir(path.dirname(overlayRoot), ['skills'], (dir) => {
         dir.remove(name, true);
+        noteHostWrite(path.join(overlayRoot, name), 'unread', undefined);
         dir.copyFiles(
           source,
           name,
           files.map((file) => file.rel),
         );
+        for (const { rel } of files) {
+          noteHostWrite(path.join(overlayRoot, name, rel), undefined, {
+            file: fs.readFileSync(path.join(srcDir, rel)),
+          });
+        }
       });
     } finally {
       source.close();
@@ -277,7 +276,10 @@ export async function restampAgentFromTemplate(
       action: 'remove',
       ...(!dirsEqual(overlay, oldSrc) ? { customized: true } : {}),
     });
-    ops.push(() => withWritableDir(path.dirname(overlayRoot), ['skills'], (dir) => dir.remove(name, true)));
+    ops.push(() => {
+      withWritableDir(path.dirname(overlayRoot), ['skills'], (dir) => dir.remove(name, true));
+      noteHostWrite(overlay, 'unread', undefined);
+    });
   }
 
   // --- MCP servers (by ownership marker) -----------------------------------
@@ -477,6 +479,18 @@ function listFilesRecursive(root: string): Map<string, string> {
 }
 
 /** Pin writable descendants of a stable root for the entire operation. */
+/** Remove a file of the template's and, given `content`, write it anew. */
+function resetFile(root: string, segments: string[], name: string, content?: string): void {
+  const file = path.join(root, ...segments, name);
+  withWritableDir(root, segments, (dir) => {
+    dir.remove(name);
+    noteHostWrite(file, 'unread', undefined);
+    if (content === undefined) return;
+    dir.writeNewFile(name, Buffer.from(content));
+    noteHostWrite(file, undefined, { file: Buffer.from(content) });
+  });
+}
+
 function withWritableDir(root: string, segments: string[], action: (dir: AnchoredDir) => void): void {
   const dir = AnchoredDir.open(root, segments, true);
   if (!dir) throw new Error(`Restamp directory disappeared: ${path.join(root, ...segments)}`);

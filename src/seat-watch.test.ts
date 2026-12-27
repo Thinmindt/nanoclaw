@@ -6,7 +6,7 @@
 import { execFileSync } from 'child_process';
 import fs from 'fs';
 import path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 import type { SupervisedHandle } from './drivers/session-events.js';
 import type { SessionSpec } from './drivers/types.js';
@@ -50,7 +50,9 @@ import { getAgentGroup } from './db/agent-groups.js';
 import { resetGatewayProvider } from './gateway-providers/index.js';
 import { initGroupFilesystem } from './group-init.js';
 import { startHostSweep, stopHostSweep } from './host-sweep.js';
+import { stageGroupPersona } from './group-persona.js';
 import { log } from './log.js';
+import { syncSharedSkillLinks } from './provider-contracts/realize.js';
 import { checkSeat, withSeatWatch } from './seat-watch.js';
 import { resolveTaskSession } from './session-manager.js';
 import { createAgentFromTemplate } from './templates/create-agent.js';
@@ -213,16 +215,58 @@ describe('at a spawn', () => {
     expect(newLines()).toEqual(['fresh /workspace/agent/bunfig.toml added']);
   });
 
-  it('names later what a flooded folder hid from the scan before a host write', async () => {
+  it('names what a flooded folder hid from the scan before a host write', async () => {
     await spawn();
     write(home('agents', 'known.md'), 'x');
     await checkSeat(seat, 'claude');
     for (let i = 0; i < 2001; i++) fs.symlinkSync('/x', home('skills', `${i}`));
     write(home('agents', 'hidden.md'), 'x');
-    await spawn(); // the host drops the links, so its own scan reaches agents
-    expect(newLines()).not.toContain('seat /home/node/.claude/agents/hidden.md added');
+    await spawn(); // the host drops the links, so the scan after its write reaches agents
+    expect(newLines()).toContain('seat /home/node/.claude/agents/hidden.md added');
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat /home/node/.claude/agents/hidden.md added']);
+    expect(newLines()).toEqual([]);
+  });
+
+  it.each(['readFile', 'replaceFile'] as const)(
+    "names a hook the seat adds in the middle of the host's own write, at its %s",
+    async (step) => {
+      await spawn();
+      const live = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+      delete live.autoMemoryEnabled; // so the host has something to put back
+      write(home('settings.json'), JSON.stringify(live));
+      const original = AnchoredDir.prototype[step] as (...args: unknown[]) => unknown;
+      const spy = vi.spyOn(AnchoredDir.prototype, step) as unknown as MockInstance<typeof original>;
+      spy.mockImplementationOnce(function (this: AnchoredDir, ...args) {
+        if (step === 'replaceFile') original.apply(this, args);
+        const now = JSON.parse(fs.readFileSync(home('settings.json'), 'utf-8'));
+        write(home('settings.json'), JSON.stringify({ ...now, hooks: { ...now.hooks, Stop: [] } }));
+        write(group('.claude', 'settings.json'), '{"hooks":{"Stop":[]}}');
+        if (step === 'readFile') return original.apply(this, args);
+      });
+      await spawn();
+      spy.mockRestore();
+      expect(newLines()).toEqual([
+        'seat /home/node/.claude/settings.json changed: -autoMemoryEnabled',
+        'seat /home/node/.claude/settings.json changed: +hooks.Stop',
+        'seat /workspace/agent/.claude/settings.json added: +hooks.Stop',
+      ]);
+      await spawn();
+      expect(newLines()).toEqual([]);
+    },
+  );
+
+  it('names a link the seat adds in the middle of a host write that removes it, and not the links of the host', async () => {
+    await checkSeat(seat, 'claude');
+    await withSeatWatch(seat, 'claude', async () => {
+      write(home('skills', 'mine', 'SKILL.md'), 'x');
+      fs.symlinkSync('/elsewhere', home('skills', 'planted'));
+      syncSharedSkillLinks(home(), ['skills'], ['shared'], true);
+    });
+    expect(fs.readdirSync(home('skills')).sort()).toEqual(['mine', 'shared']);
+    expect(newLines()).toEqual([
+      'seat /home/node/.claude/skills/planted added (link)',
+      'seat /home/node/.claude/skills/mine/SKILL.md added',
+    ]);
   });
 
   it("reports what stands in a session's working directory", async () => {
@@ -485,10 +529,11 @@ describe('a scan', () => {
   it('waits for a host write in progress', async () => {
     let finish = () => {};
     const hostWrite = withSeatWatch(seat, 'claude', async () => {
-      write(home('agents', 'host.md'), 'x');
+      fs.mkdirSync(group(), { recursive: true });
+      stageGroupPersona(group(), 'From the host.');
       await new Promise<void>((resolve) => (finish = resolve));
     });
-    await vi.waitFor(() => expect(fs.existsSync(home('agents', 'host.md'))).toBe(true));
+    await vi.waitFor(() => expect(fs.existsSync(group('instructions.prepend.md'))).toBe(true));
     const sweep = checkSeat(seat, 'claude');
     finish();
     await Promise.all([hostWrite, sweep]);
@@ -507,15 +552,18 @@ describe('a scan', () => {
     expect(newLines()).toEqual([]);
   });
 
-  it('leaves what a host write makes unreadable to the next scan, also when the write throws', async () => {
+  it('knows what the host wrote when the write throws, and when the scan after it fails', async () => {
+    settings.SEAT_WATCH_LOG = ROOT; // a folder where the file goes
     const hostWrite = withSeatWatch(seat, 'claude', async () => {
-      write(home('agents', 'host.md'), 'x');
-      fs.mkdirSync(home('agents', 'shut'), { mode: 0o000 });
+      fs.mkdirSync(group(), { recursive: true });
+      stageGroupPersona(group(), 'From the host.');
+      write(home('agents', 'mine.md'), 'x');
       throw new Error('fixture');
     });
     await expect(hostWrite).rejects.toThrow('fixture');
+    delete settings.SEAT_WATCH_LOG;
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat /home/node/.claude/agents/shut not fully scanned: could not be read']);
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/mine.md added']);
   });
 
   it('says once that it failed, and again when it fails anew', async () => {
