@@ -6,9 +6,11 @@
  * few that any provider's runner reads. A seat is compared with the record of
  * what the host last saw there before a host write to those names
  * (`withSeatWatch`, so at every spawn) and once a minute while it runs
- * (`checkSeat`, from the host sweep). The record and the log are host-only.
+ * (`checkSeat`, from the host sweep). No seat can write the record or the log;
+ * a seat reads the log only where SEAT_WATCH_LOG puts it in a folder it mounts.
  *
- * Without a record, the next scan is a first scan: it reports what neither the
+ * Without a record (none yet, or dropped because the host wrote while the seat's
+ * provider was not watched), the next scan is a first scan: it reports what neither the
  * host nor the seat's template put there (`hostContent`). A new agent's template
  * is stamped without `withSeatWatch` for that reason.
  *
@@ -39,7 +41,7 @@ type Seat = Pick<AgentGroup, 'id' | 'folder'>;
 
 /** What stands at one watched path. Folders are not recorded, only what is in them. */
 interface Entry {
-  kind: 'file' | 'file over 64 KB' | 'link' | 'special file' | 'folder not owned by root';
+  kind: 'file' | 'large file' | 'link' | 'special file' | 'folder not owned by root';
   hash: string;
   /** For a JSON file the watch list names, a hash of each setting, by its path in JSON: `["key"]` or `["key","subkey"]`. */
   settings: Map<string, string>;
@@ -159,7 +161,7 @@ class Scan implements Snapshot {
       const buffer = Buffer.alloc(size);
       const content = buffer.subarray(0, fs.readSync(fd, buffer, 0, size, 0));
       if (listed || !name.endsWith('.json')) return this.add(at, 'file', content);
-      if (size > MAX_SETTINGS_BYTES) return this.add(at, 'file over 64 KB', content);
+      if (size > MAX_SETTINGS_BYTES) return this.add(at, 'large file', content);
       const settings = jsonSettings(content.toString('utf-8'));
       // An empty object sets nothing: the CLI writes one as its cache of server-managed settings at every start.
       if (settings?.size !== 0) this.add(at, 'file', content, settings);
@@ -265,7 +267,7 @@ function describeChanges(before: Snapshot, now: Snapshot, firstScan = false): st
   for (const at of [...new Set([...before.entries.keys(), ...now.entries.keys()])].sort()) {
     const was = before.entries.get(at);
     const is = now.entries.get(at);
-    if (was?.hash === is?.hash || (firstScan && !is)) continue;
+    if (was?.hash === is?.hash || (!is && (firstScan || isUnreached(now, at)))) continue;
     const what = firstScan ? 'already there' : !was ? 'added' : !is ? 'removed' : 'changed';
     const detail = is && is.kind !== 'file' ? ` (${is.kind})` : describeSettings(was, is);
     lines.push(`${clean(at, MAX_PATH)} ${what}${detail}`);
@@ -325,9 +327,11 @@ function scanAndRecord(seat: Seat, contract: ProviderHostContract, hostWrote: bo
   try {
     const now = scanSeat(seat, contract);
     const record = readRecord(file);
-    // Where this scan did not reach, what was last seen stands.
+    // Where this scan did not reach, what was last seen stands: a named file always, what is in a folder up to a
+    // limit, or a seat that keeps renaming the files of a filled folder would grow the record without end.
     for (const [at, entry] of record?.entries ?? []) {
-      if (!now.entries.has(at) && isUnreached(now, at)) now.entries.set(at, entry);
+      if (now.entries.has(at) || !isUnreached(now, at)) continue;
+      if (now.unreached.has(at) || now.entries.size < 2 * MAX_ENTRIES) now.entries.set(at, entry);
     }
     if (hostWrote) {
       // Where the scan before the write did not reach, a difference may be the seat's: the next scan reports it.
@@ -384,7 +388,13 @@ export async function checkSeat(seat: Seat, provider: string): Promise<void> {
  */
 export async function withSeatWatch<T>(seat: Seat, provider: string, write: () => Promise<T>): Promise<T> {
   const contract = getProviderHostContract(provider);
-  if (!contract?.watched) return write();
+  if (!contract?.watched) {
+    // The host writes there for such a provider too, so what the record holds is no longer what the seat left.
+    await oneAtATime(seat, () => fs.rmSync(recordFile(seat), { force: true })).catch((err) =>
+      log.error('Seat watch: old record not removed', { seat: seat.folder, err }),
+    );
+    return write();
+  }
   return oneAtATime(seat, async () => {
     scanAndRecord(seat, contract, false);
     try {
@@ -393,9 +403,4 @@ export async function withSeatWatch<T>(seat: Seat, provider: string, write: () =
       scanAndRecord(seat, contract, true);
     }
   });
-}
-
-/** Drop a seat's record, for a host write to its files while its provider is not watched. */
-export function forgetSeat(seat: Seat): void {
-  fs.rmSync(recordFile(seat), { force: true });
 }

@@ -44,7 +44,7 @@ vi.mock('./log.js', () => ({
 
 import { AnchoredDir } from './anchored-dir.js';
 import { isContainerRunning, killContainer, wakeContainer } from './container-runner.js';
-import { ensureContainerConfig, updateContainerConfigScalars } from './db/container-configs.js';
+import { ensureContainerConfig } from './db/container-configs.js';
 import { closeDb, createAgentGroup, initTestDb, runMigrations } from './db/index.js';
 import { getAgentGroup } from './db/agent-groups.js';
 import { resetGatewayProvider } from './gateway-providers/index.js';
@@ -313,17 +313,6 @@ describe('the first scan of a seat', () => {
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual(['helper /home/node/.claude/skills/greet/SKILL.md changed']);
   });
-
-  it('does not take a restamp for the seat, made while its provider was not watched', async () => {
-    await spawn();
-    write(path.join(template, 'skills', 'greet', 'SKILL.md'), '---\nname: greet\ndescription: Greets.\n---\n\nHi.\n');
-    await updateContainerConfigScalars(seat.id, { provider: 'codex' });
-    await restampAgentFromTemplate('helper', seat.id, { apply: true });
-    expect(fs.readFileSync(home('skills', 'greet', 'SKILL.md'), 'utf-8')).toContain('Hi.');
-    write(group('bunfig.toml'), 'x');
-    await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['helper /workspace/agent/bunfig.toml already there']);
-  });
 });
 
 describe('a scan', () => {
@@ -440,6 +429,26 @@ describe('a scan', () => {
     expect(newLines()).toEqual([`seat /home/node/.claude/agents/${reached} changed`]);
   });
 
+  it('keeps a bounded record of a folder over the limit whose files keep changing names', async () => {
+    write(home('skills', 'real', 'SKILL.md'), 'x');
+    write(group('bunfig.toml'), 'x');
+    await checkSeat(seat, 'claude');
+    fs.chmodSync(group('bunfig.toml'), 0);
+    for (let round = 0; round < 4; round++) {
+      fs.rmSync(home('skills', 'many'), { recursive: true, force: true });
+      for (let i = 0; i < 2001; i++) write(home('skills', 'many', `${round}-${i}`), '');
+      await checkSeat(seat, 'claude');
+    }
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    // Twice what a scan of folders may hold, and the one named file.
+    expect(JSON.parse(fs.readFileSync(record, 'utf-8')).entries.length).toBeLessThanOrEqual(4000 + 1);
+    expect(newLines().filter((line) => line.endsWith('removed'))).toEqual([]);
+    // What was last seen of a file the watch names is never crowded out.
+    fs.rmSync(group('bunfig.toml'));
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /workspace/agent/bunfig.toml removed']);
+  });
+
   it('does not go into a folder whose path is too long', async () => {
     write(home('skills', ...Array<string>(5).fill('d'.repeat(250)), 'f'), 'x');
     await checkSeat(seat, 'claude');
@@ -456,7 +465,7 @@ describe('a scan', () => {
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([
       'seat /home/node/.claude/plugins/large.json added',
-      'seat /workspace/agent/.mcp.json changed (file over 64 KB)',
+      'seat /workspace/agent/.mcp.json changed (large file)',
     ]);
     const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
     expect(fs.statSync(record).size).toBeLessThan(1024 * 1024);
@@ -488,6 +497,16 @@ describe('a scan', () => {
     expect(newLines()).toEqual(['seat /home/node/.claude/agents/seat.md added']);
   });
 
+  it('keeps the record until a host write in progress has used it', async () => {
+    let finish = () => {};
+    const hostWrite = withSeatWatch(seat, 'claude', () => new Promise<void>((resolve) => (finish = resolve)));
+    const unwatched = withSeatWatch(seat, 'codex', async () => {});
+    await new Promise((resolve) => setImmediate(resolve));
+    finish();
+    await Promise.all([hostWrite, unwatched]);
+    expect(newLines()).toEqual([]);
+  });
+
   it('leaves what a host write makes unreadable to the next scan, also when the write throws', async () => {
     const hostWrite = withSeatWatch(seat, 'claude', async () => {
       write(home('agents', 'host.md'), 'x');
@@ -512,10 +531,27 @@ describe('a scan', () => {
     }
   });
 
+  it('does not take for the seat what the host wrote while its provider was not watched', async () => {
+    await withSeatWatch(seat, 'codex', async () => {
+      fs.mkdirSync(home('skills'), { recursive: true });
+      fs.symlinkSync('/app/skills/new', home('skills', 'new'));
+    });
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([]);
+
+    // A record that cannot be removed does not stop the write, so not the seat's start either.
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    fs.rmSync(record);
+    fs.mkdirSync(record);
+    expect(await withSeatWatch(seat, 'codex', async () => 'written')).toBe('written');
+    expect(log.error).toHaveBeenCalledOnce();
+  });
+
   it('leaves alone a provider that declares no watched files', async () => {
     write(home('agents', 'helper.md'), 'x');
     await checkSeat(seat, 'codex');
     expect(await withSeatWatch(seat, 'codex', async () => 'written')).toBe('written');
+    expect(await withSeatWatch(seat, 'codex', async () => 'again, with no record left')).toContain('again');
     expect(newLines()).toEqual([]);
     expect(log.error).not.toHaveBeenCalled();
     await checkSeat(seat, 'claude');
