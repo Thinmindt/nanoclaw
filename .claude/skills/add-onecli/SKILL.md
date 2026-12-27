@@ -69,11 +69,31 @@ re-run of the provider's login records a credential it finds or saves.
 Every other secret and every app connection is opt-in: the skill that adds it
 attaches it to the groups you choose, and new groups do not get it. To grant one
 by hand: `onecli agents grants attach-secret --id <agent-id> --secret-id <secret-id>`
-(`onecli agents list --max 0` maps the group id, shown as `identifier`, to
-`<agent-id>`). Attaching adds one secret and leaves the agent's other grants alone;
+(`sh .claude/skills/add-onecli/scripts/list-agents.sh` maps the group id,
+shown as `identifier`, to `<agent-id>`). Attaching adds one secret and leaves the agent's other grants alone;
 `detach-secret` takes it away. Verify with `onecli agents grants list --id <agent-id>`;
 the gateway can take up to a minute to apply a change. Do not put a key in `.env`,
 command arguments, or the container environment.
+
+Do not run `onecli agents list` in a coding session: it prints every agent's gateway
+token into the session's log. The script above prints names and ids only. To have
+Claude Code refuse the command, merge this into `~/.claude/settings.json` on the
+machine the sessions run on, with the path of its NanoClaw folder:
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          { "type": "command", "command": "node <nanoclaw-folder>/.claude/skills/add-onecli/scripts/block-agents-list.mjs" }
+        ]
+      }
+    ]
+  }
+}
+```
 
 - Only a selected OneCLI adapter uses `ONECLI_URL` and `ONECLI_API_KEY`.
 - Moving an API key to another exact host keeps its stored value, so a blank
