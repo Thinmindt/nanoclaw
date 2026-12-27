@@ -155,6 +155,20 @@ describe('Tavily paid-key upgrade on OneCLI grants', () => {
     expect(r.stderr).toMatch(/save it through the link/);
   });
 
+  it('does not say the group has no OneCLI agent when the agents cannot be listed', () => {
+    fs.writeFileSync(
+      path.join(root, 'bin', 'onecli'),
+      `#!/bin/sh\n[ "$1 $2" = "secrets list" ] && echo '{"data":[]}'\n`,
+      { mode: 0o755 },
+    );
+    const r = spawnSync('sh', ['-c', ATTACH.replaceAll('{{AGENT_GROUP_ID}}', 'ag-research')], {
+      env: { ...process.env, PATH: `${path.join(root, 'bin')}:${process.env.PATH}` },
+      encoding: 'utf8',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).not.toContain('no OneCLI agent yet');
+  });
+
   it('never says the key is injected before it is attached', () => {
     expect(doc).not.toMatch(/injected at the gateway/);
   });

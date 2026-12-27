@@ -37,6 +37,7 @@ import { parseDirectives, type Directive } from './skill-directives.js';
 
 const SKILL_MD = path.resolve(__dirname, '../.claude/skills/add-dial-tool/SKILL.md');
 const GATE = '.claude/skills/add-onecli/scripts/check-grants-gateway.sh';
+const LOOKUP = '.claude/skills/add-onecli/scripts/list-agents.sh';
 const directives = parseDirectives(fs.readFileSync(SKILL_MD, 'utf8'));
 const one = (pred: (d: Directive) => boolean): string => {
   const hits = directives.filter(pred);
@@ -104,9 +105,9 @@ function setup(
   calls = path.join(root, 'calls.log');
   fs.mkdirSync(bin);
   fs.mkdirSync(state);
-  // The gateway guard runs the shared grants gate from the project root.
+  // The steps run the shared grants gate and agent lookup from the project root.
   fs.mkdirSync(path.join(root, path.dirname(GATE)), { recursive: true });
-  fs.copyFileSync(path.resolve(__dirname, '..', GATE), path.join(root, GATE));
+  for (const script of [GATE, LOOKUP]) fs.copyFileSync(path.resolve(__dirname, '..', script), path.join(root, script));
   fs.writeFileSync(calls, '');
   const xdg = path.join(root, 'xdg');
   fs.mkdirSync(path.join(xdg, 'dial'), { recursive: true });
