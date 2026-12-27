@@ -53,6 +53,7 @@ import { initGroupFilesystem } from './group-init.js';
 import { startHostSweep, stopHostSweep } from './host-sweep.js';
 import { stageGroupPersona } from './group-persona.js';
 import { log } from './log.js';
+import { CLAUDE_HOOK_EVENTS } from './provider-contracts/claude-hook-events.js';
 import { syncSharedSkillLinks } from './provider-contracts/realize.js';
 import { checkSeat, withSeatWatch } from './seat-watch.js';
 import { resolveTaskSession } from './session-manager.js';
@@ -333,7 +334,10 @@ describe('at a spawn', () => {
     expect(log.error).toHaveBeenCalledWith('Seat watch: scan failed', expect.objectContaining({ seat: 'seat' }));
     settings.SEAT_WATCH_LOG = path.join(ROOT, 'exports', 'seats.log');
     await spawn();
-    expect(newLines(settings.SEAT_WATCH_LOG)).toEqual(['seat /home/node/.claude/agents/helper.md added']);
+    expect(newLines(settings.SEAT_WATCH_LOG)).toEqual([
+      'seat scan works again',
+      'seat /home/node/.claude/agents/helper.md added',
+    ]);
   });
 });
 
@@ -415,6 +419,21 @@ describe('a scan', () => {
       `seat ${shown}... added`,
       `seat /workspace/agent/.claude/settings.json added: +hooks.Stop ${nine.replaceAll('mcpServers.', '')} and 3 more`,
       `seat /workspace/agent/.mcp.json added: +k?k${'e'.repeat(37)}... ${nine} and 3 more`,
+    ]);
+  });
+
+  it('names every hook the CLI runs, and only counts the hook names a seat makes up', async () => {
+    const hooks = (names: string[]) => Object.fromEntries(names.map((name) => [name, []]));
+    const madeUp = Array.from({ length: 12 }, (_, i) => `Made${i}`);
+    write(home('settings.json'), JSON.stringify({ model: 'm', hooks: hooks([...madeUp, ...CLAUDE_HOOK_EVENTS]) }));
+    write(group('.claude', 'settings.json'), JSON.stringify({ hooks: hooks([...madeUp, 'Stop']), model: 'm' }));
+    write(group('.claude', 'settings.local.json'), JSON.stringify({ hooks: hooks(madeUp) }));
+    await checkSeat(seat, 'claude');
+    const all = CLAUDE_HOOK_EVENTS.map((name) => `+hooks.${name}`);
+    expect(newLines()).toEqual([
+      `seat /home/node/.claude/settings.json added: ${all.join(' ')} and 13 more`,
+      'seat /workspace/agent/.claude/settings.json added: +hooks.Stop +model and 12 more',
+      'seat /workspace/agent/.claude/settings.local.json added: and 12 more',
     ]);
   });
 
@@ -783,7 +802,7 @@ describe('a scan', () => {
     });
     settings.SEAT_WATCH_LOG = undefined;
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat /home/node/.claude/skills/known removed']);
+    expect(newLines()).toEqual(['seat scan works again', 'seat /home/node/.claude/skills/known removed']);
   });
 
   it('stops when a scan takes too long, and still sees a change to the settings', async () => {
@@ -840,10 +859,10 @@ describe('a scan', () => {
     await expect(hostWrite).rejects.toThrow('fixture');
     delete settings.SEAT_WATCH_LOG;
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat /home/node/.claude/agents/mine.md added']);
+    expect(newLines()).toEqual(['seat scan works again', 'seat /home/node/.claude/agents/mine.md added']);
   });
 
-  it('says once that it failed, and again when it fails anew', async () => {
+  it('says that it failed at once and hourly, and when that is over', async () => {
     const blocked = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json.tmp`);
     for (let time = 0; time < 2; time++) {
       write(home('agents', `${time}.md`), 'x');
@@ -851,9 +870,15 @@ describe('a scan', () => {
       await checkSeat(seat, 'claude');
       await withSeatWatch(seat, 'claude', async () => {});
       expect(newLines()).toEqual(["seat scan failed; the host's own log says why"]);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60 * 60 * 1000);
+      await checkSeat(seat, 'claude');
+      clock.mockRestore();
+      expect(newLines()).toEqual(["seat scan failed; the host's own log says why"]);
       fs.rmdirSync(blocked);
       await checkSeat(seat, 'claude');
-      expect(newLines()).toEqual([`seat /home/node/.claude/agents/${time}.md added`]);
+      expect(newLines()).toEqual(['seat scan works again', `seat /home/node/.claude/agents/${time}.md added`]);
+      await checkSeat(seat, 'claude');
+      expect(newLines()).toEqual([]);
     }
   });
 

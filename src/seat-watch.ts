@@ -39,6 +39,7 @@ import { envValue } from './env.js';
 import { PERSONA_PREPEND_FILE } from './group-persona.js';
 import { isNotingHostWrites, MAX_NAMED_BYTES, noteHostWritesIn, type HostWrite, type Standing } from './host-writes.js';
 import { log } from './log.js';
+import { CLAUDE_HOOK_EVENTS } from './provider-contracts/claude-hook-events.js';
 import { getProviderHostContract, type ProviderHostContract } from './provider-contracts/index.js';
 import { providerStateVolumePath } from './provider-contracts/realize.js';
 import { NANOCLAW_EXTENSION_NS } from './templates/extension.js';
@@ -84,6 +85,7 @@ const TEXT_PER_SETTING = 70;
 const MAX_PATH = 160;
 const MAX_SETTING = 40;
 const MAX_SETTINGS = 10;
+const HOOK_SETTINGS = new Set(CLAUDE_HOOK_EVENTS.map((event) => JSON.stringify(['hooks', event])));
 const MAX_PLACES = 10;
 const HOUR = 60 * 60 * 1000;
 
@@ -377,17 +379,17 @@ function templateContent(seat: Seat, contract: ProviderHostContract, home: strin
 function describeSettings(was: Entry | undefined, is: Entry | undefined): string {
   const before = was?.settings ?? new Map<string, string>();
   const now = is?.settings ?? new Map<string, string>();
-  const names = [...new Set([...before.keys(), ...now.keys()])]
-    .filter((name) => before.get(name) !== now.get(name))
-    // Hooks first, so a seat's other settings cannot push one off the line.
-    .sort((a, b) => Number(b.startsWith('["hooks"')) - Number(a.startsWith('["hooks"')))
-    .map(
-      (name) =>
-        `${!before.has(name) ? '+' : !now.has(name) ? '-' : '~'}${clean((JSON.parse(name) as string[]).join('.'), MAX_SETTING)}`,
-    );
-  if (names.length === 0) return '';
-  const more = names.length > MAX_SETTINGS ? ` and ${names.length - MAX_SETTINGS} more` : '';
-  return `: ${names.slice(0, MAX_SETTINGS).join(' ')}${more}`;
+  const names = [...new Set([...before.keys(), ...now.keys()])].filter((name) => before.get(name) !== now.get(name));
+  // The hooks the CLI runs come first and are never cut. Hook names a seat makes up are only counted.
+  const hooks = names.filter((name) => HOOK_SETTINGS.has(name));
+  const others = names.filter((name) => !name.startsWith('["hooks",'));
+  const shown = [...hooks, ...others.slice(0, Math.max(0, MAX_SETTINGS - hooks.length))];
+  const described = shown.map(
+    (name) =>
+      `${!before.has(name) ? '+' : !now.has(name) ? '-' : '~'}${clean((JSON.parse(name) as string[]).join('.'), MAX_SETTING)}`,
+  );
+  if (names.length > shown.length) described.push(`and ${names.length - shown.length} more`);
+  return described.length > 0 ? `: ${described.join(' ')}` : '';
 }
 
 function describeChange(at: string, what: string, was: Entry | undefined, is: Entry | undefined): string {
@@ -522,7 +524,7 @@ function isAtOrBelow(places: { has(at: string): boolean }, at: string): boolean 
   return false;
 }
 
-/** Run a step of the watch. A failure is said hourly while it lasts, and never reaches the host write or the sweep. */
+/** Run a step of the watch. A failure is said hourly while it lasts (its end by scanAndRecord), and never reaches the host write or the sweep. */
 function guarded(seat: Seat, step: (record: string) => void): void {
   const file = recordFile(seat);
   try {
@@ -619,7 +621,8 @@ function scanAndRecord(seat: Seat, contract: ProviderHostContract): void {
     now.hostMade = record?.hostMade;
     for (const [at, entry] of now.entries) now.entries.set(at, keepSettings(entry, record?.entries.get(at)));
     const changes = describeChanges(record, now, hostContent(seat, contract, record));
-    saveRecord(seat, file, now, [...changes, ...describeUnreached(record, now, Date.now())]);
+    const over = failing.has(file) ? ['scan works again'] : [];
+    saveRecord(seat, file, now, [...over, ...changes, ...describeUnreached(record, now, Date.now())]);
     failing.delete(file);
   });
 }
