@@ -2,13 +2,14 @@ import fs from 'fs';
 import path from 'path';
 
 import { DATA_DIR, DEFAULT_AGENT_PROVIDER, GROUPS_DIR } from './config.js';
-import { ensureContainerConfig } from './db/container-configs.js';
+import { ensureContainerConfig, getContainerConfig } from './db/container-configs.js';
 import { stageGroupPersona } from './group-persona.js';
 import { log } from './log.js';
 import { prepareClaudeMemorySettings } from './migrate-claude-memory-settings.js';
 import { getProviderHostContract } from './provider-contracts/registry.js';
 import { initializeProviderGroupSurfaces } from './provider-contracts/realize.js';
 import { providerProvidesAgentSurfaces } from './providers/provider-container-registry.js';
+import { resolveProviderName } from './providers/provider-name.js';
 import { withSeatWatch } from './seat-watch.js';
 import type { AgentGroup } from './types.js';
 
@@ -39,7 +40,10 @@ export async function initGroupFilesystem(
   // default. ensureContainerConfig is INSERT OR IGNORE, so this only stamps a
   // genuinely new group; existing rows are never touched.
   const providerHint = (opts?.provider ?? DEFAULT_AGENT_PROVIDER).toLowerCase();
-  await withSeatWatch(group, providerHint, () => scaffold(group, providerHint, opts?.instructions));
+  // A group that exists already is on the provider in its row, whatever this call was given.
+  const row = await getContainerConfig(group.id);
+  const provider = row ? resolveProviderName(null, row.provider) : providerHint;
+  await withSeatWatch(group, provider, () => scaffold(group, providerHint, opts?.instructions));
 }
 
 async function scaffold(group: AgentGroup, providerHint: string, instructions: string | undefined): Promise<void> {

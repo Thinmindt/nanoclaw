@@ -18,6 +18,8 @@
  *
  * Every tree here is writable by the seat: it is read through an AnchoredDir,
  * links are recorded and never followed, and nothing but a regular file is opened.
+ * The seat also chooses how much is there, so each scan has one `Budget`. What it
+ * did not reach is named on one line, repeated while it lasts.
  *
  * Not seen: a change made and undone between two scans, or replaced by a host
  * write that did not read it; what a link points to; what the CLI's own files hold
@@ -54,23 +56,36 @@ interface Snapshot {
   entries: Map<string, Entry>;
   /** The paths the scan did not reach, or not fully, and why. */
   unreached: Map<string, string>;
+  /** When the log last named `unreached`, in milliseconds. */
+  saidAt?: number;
 }
 
-const MAX_ENTRIES = 2000;
-const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_NAMES = 2000;
+const MAX_MEGABYTES = 8;
+/** Of record text: each name costs its path and about this much beside it. */
+const MAX_TEXT = 512 * 1024;
+const TEXT_PER_NAME = 130;
+const MAX_DEPTH = 16;
+const MAX_MILLISECONDS = 1000;
+/** A folder this small costs no more to list than its names do. It keeps its size when it is emptied. */
+const SMALL_FOLDER = 4096;
+/** Each file the watch list names has this much of its own. A larger one is not read. */
+const MAX_NAMED_BYTES = 1024 * 1024;
 /** Each setting costs a hash and a place in the record, so a seat must not choose how many there are. */
 const MAX_SETTINGS_BYTES = 64 * 1024;
-/** The record holds the full path of every file, so a seat must not choose how long it is. */
-const MAX_FOLDER_PATH = 1024;
 const MAX_PATH = 160;
 const MAX_SETTING = 40;
 const MAX_SETTINGS = 10;
+const MAX_PLACES = 10;
+const HOUR = 60 * 60 * 1000;
 
 const GROUP_DIR = '/workspace/agent';
 /** Read by any provider's runner: the standing instructions, and Bun's config file in its working directory. */
 const RUNNER_GROUP_FILES = [PERSONA_PREPEND_FILE, 'bunfig.toml'];
 /** The runner's working directory (container/Dockerfile), which Docker makes in the session folder, empty and root's. */
 const RUNNER_CWD = 'group';
+/** How the log shows the folder that holds the sessions. */
+const SESSIONS = 'sessions';
 
 function digest(kind: string, content: string | Uint8Array): string {
   return createHash('sha256').update(`${kind}\0`).update(content).digest('hex');
@@ -84,17 +99,46 @@ function clean(text: string, max: number): string {
 
 // ── scan ──
 
+/** Its message is the reason the log gives. */
+class OverBudget extends Error {}
+
+/** What one scan may spend on what folder listings find. Taken before each step, so a step it cannot pay for is not done. */
+class Budget {
+  private names = 0;
+  private bytes = 0;
+  private text = 0;
+  private readonly start = performance.now();
+
+  /** Also for a name that then cannot be read. */
+  name(at: string): void {
+    this.text += Buffer.byteLength(JSON.stringify(at)) + TEXT_PER_NAME;
+    if (++this.names > MAX_NAMES) throw new OverBudget(`more than ${MAX_NAMES} files and folders`);
+    if (this.text > MAX_TEXT) throw new OverBudget('names too long');
+    if (performance.now() - this.start > MAX_MILLISECONDS) throw new OverBudget('out of time');
+  }
+
+  read(bytes: number): void {
+    if (this.bytes + bytes > MAX_MEGABYTES * 1024 * 1024) throw new OverBudget(`more than ${MAX_MEGABYTES} MB`);
+    this.bytes += bytes;
+  }
+}
+
 class Scan implements Snapshot {
   entries = new Map<string, Entry>();
   unreached = new Map<string, string>();
-  private seen = 0;
-  private bytes = 0;
+  private readonly budget = new Budget();
 
   constructor(private readonly cliOwnFiles: readonly string[] = []) {}
 
   /** Record `names` (relative paths) of the folder `root`, shown to the reader as `shown`. */
   tree(root: string, shown: string, names: readonly string[]): void {
-    const dir = AnchoredDir.open(root, []);
+    let dir: AnchoredDir | null;
+    try {
+      dir = AnchoredDir.open(root, []);
+    } catch {
+      this.unreached.set(shown, 'could not be read');
+      return;
+    }
     if (!dir) return;
     try {
       for (const name of names) {
@@ -108,21 +152,24 @@ class Scan implements Snapshot {
 
   /**
    * Record `name` in `dir`: only `rest` below it when given, else all of it.
-   * `listed` when a folder listing named it. The limits hold back only those,
-   * so a seat cannot fill a folder to hide a change to its settings.
+   * `depth` is 0 for a name on the watch list, more for one a folder listing
+   * found. The budget holds back only those, so a seat cannot fill a folder to
+   * hide a change to its settings.
    */
-  private visit(dir: AnchoredDir, name: string, at: string, rest: string[], listed = false): void {
+  private visit(dir: AnchoredDir, name: string, at: string, rest: string[], depth = 0): void {
+    const listed = depth > 0;
     try {
       const stat = dir.lstat(name);
       if (stat.isDirectory()) {
         const child = dir.openDir(name)!;
         try {
           if (rest.length > 0) this.visit(child, rest[0], `${at}/${rest[0]}`, rest.slice(1));
-          else this.list(child, at);
+          else this.list(child, at, stat.size, depth + 1);
         } finally {
           child.close();
         }
       } else if (stat.isSymbolicLink()) {
+        if (listed) this.budget.read(stat.size);
         this.add(at, 'link', dir.readlink(name));
       } else if (stat.isFile()) {
         // The file itself, not one in a folder a seat gave such a name.
@@ -133,34 +180,28 @@ class Scan implements Snapshot {
       }
     } catch (err) {
       if (!listed && (err as NodeJS.ErrnoException).code === 'ENOENT') return;
-      this.unreached.set(at, 'could not be read');
+      this.unreached.set(at, err instanceof OverBudget ? err.message : 'could not be read');
     }
   }
 
-  private list(dir: AnchoredDir, at: string): void {
-    if (at.length > MAX_FOLDER_PATH) {
-      this.unreached.set(at, 'path too long');
-      return;
-    }
-    for (const name of dir.entries()) {
-      if (this.seen === MAX_ENTRIES) {
-        this.unreached.set(at, `more than ${MAX_ENTRIES} files and folders`);
-        return;
-      }
-      this.seen++;
-      this.visit(dir, name, `${at}/${name}`, [], true);
+  /** Throws OverBudget where it stops, so the folder counts as not reached and its caller goes on. */
+  private list(dir: AnchoredDir, at: string, size: number, depth: number): void {
+    if (depth > MAX_DEPTH) throw new OverBudget(`more than ${MAX_DEPTH} folders deep`);
+    this.budget.read(Math.max(0, size - SMALL_FOLDER));
+    for (const name of dir.names()) {
+      this.budget.name(`${at}/${name}`);
+      this.visit(dir, name, `${at}/${name}`, [], depth);
     }
   }
 
   private file(dir: AnchoredDir, name: string, at: string, listed: boolean): void {
     const fd = dir.openReadFd(name);
     try {
-      const { size } = fs.fstatSync(fd);
-      if ((listed ? this.bytes : 0) + size > MAX_BYTES) {
-        this.unreached.set(at, `more than ${MAX_BYTES / 1024 / 1024} MB`);
-        return;
-      }
-      this.bytes += size;
+      const { size, ctimeMs } = fs.fstatSync(fd);
+      if (listed) this.budget.read(size);
+      // A seat can set back the time a file was modified, but not this one.
+      else if (size > MAX_NAMED_BYTES) return this.add(at, 'large file', `${size} ${ctimeMs}`);
+      // No more than was paid for, however much the file has grown since.
       const buffer = Buffer.alloc(size);
       const content = buffer.subarray(0, fs.readSync(fd, buffer, 0, size, 0));
       const entry = fileEntry(at, content, !listed);
@@ -180,11 +221,30 @@ class Scan implements Snapshot {
     for (const session of fs.readdirSync(sessionsRoot)) {
       // The group's own state, such as .claude-shared.
       if (session.startsWith('.')) continue;
-      const root = path.join(sessionsRoot, session);
-      const shown = `${session}:/workspace`;
-      this.tree(root, shown, [RUNNER_CWD]);
-      const stat = fs.lstatSync(path.join(root, RUNNER_CWD), { throwIfNoEntry: false });
-      if (stat?.isDirectory() && stat.uid !== 0) this.add(`${shown}/${RUNNER_CWD}`, 'folder not owned by root', '');
+      const shown = `${SESSIONS}/${session}:/workspace`;
+      try {
+        this.budget.name(`${shown}/${RUNNER_CWD}`);
+      } catch (err) {
+        this.unreached.set(SESSIONS, (err as OverBudget).message);
+        return;
+      }
+      this.workingDirectory(path.join(sessionsRoot, session), shown);
+    }
+  }
+
+  private workingDirectory(root: string, shown: string): void {
+    const at = `${shown}/${RUNNER_CWD}`;
+    try {
+      const dir = AnchoredDir.open(root, [])!;
+      try {
+        const stat = dir.lstat(RUNNER_CWD);
+        this.visit(dir, RUNNER_CWD, at, [], 1);
+        if (stat.isDirectory() && stat.uid !== 0) this.add(at, 'folder not owned by root', '');
+      } finally {
+        dir.close();
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') this.unreached.set(at, 'could not be read');
     }
   }
 }
@@ -247,6 +307,9 @@ function scanSeat(seat: Seat, contract: ProviderHostContract): Snapshot {
   const scan = new Scan(contract.watched!.cliOwnFiles.map((prefix) => `${roots[0].shown}/${prefix}`));
   for (const { hostPath, shown, names } of roots) scan.tree(hostPath, shown, names);
   scan.workingDirectories(path.join(DATA_DIR, 'v2-sessions', seat.id));
+  // What the watch itself looks for comes first, so what a seat put in its folders cannot push it off the line.
+  const own = new Set(roots.flatMap(({ shown, names }) => [shown, ...names.map((name) => `${shown}/${name}`)]));
+  scan.unreached = new Map([...scan.unreached].sort(([a], [b]) => Number(own.has(b)) - Number(own.has(a))));
   return scan;
 }
 
@@ -309,31 +372,65 @@ function describeChanges(before: Snapshot, now: Snapshot, firstScan = false): st
     if (was?.hash === is?.hash || (!is && (firstScan || isUnreached(now, at)))) continue;
     lines.push(describeChange(at, firstScan ? 'already there' : changeKind(was, is), was, is));
   }
-  for (const [at, why] of now.unreached) {
-    if (!before.unreached.has(at)) lines.push(`${clean(at, MAX_PATH)} not fully scanned: ${why}`);
-  }
   return lines;
+}
+
+/** The line on what the scan did not reach: when that changes, hourly while it lasts, and once when it is over. */
+function describeUnreached(before: Snapshot | undefined, now: Snapshot, time: number): string[] {
+  const { unreached } = now;
+  const last = before?.unreached ?? new Map<string, string>();
+  if (unreached.size === 0) return last.size > 0 ? ['fully scanned again'] : [];
+  const same = unreached.size === last.size && [...unreached.keys()].every((at) => last.has(at));
+  if (same && time - before!.saidAt! < HOUR) {
+    now.saidAt = before!.saidAt;
+    return [];
+  }
+  now.saidAt = time;
+  const places = [...unreached].map(([at, why]) => `${clean(at, MAX_PATH)} (${why})`);
+  const more = places.length > MAX_PLACES ? ` and ${places.length - MAX_PLACES} more` : '';
+  return [`not fully scanned: ${places.slice(0, MAX_PLACES).join(', ')}${more}`];
 }
 
 // ── record and log ──
 
+/** Undefined when there is none, or none that can be read: the next scan is then a first scan. */
 function readRecord(file: string): Snapshot | undefined {
-  if (!fs.existsSync(file)) return undefined;
-  const { entries, unreached } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
-    entries: Array<[string, Omit<Entry, 'settings'> & { settings: Array<[string, string]> }]>;
-    unreached: Array<[string, string]>;
-  };
-  return {
-    entries: new Map(entries.map(([at, entry]) => [at, { ...entry, settings: new Map(entry.settings) }])),
-    unreached: new Map(unreached),
-  };
+  try {
+    const { entries, unreached, saidAt } = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+      entries: Array<[string, Omit<Entry, 'settings'> & { settings: Array<[string, string]> }]>;
+      unreached: Array<[string, string]>;
+      saidAt?: number;
+    };
+    return {
+      entries: new Map(entries.map(([at, entry]) => [at, { ...entry, settings: new Map(entry.settings) }])),
+      unreached: new Map(unreached),
+      saidAt,
+    };
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT')
+      log.warn('Seat watch: record not read', { record: file, err });
+    return undefined;
+  }
 }
 
-function recordText({ entries, unreached }: Snapshot): string {
-  return JSON.stringify({
+/** Replace the record, unless it says the same, once `lines` are in the log: a line not written is found again. */
+function saveRecord(
+  seat: Seat,
+  file: string,
+  { entries, unreached, saidAt }: Snapshot,
+  lines: readonly string[],
+): void {
+  const text = JSON.stringify({
     entries: [...entries].map(([at, entry]) => [at, { ...entry, settings: [...entry.settings] }]),
     unreached: [...unreached],
+    saidAt,
   });
+  if (fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === text) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // First, so that no line is written for a change that could not be recorded.
+  fs.writeFileSync(`${file}.tmp`, text);
+  appendLines(seat, lines);
+  fs.renameSync(`${file}.tmp`, file);
 }
 
 function recordFile(seat: Seat): string {
@@ -342,29 +439,33 @@ function recordFile(seat: Seat): string {
 
 /** SEAT_WATCH_LOG in `.env` names a file in a folder some seat mounts read-only; unset, no seat sees the log. */
 function appendLines(seat: Seat, lines: readonly string[]): void {
+  if (lines.length === 0) return;
   const file = envValue('SEAT_WATCH_LOG') ?? path.join(DATA_DIR, 'seat-watch', 'changes.log');
   const stamp = formatLocalStamp(new Date(), TIMEZONE);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, lines.map((line) => `${stamp} ${seat.folder} ${line}\n`).join(''));
 }
 
-/** Records whose last scan failed, so a lasting failure is said once. */
-const failing = new Set<string>();
+/** Records whose last scan failed, and when that was said last. */
+const failing = new Map<string, number>();
 
 /** Whether `at` is, or lies below, a path a scan did not reach. */
 function isUnreached(scan: Snapshot, at: string): boolean {
-  return [...scan.unreached.keys()].some((missed) => at === missed || at.startsWith(`${missed}/`));
+  for (let end = at.length; end > 0; end = at.lastIndexOf('/', end - 1)) {
+    if (scan.unreached.has(at.slice(0, end))) return true;
+  }
+  return false;
 }
 
-/** Run a step of the watch. A failure is said once, and never reaches the host write or the sweep. */
+/** Run a step of the watch. A failure is said hourly while it lasts, and never reaches the host write or the sweep. */
 function guarded(seat: Seat, step: (record: string) => void): void {
   const file = recordFile(seat);
   try {
     step(file);
     failing.delete(file);
   } catch (err) {
-    if (failing.has(file)) return;
-    failing.add(file);
+    if (Date.now() - (failing.get(file) ?? 0) < HOUR) return;
+    failing.set(file, Date.now());
     log.error('Seat watch: scan failed', { seat: seat.folder, record: file, err });
     try {
       appendLines(seat, ["scan failed; the host's own log says why"]);
@@ -374,15 +475,13 @@ function guarded(seat: Seat, step: (record: string) => void): void {
   }
 }
 
-function saveRecord(file: string, snapshot: Snapshot): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(`${file}.tmp`, recordText(snapshot), { flush: true });
-  fs.renameSync(`${file}.tmp`, file);
-}
-
 function standingEntry(at: string, standing: Standing, named: boolean): Entry | undefined {
   if (!standing) return undefined;
   return 'link' in standing ? entryOf('link', standing.link) : fileEntry(at, standing.file, named);
+}
+
+function isLarge(standing: Standing): boolean {
+  return standing !== undefined && 'file' in standing && standing.file.length > MAX_NAMED_BYTES;
 }
 
 /**
@@ -411,27 +510,29 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
         for (const below of [...entries.keys()]) if (below.startsWith(`${at}/`)) entries.delete(below);
       } else {
         const found = standingEntry(at, was, named);
-        if (found?.hash !== last?.hash) {
+        const sameLarge = named && isLarge(was) && last?.kind === 'large file';
+        if (!sameLarge && found?.hash !== last?.hash) {
           lines.push(describeChange(at, changeKind(last, found), last, found));
           if (!reported.has(at)) reported.set(at, last);
         }
       }
+      // Compared by its change time, which only the next scan sees: that one gives it a line.
+      if (named && isLarge(is)) continue;
       const left = standingEntry(at, is, named);
       if (left) entries.set(at, left);
       else entries.delete(at);
     }
     try {
-      appendLines(seat, lines);
+      saveRecord(seat, file, record, lines);
     } catch (err) {
       // Not said, so the next scan has to find it again.
       for (const [at, last] of reported) {
         if (last) entries.set(at, last);
         else entries.delete(at);
       }
-      saveRecord(file, record);
+      saveRecord(seat, file, record, []);
       throw err;
     }
-    saveRecord(file, record);
   });
 }
 
@@ -444,14 +545,10 @@ function scanAndRecord(seat: Seat, contract: ProviderHostContract): void {
     // limit, or a seat that keeps renaming the files of a filled folder would grow the record without end.
     for (const [at, entry] of record?.entries ?? []) {
       if (now.entries.has(at) || !isUnreached(now, at)) continue;
-      if (now.unreached.has(at) || now.entries.size < 2 * MAX_ENTRIES) now.entries.set(at, entry);
+      if (now.unreached.has(at) || now.entries.size < 2 * MAX_NAMES) now.entries.set(at, entry);
     }
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(`${file}.tmp`, recordText(now), { flush: true });
-    // Between the write and the rename: no line for a change that would not be recorded, and a line that
-    // could not be written is found again at the next scan.
-    appendLines(seat, describeChanges(record ?? hostContent(seat, contract, now), now, record === undefined));
-    fs.renameSync(`${file}.tmp`, file);
+    const changes = describeChanges(record ?? hostContent(seat, contract, now), now, record === undefined);
+    saveRecord(seat, file, now, [...changes, ...describeUnreached(record, now, Date.now())]);
   });
 }
 

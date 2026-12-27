@@ -140,11 +140,17 @@ export function startHostSweep(): void {
 }
 
 async function checkRunningSeats(): Promise<void> {
+  const checked = new Set<string>();
   for (const session of await getActiveSessions()) {
     if (!isContainerRunning(session.id)) continue;
     const group = (await getAgentGroup(session.agent_group_id))!;
     const config = await getContainerConfig(group.id);
-    await checkSeat(group, resolveProviderName(session.agent_provider, config?.provider));
+    const provider = resolveProviderName(session.agent_provider, config?.provider);
+    if (checked.has(`${group.id} ${provider}`)) continue;
+    checked.add(`${group.id} ${provider}`);
+    await checkSeat(group, provider);
+    // A scan holds the event loop, so let other work run between two seats.
+    await new Promise((resolve) => setImmediate(resolve));
   }
 }
 

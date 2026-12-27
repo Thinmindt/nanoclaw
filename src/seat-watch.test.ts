@@ -3,7 +3,8 @@
  * session driver, with each change planted the way a seat would write it. Every
  * "nothing is reported" is asserted next to a planted change on the same path.
  */
-import { execFileSync } from 'child_process';
+import { execFileSync, spawn as spawnProcess } from 'child_process';
+import { once } from 'events';
 import fs from 'fs';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -279,9 +280,9 @@ describe('at a spawn', () => {
     await spawn();
     expect(newLines().sort()).toEqual(
       [
-        `seat ${session.id}:/workspace/group added (folder not owned by root)`,
-        `seat ${session.id}:/workspace/group/bunfig.toml added`,
-        'seat other:/workspace/group added (link)',
+        `seat sessions/${session.id}:/workspace/group added (folder not owned by root)`,
+        `seat sessions/${session.id}:/workspace/group/bunfig.toml added`,
+        'seat sessions/other:/workspace/group added (link)',
       ].sort(),
     );
   });
@@ -375,7 +376,7 @@ describe('a scan', () => {
     ]);
   });
 
-  it('says once that it is incomplete, and takes nothing it did not reach for removed', async () => {
+  it('takes nothing it did not reach for removed, and names each such place and why', async () => {
     write(home('skills', 'z', 'SKILL.md'), 'x');
     write(group('bunfig.toml'), 'x');
     await checkSeat(seat, 'claude');
@@ -386,7 +387,9 @@ describe('a scan', () => {
     await checkSeat(seat, 'claude');
     const lines = newLines();
     expect(lines).toContain('seat /workspace/agent/bunfig.toml changed');
-    expect(lines).toContain('seat /home/node/.claude/skills/many not fully scanned: more than 2000 files and folders');
+    const over = '(more than 2000 files and folders)';
+    expect(lines.at(-1)).toContain(`not fully scanned: /home/node/.claude/skills ${over}`);
+    expect(lines.at(-1)).toContain(`, /home/node/.claude/skills/many ${over}`);
     expect(lines.filter((line) => line.endsWith('removed'))).toEqual([]);
     await checkSeat(seat, 'claude');
     expect(newLines()).toEqual([]);
@@ -394,7 +397,7 @@ describe('a scan', () => {
     fs.rmSync(home('skills', 'many'), { recursive: true });
     for (const name of ['big1.md', 'big2.md']) {
       write(home('agents', name), '');
-      fs.truncateSync(home('agents', name), 17 * 1024 * 1024);
+      fs.truncateSync(home('agents', name), 5 * 1024 * 1024);
     }
     fs.chmodSync(group('bunfig.toml'), 0);
     write(home('commands', 'back\\slash.md'), 'x');
@@ -404,12 +407,13 @@ describe('a scan', () => {
     const after = newLines();
     expect(after).not.toContain('seat /workspace/agent/bunfig.toml removed');
     const problems = after.filter((line) => line.includes('not fully scanned'));
-    expect(problems.sort()).toEqual([
-      expect.stringMatching(/agents\/big[12]\.md not fully scanned: more than 32 MB$/),
-      'seat /home/node/.claude/commands/back?slash.md not fully scanned: could not be read',
-      'seat /home/node/.claude/commands/shut not fully scanned: could not be read',
-      'seat /home/node/.claude/commands/z? not fully scanned: could not be read',
-      'seat /workspace/agent/bunfig.toml not fully scanned: could not be read',
+    expect(problems).toHaveLength(1);
+    expect(problems[0].replace('seat not fully scanned: ', '').split(', ').sort()).toEqual([
+      expect.stringMatching(/agents\/big[12]\.md \(more than 8 MB\)$/),
+      '/home/node/.claude/commands/back?slash.md (could not be read)',
+      '/home/node/.claude/commands/shut (could not be read)',
+      '/home/node/.claude/commands/z? (could not be read)',
+      '/workspace/agent/bunfig.toml (could not be read)',
     ]);
   });
 
@@ -444,7 +448,7 @@ describe('a scan', () => {
 
   it('sees a change to a named file when the folders have used up the size limit', async () => {
     write(home('agents', 'big.md'), '');
-    fs.truncateSync(home('agents', 'big.md'), 32 * 1024 * 1024 - 1024);
+    fs.truncateSync(home('agents', 'big.md'), 8 * 1024 * 1024 - 1024);
     write(group('bunfig.toml'), 'x'.repeat(2048));
     await checkSeat(seat, 'claude');
     expect(newLines()).toContain('seat /workspace/agent/bunfig.toml added');
@@ -464,9 +468,12 @@ describe('a scan', () => {
   it('stops looking at a folder once it is over the limit, and still sees a change to a file it reached', async () => {
     for (let i = 0; i < 5000; i++) write(home('agents', `${i}.md`), '');
     const lstat = vi.spyOn(AnchoredDir.prototype, 'lstat');
+    const readSync = vi.spyOn(fs.Dir.prototype, 'readSync');
     await checkSeat(seat, 'claude');
     expect(lstat.mock.calls.length).toBeLessThan(2100);
+    expect(readSync.mock.calls.length).toBeLessThan(2100);
     lstat.mockRestore();
+    readSync.mockRestore();
     const reached = newLines()[0].match(/agents\/(\d+\.md) added$/)![1];
     write(home('agents', reached), 'changed');
     await checkSeat(seat, 'claude');
@@ -490,13 +497,117 @@ describe('a scan', () => {
     // What was last seen of a file the watch names is never crowded out.
     fs.rmSync(group('bunfig.toml'));
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual(['seat /workspace/agent/bunfig.toml removed']);
+    expect(newLines()).toEqual([
+      'seat /workspace/agent/bunfig.toml removed',
+      expect.stringMatching(/^seat not fully scanned: \/home\/node\/\.claude\/skills /),
+    ]);
   });
 
-  it('does not go into a folder whose path is too long', async () => {
-    write(home('skills', ...Array<string>(5).fill('d'.repeat(250)), 'f'), 'x');
+  it('stops at a depth, and at a length of all paths together', async () => {
+    write(home('skills', ...Array<string>(16).fill('d'), 'f'), 'x');
     await checkSeat(seat, 'claude');
-    expect(newLines()).toEqual([expect.stringMatching(/ not fully scanned: path too long$/)]);
+    const deep = `/home/node/.claude/skills${'/d'.repeat(16)}`;
+    expect(newLines()).toEqual([`seat not fully scanned: ${deep} (more than 16 folders deep)`]);
+
+    fs.rmSync(home('skills'), { recursive: true });
+    const long = home('agents', ...Array<string>(4).fill('\u0001'.repeat(250)));
+    for (let i = 0; i < 200; i++) write(path.join(long, `${i}`), '');
+    await checkSeat(seat, 'claude');
+    expect(newLines().at(-1)).toMatch(/^seat not fully scanned: .* \(names too long\)/);
+    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
+    expect(fs.statSync(record).size).toBeLessThan(600 * 1024);
+  });
+
+  it('says what it did not reach hourly while that lasts, and once when it is over', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-01-01T10:00:00Z') });
+    try {
+      fs.mkdirSync(home('agents'), { recursive: true });
+      fs.mkdirSync(home('agents', 'shut'), { mode: 0o000 });
+      const line = 'seat not fully scanned: /home/node/.claude/agents/shut (could not be read)';
+      const said: string[][] = [];
+      for (const minutes of [0, 30, 59, 61, 90]) {
+        vi.setSystemTime(new Date(Date.parse('2026-01-01T10:00:00Z') + minutes * 60_000));
+        await checkSeat(seat, 'claude');
+        said.push(newLines());
+      }
+      expect(said).toEqual([[line], [], [], [line], []]);
+      fs.rmdirSync(home('agents', 'shut'));
+      await checkSeat(seat, 'claude');
+      await checkSeat(seat, 'claude');
+      expect(newLines()).toEqual(['seat fully scanned again']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names up to ten places it did not reach, the files it looks for first', async () => {
+    for (let i = 0; i < 12; i++) {
+      write(home('agents', `${i}.md`), 'x');
+      fs.chmodSync(home('agents', `${i}.md`), 0);
+    }
+    write(group('bunfig.toml'), 'x');
+    fs.chmodSync(group('bunfig.toml'), 0);
+    await checkSeat(seat, 'claude');
+    const [line] = newLines();
+    expect(line).toMatch(/^seat not fully scanned: \/workspace\/agent\/bunfig\.toml \(could not be read\), /);
+    expect(line.split(', ')).toHaveLength(10);
+    expect(line).toMatch(/ and 3 more$/);
+  });
+
+  it('scans the group folder when the home folder is shut', async () => {
+    write(home('agents', 'a.md'), 'x');
+    write(group('bunfig.toml'), 'x');
+    fs.chmodSync(home(), 0o300);
+    await checkSeat(seat, 'claude');
+    fs.chmodSync(home(), 0o700);
+    expect(newLines()).toEqual([
+      'seat /workspace/agent/bunfig.toml added',
+      'seat not fully scanned: /home/node/.claude (could not be read)',
+    ]);
+  });
+
+  it('lists no folder that is still large after it was emptied', async () => {
+    for (let i = 0; i < 2; i++) write(home('agents', `${i}.md`), 'x');
+    const lstat = AnchoredDir.prototype.lstat;
+    const spy = vi.spyOn(AnchoredDir.prototype, 'lstat').mockImplementation(function (this: AnchoredDir, name) {
+      const stat = lstat.call(this, name);
+      if (name === 'agents') stat.size = 73 * 1024 * 1024;
+      return stat;
+    });
+    await checkSeat(seat, 'claude');
+    spy.mockRestore();
+    expect(newLines()).toEqual(['seat not fully scanned: /home/node/.claude/agents (more than 8 MB)']);
+  });
+
+  it('sees each change to a named file of over 1 MB, by its size and change time', async () => {
+    write(group('bunfig.toml'), 'a'.repeat(1024 * 1024 + 1));
+    await checkSeat(seat, 'claude');
+    const read = vi.spyOn(fs, 'readSync');
+    fs.writeFileSync(group('bunfig.toml'), 'b'.repeat(1024 * 1024 + 1));
+    fs.utimesSync(group('bunfig.toml'), 0, 0);
+    await checkSeat(seat, 'claude');
+    expect(read).not.toHaveBeenCalled();
+    read.mockRestore();
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual([
+      'seat /workspace/agent/bunfig.toml added (large file)',
+      'seat /workspace/agent/bunfig.toml changed (large file)',
+    ]);
+  });
+
+  it('does not wait for a file another process holds a lease on', async () => {
+    write(home('agents', 'leased.md'), 'x');
+    const script =
+      'import fcntl,os,signal,sys\nsignal.signal(signal.SIGIO, signal.SIG_IGN)\n' +
+      'fd=os.open(sys.argv[1],os.O_RDWR)\nfcntl.fcntl(fd,fcntl.F_SETLEASE,fcntl.F_WRLCK)\nprint("held",flush=True)\nsys.stdin.read()';
+    const holder = spawnProcess('python3', ['-c', script, home('agents', 'leased.md')]);
+    try {
+      await once(holder.stdout, 'data');
+      await checkSeat(seat, 'claude');
+      expect(newLines()).toEqual(['seat not fully scanned: /home/node/.claude/agents/leased.md (could not be read)']);
+    } finally {
+      holder.kill();
+    }
   });
 
   it('records a large JSON file without its settings', async () => {
@@ -567,16 +678,37 @@ describe('a scan', () => {
   });
 
   it('says once that it failed, and again when it fails anew', async () => {
-    const record = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`);
-    const good = fs.readFileSync(record, 'utf-8');
+    const blocked = path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json.tmp`);
     for (let time = 0; time < 2; time++) {
-      write(record, 'not JSON');
+      write(home('agents', `${time}.md`), 'x');
+      fs.mkdirSync(blocked);
       await checkSeat(seat, 'claude');
       await checkSeat(seat, 'claude');
       expect(newLines()).toEqual(["seat scan failed; the host's own log says why"]);
-      write(record, good);
+      fs.rmdirSync(blocked);
       await checkSeat(seat, 'claude');
+      expect(newLines()).toEqual([`seat /home/node/.claude/agents/${time}.md added`]);
     }
+  });
+
+  it('starts over from a record it cannot read', async () => {
+    write(home('agents', 'a.md'), 'x');
+    await checkSeat(seat, 'claude');
+    newLines();
+    write(path.join(ROOT, 'data', 'seat-watch', 'records', `${seat.id}.json`), 'not JSON');
+    await checkSeat(seat, 'claude');
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/a.md already there']);
+  });
+
+  it('goes by the provider the group is on, not the one its folder is made again with', async () => {
+    write(home('agents', 'a.md'), 'x');
+    await checkSeat(seat, 'claude');
+    newLines();
+    fs.rmSync(home('agents', 'a.md'));
+    await initGroupFilesystem(seat, { provider: 'codex' });
+    await checkSeat(seat, 'claude');
+    expect(newLines()).toEqual(['seat /home/node/.claude/agents/a.md removed']);
   });
 
   it('does not take for the seat what the host wrote while its provider was not watched', async () => {
