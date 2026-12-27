@@ -4,7 +4,7 @@ import path from 'path';
 import { AnchoredDir } from '../anchored-dir.js';
 import { DATA_DIR } from '../config.js';
 import { materializeTemplateSkills } from '../group-skills.js';
-import { noteHostWrite, standingLink, type HostWrite } from '../host-writes.js';
+import { type HostWrite, MAX_NAMED_BYTES, noteHostWrite, standingFile, standingLink } from '../host-writes.js';
 import { log } from '../log.js';
 import { BASE_INSTRUCTIONS_PATH, type ProjectDocSpec } from '../project-doc-compose.js';
 
@@ -218,10 +218,14 @@ function initializeFile(
     const transformerProvider = file.reconcile.transformerProvider ?? provider;
     const transformer = providerFileTransformer(file.reconcile.transformer);
     try {
-      const was = dir.lstat(name).isFile() ? { file: dir.readFile(name) } : undefined;
-      const result = was
-        ? transformer.transform(was.file.toString('utf-8'), filePath)
-        : ({ kind: 'invalid', reason: 'not a regular file' } as const);
+      const was = standingFile(dir, name);
+      let result: ReturnType<typeof transformer.transform> =
+        was && 'file' in was
+          ? transformer.transform(was.file.toString('utf-8'), filePath)
+          : { kind: 'invalid', reason: was ? TOO_LARGE : 'not a regular file' };
+      if (result.kind === 'replace' && Buffer.byteLength(result.content) > MAX_NAMED_BYTES) {
+        result = { kind: 'invalid', reason: TOO_LARGE };
+      }
       if (result.kind === 'invalid') {
         // A file the seat's next start cannot use is moved aside and the
         // template takes its place, so the seat recovers with no operator.
@@ -244,10 +248,12 @@ function initializeFile(
   }
 }
 
+const TOO_LARGE = `larger than ${MAX_NAMED_BYTES} bytes`;
+
 /**
  * A project settings file in the group folder is left absent or a regular
- * file holding a JSON object. Anything else, or a folder on its path that is
- * not a real directory, is moved aside and not replaced.
+ * file of up to MAX_NAMED_BYTES holding a JSON object. Anything else, or a
+ * folder on its path that is not a real directory, is moved aside and not replaced.
  */
 function healProjectSettingsFile(groupDir: string, relativePath: string, agentGroupId: string): void {
   const segments = relativePath.split('/');
@@ -271,8 +277,13 @@ function healProjectSettingsFile(groupDir: string, relativePath: string, agentGr
     }
     const stat = dir && lstatIfPresent(dir, name);
     if (!dir || !stat) return;
-    const was = stat.isFile() ? { file: dir.readFile(name) } : undefined;
-    const reason = was ? invalidJsonObjectReason(was.file.toString('utf-8')) : 'not a regular file';
+    const was = standingFile(dir, name);
+    const reason =
+      was && 'file' in was
+        ? invalidJsonObjectReason(was.file.toString('utf-8'))
+        : was
+          ? TOO_LARGE
+          : 'not a regular file';
     if (reason) moveAside(dir, name, agentGroupId, label, filePath, reason, was);
   } catch (err) {
     log.warn('Project settings file not checked', { path: filePath, err });
@@ -436,6 +447,7 @@ function skillBackingAnchorRoot(
   return providerStateVolumeRoot(volume, agentGroupId, sessionDirectory);
 }
 
+/** The links of a seat's whose targets are noted; it chooses how many there are, and how long each is. */
 const MAX_NOTED_LINKS = 2000;
 
 /**
@@ -475,10 +487,9 @@ export function syncSharedSkillLinks(
         continue;
       }
       if (!isSymlink || desired.has(entry)) continue;
-      // Noted up to a limit: a seat chooses how many there are, and past it the scan has said so.
-      const was = removed++ < MAX_NOTED_LINKS ? { link: skillsDir.readlink(entry) } : undefined;
+      const was = removed++ < MAX_NOTED_LINKS ? { link: skillsDir.readlink(entry) } : 'unread';
       skillsDir.unlink(entry);
-      if (was) noteHostWrite(path.join(skillsPath, entry), was, undefined);
+      noteHostWrite(path.join(skillsPath, entry), was, undefined);
     }
 
     for (const skill of desiredSkills) {

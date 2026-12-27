@@ -24,9 +24,10 @@
  * did not reach is named on one line, repeated while it lasts.
  *
  * Not seen: a change made and undone between two scans, or while its place was
- * not reached, or replaced by a host write that did not read it; what a link points to; what the CLI's own files hold
- * (`cliOwnFiles`); settings folders deeper in the group folder, and a `.env` in it; the container's
- * own home and temp folders.
+ * not reached, or replaced by a host write that did not read it; what a link
+ * points to; what the CLI's own files hold (`cliOwnFiles`); settings folders
+ * deeper in the group folder, and a `.env` in it; the container's own home and
+ * temp folders.
  */
 import { createHash } from 'crypto';
 import fs from 'fs';
@@ -36,7 +37,7 @@ import { AnchoredDir } from './anchored-dir.js';
 import { DATA_DIR, GROUPS_DIR, TIMEZONE } from './config.js';
 import { envValue } from './env.js';
 import { PERSONA_PREPEND_FILE } from './group-persona.js';
-import { isNotingHostWrites, noteHostWritesIn, type HostWrite, type Standing } from './host-writes.js';
+import { isNotingHostWrites, MAX_NAMED_BYTES, noteHostWritesIn, type HostWrite, type Standing } from './host-writes.js';
 import { log } from './log.js';
 import { getProviderHostContract, type ProviderHostContract } from './provider-contracts/index.js';
 import { providerStateVolumePath } from './provider-contracts/realize.js';
@@ -76,8 +77,6 @@ const MAX_DEPTH = 16;
 const MAX_MILLISECONDS = 1000;
 /** A folder this small costs no more to list than its names do. It keeps its size when it is emptied. */
 const SMALL_FOLDER = 4096;
-/** Each file the watch list names has this much of its own. A larger one is not read. */
-const MAX_NAMED_BYTES = 1024 * 1024;
 /** Each setting costs a hash and a place in the record, so both the file and its place there have this limit. */
 const MAX_SETTINGS_BYTES = 64 * 1024;
 /** Beside its name as the record holds it: the hash, and what JSON puts around the two. */
@@ -209,7 +208,7 @@ class Scan implements Snapshot {
       const { size, ctimeMs } = fs.fstatSync(fd);
       if (listed) this.budget.read(size);
       // A seat can set back the time a file was modified, but not this one.
-      else if (size > MAX_NAMED_BYTES) return this.add(at, 'large file', `${size} ${ctimeMs}`);
+      else if (size > MAX_NAMED_BYTES) return void this.entries.set(at, largeEntry({ size, ctimeMs }));
       // No more than was paid for, however much the file has grown since.
       const buffer = Buffer.alloc(size);
       const content = buffer.subarray(0, fs.readSync(fd, buffer, 0, size, 0));
@@ -262,6 +261,10 @@ function entryOf(kind: Entry['kind'], content: string | Uint8Array, settings = n
   // By its settings where it has any, so a rewrite that only moves them around is no change.
   const compared = settings.size > 0 ? JSON.stringify([...settings].sort()) : content;
   return { kind, hash: digest(kind, compared), settings };
+}
+
+function largeEntry({ size, ctimeMs }: { size: number; ctimeMs: number }): Entry {
+  return entryOf('large file', `${size} ${ctimeMs}`);
 }
 
 /** `named` when the watch list names the file itself, not a folder above it. Undefined for one that sets nothing. */
@@ -376,6 +379,8 @@ function describeSettings(was: Entry | undefined, is: Entry | undefined): string
   const now = is?.settings ?? new Map<string, string>();
   const names = [...new Set([...before.keys(), ...now.keys()])]
     .filter((name) => before.get(name) !== now.get(name))
+    // Hooks first, so a seat's other settings cannot push one off the line.
+    .sort((a, b) => Number(b.startsWith('["hooks"')) - Number(a.startsWith('["hooks"')))
     .map(
       (name) =>
         `${!before.has(name) ? '+' : !now.has(name) ? '-' : '~'}${clean((JSON.parse(name) as string[]).join('.'), MAX_SETTING)}`,
@@ -467,7 +472,7 @@ function readRecord(file: string): Snapshot | undefined {
   }
 }
 
-/** Replace the record, unless it says the same, once `lines` are in the log: a line not written is found again. */
+/** Replace the record once `lines` are in the log: a line not written is found again. Nothing new, nothing written. */
 function saveRecord(
   seat: Seat,
   file: string,
@@ -480,7 +485,7 @@ function saveRecord(
     saidAt,
     hostMade: toRows(hostMade),
   });
-  if (fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === text) return;
+  if (lines.length === 0 && fs.existsSync(file) && fs.readFileSync(file, 'utf-8') === text) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   // First, so that no line is written for a change that could not be recorded.
   fs.writeFileSync(`${file}.tmp`, text);
@@ -506,8 +511,13 @@ const failing = new Map<string, number>();
 
 /** Whether `at` is, or lies below, a path a scan did not reach. */
 function isUnreached(scan: Snapshot, at: string): boolean {
+  return isAtOrBelow(scan.unreached, at);
+}
+
+/** Walks up from `at`, so it costs no more however many `places` there are. */
+function isAtOrBelow(places: { has(at: string): boolean }, at: string): boolean {
   for (let end = at.length; end > 0; end = at.lastIndexOf('/', end - 1)) {
-    if (scan.unreached.has(at.slice(0, end))) return true;
+    if (places.has(at.slice(0, end))) return true;
   }
   return false;
 }
@@ -517,7 +527,6 @@ function guarded(seat: Seat, step: (record: string) => void): void {
   const file = recordFile(seat);
   try {
     step(file);
-    failing.delete(file);
   } catch (err) {
     if (Date.now() - (failing.get(file) ?? 0) < HOUR) return;
     failing.set(file, Date.now());
@@ -532,11 +541,15 @@ function guarded(seat: Seat, step: (record: string) => void): void {
 
 function standingEntry(at: string, standing: Standing, named: boolean): Entry | undefined {
   if (!standing) return undefined;
-  return 'link' in standing ? entryOf('link', standing.link) : fileEntry(at, standing.file, named);
+  if ('link' in standing) return entryOf('link', standing.link);
+  return 'large' in standing ? largeEntry(standing.large) : fileEntry(at, standing.file, named);
 }
 
-function isLarge(standing: Standing): boolean {
-  return standing !== undefined && 'file' in standing && standing.file.length > MAX_NAMED_BYTES;
+/** Take out of the record the paths in `gone` and all below them. */
+function forget(entries: Map<string, Entry>, gone: Set<string>): void {
+  if (gone.size === 0) return;
+  for (const at of [...entries.keys()]) if (isAtOrBelow(gone, at)) entries.delete(at);
+  gone.clear();
 }
 
 /**
@@ -553,6 +566,8 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
     const host = hostContent(seat, contract, record);
     const reported = new Map<string, Entry | undefined>();
     const lines: string[] = [];
+    // Taken out together: a seat chooses how many there are.
+    const gone = new Set<string>();
     const roots = watchedRoots(seat, contract);
     for (const { path: hostPath, was, is } of writes) {
       const root = roots.find((candidate) => hostPath.startsWith(`${candidate.hostPath}/`));
@@ -562,13 +577,15 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
         continue;
       const at = `${root.shown}/${relative}`;
       const named = root.names.includes(relative);
+      if (was === 'unread' && !is) {
+        gone.add(at);
+        if (named) hostMade.delete(at);
+        continue;
+      }
+      forget(entries, gone);
       const last = entries.get(at);
-      if (was === 'unread') {
-        for (const below of [...entries.keys()]) if (below.startsWith(`${at}/`)) entries.delete(below);
-      } else {
-        const found = standingEntry(at, was, named);
-        const sameLarge = named && isLarge(was) && last?.kind === 'large file';
-        const line = sameLarge ? undefined : describeDifference(record, at, found, host);
+      if (was !== 'unread') {
+        const line = describeDifference(record, at, standingEntry(at, was, named), host);
         if (line) lines.push(line);
         if (line && !reported.has(at)) reported.set(at, last);
       }
@@ -579,6 +596,7 @@ function recordHostWrites(seat: Seat, contract: ProviderHostContract, writes: re
       if (left && (was === undefined || was === 'unread')) hostMade.set(at, left);
       else if (!left) hostMade.delete(at);
     }
+    forget(entries, gone);
     try {
       saveRecord(seat, file, record, lines);
     } catch (err) {
@@ -602,6 +620,7 @@ function scanAndRecord(seat: Seat, contract: ProviderHostContract): void {
     for (const [at, entry] of now.entries) now.entries.set(at, keepSettings(entry, record?.entries.get(at)));
     const changes = describeChanges(record, now, hostContent(seat, contract, record));
     saveRecord(seat, file, now, [...changes, ...describeUnreached(record, now, Date.now())]);
+    failing.delete(file);
   });
 }
 

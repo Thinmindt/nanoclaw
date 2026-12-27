@@ -5,11 +5,16 @@
  * stands there later proves nothing. Outside a watched write a note is dropped.
  */
 import { AsyncLocalStorage } from 'async_hooks';
+import type fs from 'fs';
 
 import type { AnchoredDir } from './anchored-dir.js';
 
+/** A seat's settings or instruction file larger than this is not read: the watch goes by its size and change time. */
+export const MAX_NAMED_BYTES = 1024 * 1024;
+
 /** Undefined where nothing stands. */
-export type Standing = { file: Uint8Array } | { link: string } | undefined;
+export type Standing =
+  { file: Uint8Array } | { large: { size: number; ctimeMs: number } } | { link: string } | undefined;
 
 export interface HostWrite {
   path: string;
@@ -22,6 +27,13 @@ const watched = new AsyncLocalStorage<{ seatId: string; writes: HostWrite[] }>()
 
 export function noteHostWrite(path: string, was: HostWrite['was'], is: Standing): void {
   watched.getStore()?.writes.push({ path, was, is });
+}
+
+/** A regular file at `name`, read unless it is too large. */
+export function standingFile(dir: AnchoredDir, name: string): { file: Buffer } | { large: fs.Stats } | undefined {
+  const stat = dir.lstat(name);
+  if (!stat.isFile()) return undefined;
+  return stat.size > MAX_NAMED_BYTES ? { large: stat } : { file: dir.readFile(name) };
 }
 
 /** What stands at `name`, to be noted by a host that moves or removes it without reading a file's content. */

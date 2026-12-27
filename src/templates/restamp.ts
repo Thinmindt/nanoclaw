@@ -478,7 +478,6 @@ function listFilesRecursive(root: string): Map<string, string> {
   return out;
 }
 
-/** Pin writable descendants of a stable root for the entire operation. */
 /** Remove a file of the template's and, given `content`, write it anew. */
 function resetFile(root: string, segments: string[], name: string, content?: string): void {
   const file = path.join(root, ...segments, name);
@@ -491,6 +490,7 @@ function resetFile(root: string, segments: string[], name: string, content?: str
   });
 }
 
+/** Pin writable descendants of a stable root for the entire operation. */
 function withWritableDir(root: string, segments: string[], action: (dir: AnchoredDir) => void): void {
   const dir = AnchoredDir.open(root, segments, true);
   if (!dir) throw new Error(`Restamp directory disappeared: ${path.join(root, ...segments)}`);
