@@ -147,8 +147,8 @@ export interface ProviderHostContract {
   files: readonly ProviderPreparedFile[];
   /**
    * Settings files the provider's CLI reads from the group folder, relative to
-   * it. At every spawn core leaves each absent or a regular file holding a
-   * JSON object, moving anything else aside.
+   * it. At every spawn core leaves each absent or a regular file of up to
+   * 1 MB holding a JSON object, moving anything else aside.
    */
   projectSettingsFiles?: readonly string[];
   /** What the seat watch (src/seat-watch.ts) compares for this provider's seats; absent means they are not watched. */

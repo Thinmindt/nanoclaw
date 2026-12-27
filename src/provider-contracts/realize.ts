@@ -227,8 +227,8 @@ function initializeFile(
         result = { kind: 'invalid', reason: TOO_LARGE };
       }
       if (result.kind === 'invalid') {
-        // A file the seat's next start cannot use is moved aside and the
-        // template takes its place, so the seat recovers with no operator.
+        // A file the seat's next start cannot use, or a too large one, is moved aside
+        // and the template takes its place, so the seat recovers with no operator.
         moveAside(dir, name, agentGroupId, `${volume.directory}-${file.relativePath}`, filePath, result.reason, was);
         dir.writeNewFile(name, template);
         noteHostWrite(filePath, undefined, { file: template });

@@ -226,6 +226,7 @@ describe('initGroupFilesystem agent surfaces', () => {
     const plant: Record<string, (file: string) => void> = {
       'malformed JSON': (file) => fs.writeFileSync(file, '{"hooks":'),
       'a non-object root': (file) => fs.writeFileSync(file, '[]\n'),
+      'an object of over 1 MB': (file) => fs.writeFileSync(file, JSON.stringify({ pad: 'x'.repeat(1024 * 1024) })),
       'a symlink to a host file': (file) => fs.symlinkSync(path.join(TEST_ROOT, 'host-settings.json'), file),
       'a FIFO': (file) => execFileSync('mkfifo', [file]),
     };

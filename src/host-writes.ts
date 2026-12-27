@@ -9,7 +9,10 @@ import type fs from 'fs';
 
 import type { AnchoredDir } from './anchored-dir.js';
 
-/** A seat's settings or instruction file larger than this is not read: the watch goes by its size and change time. */
+/**
+ * Of a seat's settings or instruction file. The seat watch goes by the size and change time of a larger one,
+ * and at a spawn a larger settings file that the host would check is moved aside, unread.
+ */
 export const MAX_NAMED_BYTES = 1024 * 1024;
 
 /** Undefined where nothing stands. */
