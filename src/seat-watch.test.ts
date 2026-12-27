@@ -394,6 +394,23 @@ describe('at a sweep', () => {
       expect(newLines()).toEqual([`running /home/node/.claude/agents/${name}.md added`]);
     }
   });
+
+  it('scans a seat with two running sessions once', async () => {
+    await spawn();
+    const first = session;
+    session = (await resolveTaskSession(seat.id, 'other')).session;
+    await spawn();
+    write(home('agents', 'a.md'), 'x');
+    const open = vi.spyOn(AnchoredDir, 'open');
+    startHostSweep();
+    await vi.waitFor(() => expect(newLines()).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 200)); // a second scan would follow at once
+    stopHostSweep();
+    expect(open.mock.calls.filter(([root]) => root === home())).toHaveLength(1);
+    open.mockRestore();
+    await stop();
+    session = first;
+  });
 });
 
 describe('the first scan of a seat', () => {
