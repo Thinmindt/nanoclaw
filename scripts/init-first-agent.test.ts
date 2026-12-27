@@ -130,7 +130,7 @@ describe('scripts/init-first-agent.ts', () => {
     const watch = path.join(cwd, 'data', 'seat-watch');
     const [record] = fs.readdirSync(path.join(watch, 'records'));
     expect(fs.readFileSync(path.join(watch, 'records', record), 'utf-8')).toContain('instructions.prepend.md');
-    expect(fs.readFileSync(path.join(watch, 'changes.log'), 'utf-8')).toBe('');
+    expect(fs.existsSync(path.join(watch, 'changes.log'))).toBe(false);
   }, 60_000);
 
   // The same chat paired on the default bot and on a named bot: two rows,
