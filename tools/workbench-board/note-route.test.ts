@@ -147,8 +147,9 @@ describe('a recorded note', () => {
     expect(board.log.join('\n')).not.toMatch(/cut sh|not json/);
   });
 
-  it('is taken when the ticket changed since the page was opened', async () => {
+  it('is taken 30 minutes after the page was opened, though the ticket changed since', async () => {
     const token = await freshToken();
+    board.clock.now += 30 * 60 * 1000;
     fs.writeFileSync(itemFile, 'rewritten, with no frontmatter');
     expect((await post({ token, text: TYPED })).status).toBe(200);
   });
@@ -392,7 +393,7 @@ describe('a refused note', () => {
     expect(reply.body).not.toMatch(/<script|Open a new note page/);
   });
 
-  it("takes the day's last note, and counts by the host's local day", async () => {
+  it("takes the day's last note, refuses one more, and takes notes again the next day", async () => {
     notesToday(DAILY_NOTE_CAP - 1);
     expect((await send(TYPED)).status).toBe(200);
     expect((await send(TYPED)).status).toBe(429);

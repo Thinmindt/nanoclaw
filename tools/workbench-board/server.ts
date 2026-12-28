@@ -34,6 +34,7 @@ import {
   type NotePlan,
   cleanNote,
   nextNote,
+  notRecorded,
   noteRefusal,
   oneTicket,
   planNote,
@@ -217,11 +218,10 @@ interface FormRoute {
   renderRefused: (refused: Refusal) => string;
 }
 
-/** The headers for a raw request path. */
+/** The headers for a raw request path that is not a form's. */
 function policyFor(url: string): Record<string, string> {
   if (url === '/') return SHELL_HEADERS;
   if (url.startsWith('/site/')) return SITE_HEADERS;
-  if (/^\/(move|note)(\?|$)/.test(url)) return FORM_HEADERS;
   return SECURITY_HEADERS;
 }
 
@@ -307,7 +307,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
 
     const { plan } = taken;
     const spent = (refusal: Refusal, fresh?: string): Answer => {
-      plan.outcome = `the note was not recorded. ${refusal.page}`;
+      plan.outcome = notRecorded(refusal.page);
       return refused(refusal, typed, fresh);
     };
     // A new note page is linked only where it would work: not while the workbench cannot be read.
@@ -366,7 +366,9 @@ export function createBoardServer(config: BoardConfig): http.Server {
 
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
-    const policy = policyFor(url);
+    const [formPath] = url.split('?', 1);
+    const form = forms.get(formPath);
+    const policy = form ? FORM_HEADERS : policyFor(url);
     const respond = (status: number, type: string, body: string | Buffer): void => {
       res.writeHead(status, { ...policy, 'Content-Type': type });
       res.end(body);
@@ -407,8 +409,6 @@ export function createBoardServer(config: BoardConfig): http.Server {
       return respond(200, type, bytes);
     }
 
-    const [formPath] = url.split('?', 1);
-    const form = forms.get(formPath);
     if (form) {
       if (req.method === 'GET') {
         if (!isPageLoad(req.headers)) {

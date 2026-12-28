@@ -110,8 +110,8 @@ a text box and Send. The id must name exactly one item file, as for a move; othe
 wrong and has no box. The page has no script, and the confirm page's headers and page-load rule. A note is a
 question or context for the PM: it approves nothing, and no other text in the address is used.
 
-A note keeps what a title keeps, plus line breaks, tabs, and the joiner and U+FE0F that emoji are built with,
-so it holds nothing the owner could not see. A CRLF, which is how a browser sends a line break, becomes one
+A note keeps what a title keeps, plus line breaks, tabs, and two characters that show nothing by themselves,
+wherever they are: the joiner (U+200D) and U+FE0F, which emoji are built with. A CRLF, which is how a browser sends a line break, becomes one
 LF. The note is then counted: 2,000 characters at most.
 
 The page's token is good on `/note` only, for 30 minutes, once; the server holds 16 of them apart from the
@@ -124,7 +124,7 @@ moves'. A POST is checked in this order, and the first fault answers:
 | Its token is missing or unknown (a restart forgets them) | shows the text, links a new note page | none to spend |
 | Its token was already used | shows the text, links a new note page, and says what the first tap did | already spent |
 | Its token is older than 30 minutes | shows the text, links a new note page | spent |
-| The ticket is gone, on two files, or cannot be read | shows the text | spent |
+| The ticket is gone, on two files, or it or the workbench cannot be read | shows the text | spent |
 | It is empty once cleaned, or over 2,000 characters | shows the text, links a new note page | spent |
 | 30 notes are already recorded today, by the host's local clock | shows the text | spent |
 | The line cannot be written | shows the text, links a new note page | spent |

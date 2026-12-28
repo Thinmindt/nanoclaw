@@ -22,10 +22,15 @@ export interface NotePlan {
   outcome?: string;
 }
 
+/** The outcome of a refused tap. */
+export const notRecorded = (why: string): string => `the note was not recorded. ${why}`;
+
+const EXPIRED = `The page was open for more than ${NOTE_LIFE_MS / 60_000} minutes.`;
+
 export const NOTE_TOKEN_WORDS: TokenWords<NotePlan> = {
   unknown: 'The board does not know this page any more. It may have restarted since the page opened.',
-  expired: 'The page was open for more than 30 minutes.',
-  used: ({ outcome = 'the note was not recorded. The page was open for more than 30 minutes.' }) => ({
+  expired: EXPIRED,
+  used: ({ outcome = notRecorded(EXPIRED) }) => ({
     heading: 'This page was already used',
     page: `The first tap: ${outcome}`,
   }),
@@ -54,10 +59,10 @@ export function planNote(
   return { item, title: cleanTitle(read.title) };
 }
 
-/** Kept in a note though a title loses them: a line break, a tab, and the two that joined emoji need. */
+/** Kept in a note though a title loses them: a line break, a tab, and the joiner and U+FE0F that emoji need. */
 const KEPT = '\n\t\u200D\uFE0F';
 
-/** What was typed, less what the PM would read and the owner could not see. */
+/** What was typed, less every character that shows nothing but those in KEPT, so no hidden words reach the PM. */
 export function cleanNote(typed: string): string {
   return typed
     .replaceAll('\r\n', '\n')
@@ -67,7 +72,7 @@ export function cleanNote(typed: string): string {
 
 /** Why a cleaned note is not taken, or null. */
 export function noteRefusal(text: string): Refusal | null {
-  if (text.replace(/\u200D|\uFE0F/g, '').trim() === '') {
+  if (text.replace(HIDDEN, '').trim() === '') {
     return { status: 400, reason: 'empty note', page: 'The note was empty.' };
   }
   const { length } = Array.from(text);
