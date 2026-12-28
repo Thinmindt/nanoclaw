@@ -61,7 +61,17 @@ register({
     'once; when the run ends you get a message with the exit code (or how it was stopped, such as "ran out ' +
     'of memory at the 8 GB cap"), the last 4000 characters of output, ' +
     'and where everything was saved. Runs from all agents share the slots the operator sets (one by ' +
-    'default); when every slot is taken the command is refused, and you can try again when a run finishes.',
+    'default); when every slot is taken the command is refused, and you can try again when a run finishes.' +
+    `
+To make a picture from a text prompt, once the operator has put the FLUX.2 klein model at /weights, run this in ${AGENT_DIR}:
+
+  mkdir -p picture
+  echo 'import runpy; runpy.run_path("/examples/flux2-klein.py", run_name="__main__")' > picture/main.py
+  ncl playground-run --gpu --dir picture --entry main.py --timeout 600 --args "a red fox asleep in snow"
+
+It comes back as picture.png, 1024x1024; the same prompt makes the same picture. Put a prompt over 32 words or 256
+characters in a file in the project and pass its name with an @: --args @prompt.txt. A picture, like any file, can be at
+most 4,000,000 bytes to come back.`,
   parseArgs: (raw) => raw,
   handler: async (args, ctx) => {
     const config = loadPlaygroundConfig();
