@@ -85,7 +85,8 @@ export function unwrapForwards(adapter: ReturnType<typeof createDiscordAdapter>)
 
 /**
  * Posts by bots, the install's other Discord bots among them, never reach the
- * router. The adapter drops them on its own gateway path, but the bridge
+ * router from Discord (the host hands it some itself: src/modules/seat-broadcast/).
+ * The adapter drops them on its own gateway path, but the bridge
  * forwards gateway events past that check, so the drop is made here, on every
  * Discord bridge through the bridge's inbound-policy hook.
  */

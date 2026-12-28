@@ -171,7 +171,7 @@ export interface RoutableAgentMessage {
  *    original outbound was routed — it's the session that started the
  *    conversation, and replies should land there even when the target has
  *    multiple active sessions. A seat broadcast's row carries its poster's
- *    session the same way, so a message to the poster lands there too.
+ *    session the same way, for a message whose `in_reply_to` names that row.
  *
  * 2. **Peer-affinity fallback**: if (1) misses (in_reply_to is null or the
  *    referenced row has no source session), look up the most recent a2a
