@@ -179,7 +179,7 @@ export async function getAllMessagingGroups(): Promise<MessagingGroup[]> {
 /**
  * All messaging groups on a platform, across every adapter instance.
  * Semantics intentionally unchanged by the instance dimension — channel_type
- * stays the semantic platform key. No live caller today; if a caller needs
+ * stays the semantic platform key. If a caller needs
  * a single instance's rows, filter on `mg.instance`.
  */
 export async function getMessagingGroupsByChannel(channelType: string): Promise<MessagingGroup[]> {

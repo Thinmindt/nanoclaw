@@ -14,6 +14,7 @@ import fs from 'fs';
 import path from 'path';
 
 import type { InboundEvent } from '../../channels/adapter.js';
+import { getChannelAdapterExact } from '../../channels/channel-registry.js';
 import { DATA_DIR } from '../../config.js';
 import { getAgentGroup } from '../../db/agent-groups.js';
 import { getMessagingGroupAgents, getMessagingGroupsByChannel } from '../../db/messaging-groups.js';
@@ -21,6 +22,7 @@ import { isTaskThread } from '../../db/sessions.js';
 import { registerPostDeliveryHook } from '../../delivery.js';
 import { log } from '../../log.js';
 import type { NewestWake, OutboundMessage } from '../../mailbox/index.js';
+import { at } from '../../restart-warning.js';
 import { wakeWithAgentPost } from '../../router.js';
 import { withExistingMailboxSession } from '../../session-manager.js';
 import type { MessagingGroup, MessagingGroupAgent, Session } from '../../types.js';
@@ -28,7 +30,8 @@ import { notifyAgent } from '../approvals/index.js';
 
 const LIST_FILE = path.join(DATA_DIR, 'seat-broadcast', 'seats');
 export const BROADCASTS_PER_HOUR = 4;
-const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+const HOUR_MS = 60 * MINUTE_MS;
 
 /** The post's text when it is a plain chat post that starts with the word, else null. */
 function broadcastText(msg: OutboundMessage): string | null {
@@ -53,13 +56,19 @@ function listedSeats(): string[] {
 }
 
 /** Why a listed word post may wake nobody, or null when it may wake the others. */
-function refusal(post: { listed: boolean; scheduled: boolean; newestWake: NewestWake | undefined }): string | null {
+function refusal(post: {
+  listed: boolean;
+  scheduled: boolean;
+  newestWake: NewestWake | undefined;
+  inRoom: boolean;
+}): string | null {
   if (!post.listed) return 'the seat is not on the list';
   if (post.scheduled) return 'a scheduled run wrote it';
   // Another agent's row with a chat's channel type is a broadcast; a direct message has the type `agent`.
   if (post.newestWake?.sourceSessionId && post.newestWake.channelType !== 'agent') {
     return 'a broadcast woke the run that wrote it';
   }
+  if (!post.inRoom) return 'its thread is not in the room';
   return null;
 }
 
@@ -98,10 +107,15 @@ interface Target {
   agent: MessagingGroupAgent;
 }
 
-/** The other listed seats' wirings to the room `msg` went to. Each bot has its own row for the room. */
+/**
+ * The other listed seats' wirings to the room `msg` went to. Each bot has its own row for the room, and one that is not
+ * running would not have brought its seat a person's post either.
+ */
 async function othersInRoom(msg: OutboundMessage, seat: string, listed: string[]): Promise<Target[]> {
   const rows = await getMessagingGroupsByChannel(msg.channelType!);
-  const rooms = rows.filter((mg) => mg.platform_id === msg.platformId);
+  const rooms = rows.filter(
+    (mg) => mg.platform_id === msg.platformId && getChannelAdapterExact(mg.instance ?? mg.channel_type),
+  );
   const targets = await Promise.all(
     rooms.map(async (mg) => (await getMessagingGroupAgents(mg.id)).map((agent) => ({ mg, agent }))),
   );
@@ -117,10 +131,14 @@ async function broadcast(
 ): Promise<{ woken: string[] } | { reason: string }> {
   const seat = session.agent_group_id;
   const listed = listedSeats();
+  // A person's post outside any thread carries the room's address as its thread.
+  const threadId = msg.threadId ?? msg.platformId!;
   const reason = refusal({
     listed: listed.includes(seat),
     scheduled: isTaskThread(session.thread_id),
     newestWake: await withExistingMailboxSession(seat, session.id, (mailbox) => mailbox.newestWake()),
+    // The seat's container writes this row, and the seats it wakes answer in this thread.
+    inRoom: threadId === msg.platformId || threadId.startsWith(`${msg.platformId}:`),
   });
   if (reason) return { reason };
 
@@ -143,8 +161,7 @@ async function broadcast(
   const event: InboundEvent = {
     channelType: msg.channelType!,
     platformId: msg.platformId!,
-    // A person's post outside any thread carries the room's address as its thread.
-    threadId: msg.threadId ?? msg.platformId,
+    threadId,
     message: {
       id: postId,
       kind: 'chat',
@@ -153,18 +170,21 @@ async function broadcast(
     },
   };
   const woken: string[] = [];
-  for (const { mg, agent } of targets) {
-    const target = agent.agent_group_id;
-    if (already.has(target)) continue;
+  const wakeSeat = async (target: string) => {
     try {
-      if (!(await wakeWithAgentPost(agent, mg, event, session.id))) continue;
-      already.add(target);
-      woken.push(target);
+      for (const { mg, agent } of targets.filter(({ agent }) => agent.agent_group_id === target)) {
+        if (already.has(target)) return;
+        if (!(await wakeWithAgentPost(agent, mg, event, session.id))) continue;
+        already.add(target);
+        woken.push(target);
+      }
       // eslint-disable-next-line no-catch-all/no-catch-all -- one seat's failure must not cost the others
     } catch (err) {
       log.warn('Seat broadcast did not reach a seat', { postId, seat, target, err });
     }
-  }
+  };
+  // Side by side: a wake returns once the seat's container has started, which can take a while.
+  await Promise.all([...new Set(targets.map(({ agent }) => agent.agent_group_id))].map(wakeSeat));
   if (woken.length > 0) return { woken };
   if (already.size > 0) return { reason: 'a retry, and no more seats woke' };
   hour.broadcasts.delete(postId);
@@ -175,10 +195,11 @@ async function tellOverLimit(hour: Hour, session: Session): Promise<void> {
   if (hour.told) return;
   hour.told = true;
   const [first] = hour.broadcasts.values();
-  const resetsAt = new Date(first.at + HOUR_MS).toISOString();
+  // Up to the next whole minute: a time as a seat is told it has no seconds.
+  const resetsAt = Math.ceil((first.at + HOUR_MS) / MINUTE_MS) * MINUTE_MS;
   await notifyAgent(
     session,
-    `Your allseats post is in the room but woke nobody: one agent gets ${BROADCASTS_PER_HOUR} broadcasts an hour. The next can go out at ${resetsAt}. This note is not repeated before then.`,
+    `Your allseats post is in the room but woke nobody: one agent gets ${BROADCASTS_PER_HOUR} broadcasts an hour. The next can go out at ${at(resetsAt)}. This note is not repeated before then.`,
   );
 }
 

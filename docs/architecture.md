@@ -223,7 +223,7 @@ CREATE TABLE messages_in (
   channel_type   TEXT,
   thread_id      TEXT,
   content        TEXT NOT NULL,      -- JSON blob (structure depends on kind)
-  source_session_id TEXT,            -- a2a return path: source session that emitted the trigger
+  source_session_id TEXT,            -- the session that wrote it, for an a2a message (its return path) or a seat broadcast
   on_wake        INTEGER NOT NULL DEFAULT 0  -- 1 = only deliver on a container's first poll
 );
 

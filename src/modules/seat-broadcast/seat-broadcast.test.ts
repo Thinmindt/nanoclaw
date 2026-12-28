@@ -17,6 +17,7 @@ vi.mock('../../config.js', async () => ({
   ...(await vi.importActual<typeof import('../../config.js')>('../../config.js')),
   DATA_DIR: `${process.env.TEST_TMP}/nanoclaw-test-seat-broadcast`,
   GROUPS_DIR: `${process.env.TEST_TMP}/nanoclaw-test-seat-broadcast/groups`,
+  TIMEZONE: 'America/New_York',
 }));
 // Passes through, so a test can make one write or read fail.
 vi.mock('../../session-manager.js', async (importActual) => {
@@ -67,11 +68,11 @@ const ROOM = 'chat:room';
 const SEATS = ['A', 'B', 'C', 'D'];
 const WORD_POST = 'allseats: the plan is up';
 const WOKE_NOBODY = 'Seat broadcast woke nobody';
-const HOUR_MS = 60 * 60 * 1000;
 
 const wake = vi.mocked(wakeContainer);
 const deliver = vi.fn();
 let info: ReturnType<typeof vi.spyOn>;
+let warn: ReturnType<typeof vi.spyOn>;
 /** Seat A's own room, which is not the shared one. */
 let sessionA: Session;
 let nextId = 0;
@@ -82,6 +83,18 @@ function list(...lines: string[]): void {
   fs.rmSync(path.dirname(LIST), { recursive: true, force: true });
   fs.mkdirSync(path.dirname(LIST), { recursive: true });
   fs.writeFileSync(LIST, lines.join('\n'));
+}
+
+async function addSeat(seat: string): Promise<void> {
+  await createAgentGroup({
+    id: seat,
+    name: `Seat ${seat}`,
+    folder: `seat-${seat}`,
+    agent_provider: null,
+    created_at: now(),
+  });
+  await addRoom(`room-${seat}`, ROOM, `bot-${seat}`);
+  await wire(seat, `room-${seat}`);
 }
 
 async function addRoom(id: string, platformId: string, instance: string): Promise<void> {
@@ -137,11 +150,11 @@ async function personPosts(text: string, threadId = ROOM, isMention = false): Pr
   }
 }
 
-/** The seats woken since the last look, in order. */
+/** The seats woken since the last look. */
 function woken(): string[] {
   const seats = wake.mock.calls.map(([session]) => session.agent_group_id);
   wake.mockClear();
-  return seats;
+  return seats.sort();
 }
 
 /** Why word posts woke nobody since the last look. */
@@ -179,6 +192,7 @@ beforeEach(async () => {
   deliver.mockReset().mockResolvedValue('platform-id');
   setDeliveryAdapter({ deliver });
   info = vi.spyOn(log, 'info');
+  warn = vi.spyOn(log, 'warn');
 
   for (const seat of SEATS) {
     registerChannelAdapter(`bot-${seat}`, {
@@ -193,15 +207,7 @@ beforeEach(async () => {
         deliver: async () => undefined,
       }),
     });
-    await createAgentGroup({
-      id: seat,
-      name: `Seat ${seat}`,
-      folder: `seat-${seat}`,
-      agent_provider: null,
-      created_at: now(),
-    });
-    await addRoom(`room-${seat}`, ROOM, `bot-${seat}`);
-    await wire(seat, `room-${seat}`);
+    await addSeat(seat);
   }
   await initChannelAdapters(() => ({
     onInbound: () => {},
@@ -217,6 +223,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   info.mockRestore();
+  warn.mockRestore();
   await teardownChannelAdapters();
   await closeDb();
 });
@@ -226,6 +233,7 @@ describe('who wakes', () => {
     await wire('C', 'room-D'); // reached through a second bot too
     await post(sessionA, '  AllSeats: the plan is up');
     expect(woken()).toEqual(['B', 'C']);
+    expect(warn).not.toHaveBeenCalled(); // no second try at C
   });
 
   it('skips a listed seat the word cannot wake there, and wakes the others', async () => {
@@ -235,6 +243,19 @@ describe('who wakes', () => {
     await post(sessionA);
     expect(woken()).toEqual(['C']);
     expect(info).toHaveBeenCalledWith('Seat broadcast', expect.objectContaining({ woken: ['C'] }));
+  });
+
+  it("skips a listed seat whose bot is not running, as a person's post would not reach it", async () => {
+    await addSeat('E');
+    list('A', 'B', 'E');
+    await post(sessionA);
+    expect(woken()).toEqual(['B']);
+  });
+
+  it('wakes nobody for a post in a thread outside the room', async () => {
+    await fanSeatPost(row(WORD_POST, { threadId: 'chat:room2:thread' }), sessionA);
+    expect(woken()).toEqual([]);
+    expect(reasons()).toEqual(['its thread is not in the room']);
   });
 
   it('wakes nobody for a seat that is not on the list', async () => {
@@ -371,10 +392,10 @@ describe('the hourly limit', () => {
   const OVER = 'the seat is over its hourly limit';
 
   it('four an hour from the first, across sessions, then one note; another seat has its own four', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    const start = Date.now();
+    const start = Date.parse('2026-01-05T15:00:30Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: start });
     const { session: other } = await resolveSession('A', 'room-A', ROOM, 'per-thread');
-    for (let i = 0; i < BROADCASTS_PER_HOUR; i++) {
+    for (let i = 0; i < 4; i++) {
       vi.setSystemTime(start + i * 60_000);
       await post(i % 2 ? other : sessionA);
       expect(woken()).toEqual(['B', 'C']);
@@ -383,16 +404,17 @@ describe('the hourly limit', () => {
     await post(sessionA);
     expect(reasons()).toEqual([OVER, OVER]);
     expect(woken()).toEqual(['A']); // the note
-    expect(texts(sessionA)).toEqual([expect.stringContaining(new Date(start + HOUR_MS).toISOString())]);
+    // The reset, 11:00:30, as the minute from which a post is sure to go out.
+    expect(texts(sessionA)).toEqual([expect.stringContaining('at 2026-01-05 11:01 (America/New_York)')]);
 
     const { session: sessionC } = await resolveSession('C', 'room-C', 'chat:room:c', 'per-thread');
     await post(sessionC);
     expect(woken()).toEqual(['A', 'B']);
 
-    vi.setSystemTime(start + HOUR_MS - 1);
+    vi.setSystemTime(start + 3_600_000 - 1);
     await post(sessionA);
     expect(woken()).toEqual([]);
-    vi.setSystemTime(start + HOUR_MS);
+    vi.setSystemTime(start + 3_600_000);
     await post(sessionA);
     expect(woken()).toEqual(['B', 'C']);
   });
@@ -418,6 +440,10 @@ describe('failures and retries', () => {
     vi.mocked(writeSessionMessage).mockRejectedValueOnce(new Error('disk full'));
     await fanSeatPost(msg, sessionA);
     expect(woken()).toEqual(['C']);
+    expect(warn).toHaveBeenCalledWith(
+      'Seat broadcast did not reach a seat',
+      expect.objectContaining({ seat: 'A', target: 'B' }),
+    );
 
     await fanSeatPost(msg, sessionA);
     expect(woken()).toEqual(['B']);
@@ -453,9 +479,8 @@ describe('failures and retries', () => {
     error.mockRestore();
   });
 
-  it("a delivered post fans, and a wake that hangs holds neither it nor the seat's next post", async () => {
-    let release = (_woke: boolean) => {};
-    wake.mockReturnValueOnce(new Promise((resolve) => (release = resolve)));
+  it("a delivered post fans, and a wake that hangs holds neither the other seats nor the seat's next post", async () => {
+    wake.mockReturnValueOnce(new Promise(() => {}));
     const { session } = await resolveSession('A', 'room-A', ROOM, 'per-thread');
     for (const [id, text] of [
       ['out-1', WORD_POST],
@@ -466,8 +491,6 @@ describe('failures and retries', () => {
     }
     await deliverSessionMessages(session);
     expect(deliver).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1));
-    release(true);
     await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
     expect(woken()).toEqual(['B', 'C']);
   });
@@ -480,4 +503,9 @@ it('a scheduled run never broadcasts; the same text from a room session does', a
   expect(reasons()).toEqual(['a scheduled run wrote it']);
   await post(sessionA);
   expect(woken()).toEqual(['B', 'C']);
+});
+
+it('the host loads the module', () => {
+  const barrel = fs.readFileSync(new URL('../index.ts', import.meta.url), 'utf8');
+  expect(barrel).toContain("import './seat-broadcast/index.js';");
 });

@@ -52,7 +52,7 @@ CREATE TABLE messages_in (
   channel_type   TEXT,
   thread_id      TEXT,
   content        TEXT NOT NULL,            -- JSON; shape depends on kind
-  source_session_id TEXT,                  -- agent-to-agent return path
+  source_session_id TEXT,                  -- the session that wrote it: agent-to-agent return path, or a seat broadcast
   on_wake        INTEGER NOT NULL DEFAULT 0 -- 1 = only deliver on container's first poll
 );
 CREATE INDEX idx_messages_in_series ON messages_in(series_id);
