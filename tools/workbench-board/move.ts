@@ -30,7 +30,7 @@ export const MOVE_BODY_CAP = 4 * 1024;
  * punctuation, symbols and plain spaces; then what Unicode calls default ignorable, and U+2800, a symbol
  * that shows as a blank.
  */
-const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
+export const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /** The title as the page shows it; any other space becomes a plain one, so no two words join. */
 export function cleanTitle(title: string): string {
@@ -197,7 +197,7 @@ export function nextMove(
   return { line: { n, time, item: plan.item, from: plan.from, to: plan.to, login, sha256: plan.sha256 } };
 }
 
-function page(title: string, body: string): string {
+export function page(title: string, body: string): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +

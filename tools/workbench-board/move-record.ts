@@ -13,12 +13,15 @@ import { AnchoredDir } from '../../src/anchored-dir.js';
 
 import type { Refusal } from './move.js';
 
-/** Appends to `board/<file>` the line `decide` makes from what the file holds, or returns its refusal. */
+/**
+ * Appends to `board/<file>` the line `decide` makes from what the file holds, or returns its refusal.
+ * `before` goes ahead of the line, to end a last line that was cut short.
+ */
 export function recordLine<L extends { n: number }>(
   exportsDir: string,
   file: string,
-  copy: { folder: string; bytes: Buffer },
-  decide: (lines: string) => { line: L } | { refusal: Refusal },
+  copy: { folder: string; bytes: Buffer } | null,
+  decide: (lines: string) => { line: L; before?: string } | { refusal: Refusal },
 ): { line: L } | { refusal: Refusal } {
   const root = AnchoredDir.open(exportsDir, []);
   if (!root) throw new Error(`no exports folder at ${exportsDir}`);
@@ -38,16 +41,18 @@ export function recordLine<L extends { n: number }>(
       fs.readSync(fd, lines, 0, size, 0);
       const decision = decide(lines.toString('utf8'));
       if ('refusal' in decision) return decision;
-      const { line } = decision;
-      const copies = board.openDir(copy.folder, true)!;
-      try {
-        // Named by number alone: a copy left by a write whose line failed is replaced by the next one.
-        copies.replaceFile(`${line.n}.md`, copy.bytes);
-      } finally {
-        copies.close();
+      const { line, before = '' } = decision;
+      if (copy) {
+        const copies = board.openDir(copy.folder, true)!;
+        try {
+          // Named by number alone: a copy left by a write whose line failed is replaced by the next one.
+          copies.replaceFile(`${line.n}.md`, copy.bytes);
+        } finally {
+          copies.close();
+        }
       }
       try {
-        fs.writeFileSync(fd, `${JSON.stringify(line)}\n`);
+        fs.writeFileSync(fd, `${before}${JSON.stringify(line)}\n`);
       } catch (err) {
         // Bytes that landed before the failure are taken back, so the file stays whole lines.
         fs.ftruncateSync(fd, size);

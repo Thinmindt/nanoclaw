@@ -13,7 +13,7 @@ body {
   border: 0;
 }
 
-/* The confirm page, its answers and refusals. */
+/* The confirm page and the note page, their answers and refusals. */
 .move {
   max-width: 32rem;
   margin: 0 auto;
@@ -46,8 +46,36 @@ body {
   vertical-align: middle;
 }
 
-.move label {
+.move .tick + label {
   padding: 8px;
+}
+
+.move button {
+  display: block;
+  margin-top: 24px;
+  padding: 12px 20px;
+  border: 1px solid #a8a29e;
+  border-radius: 6px;
+  background: #fff;
+  font: inherit;
+}
+
+.move textarea {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px;
+  font: inherit;
+}
+
+/* A note as it was typed, line breaks and tabs included. */
+.move .text {
+  padding: 8px 10px;
+  border-left: 3px solid #a8a29e;
+  background: #fff;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 /*
@@ -57,14 +85,7 @@ body {
  * the tick only when the form is posted.
  */
 .confirm {
-  display: block;
   visibility: hidden;
-  margin-top: 24px;
-  padding: 12px 20px;
-  border: 1px solid #a8a29e;
-  border-radius: 6px;
-  background: #fff;
-  font: inherit;
 }
 
 .tick:checked ~ .confirm {

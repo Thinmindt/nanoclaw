@@ -1,9 +1,9 @@
 /**
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
  * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
- * `/site/...` serves as bytes. Two routes write: `/move`, which records a card
- * move the owner confirmed on a page the host renders, and the plant page's
- * tap, which passes the shared write guard.
+ * `/site/...` serves as bytes. Three routes write: `/move` and `/note`, which
+ * record a card move or a note the owner sent from a page the host renders, and
+ * the plant page's tap, which passes the shared write guard.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -27,6 +27,21 @@ import {
   tooSoon,
 } from './move.js';
 import { recordLine } from './move-record.js';
+import {
+  NOTE_BODY_CAP,
+  NOTE_LIFE_MS,
+  NOTE_TOKEN_WORDS,
+  type NotePlan,
+  cleanNote,
+  nextNote,
+  noteRefusal,
+  oneTicket,
+  planNote,
+  renderNoteForm,
+  renderNoteProblem,
+  renderNoteRecorded,
+  renderNoteRefused,
+} from './note.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -40,7 +55,7 @@ export interface BoardConfig {
   login: string;
   /** A folder no seat can write, holding `agent-share/plants/`. */
   plantsAnchor: string;
-  /** A folder no seat can write, where `board/` records the moves. */
+  /** A folder no seat can write, where `board/` records the moves and the notes. */
   exports: string;
   log?: (line: string) => void;
   /** The clock, in milliseconds; tests set it. */
@@ -96,10 +111,10 @@ const SITE_HEADERS = {
 };
 
 /**
- * The confirm page and its POST: top-level only, no script. `same-origin`
+ * The confirm page, the note page and their POSTs: top-level only, no script. `same-origin`
  * referrers keep the form POST's Origin the board's own instead of `null`.
  */
-const MOVE_HEADERS = {
+const FORM_HEADERS = {
   ...ALWAYS,
   'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -165,7 +180,7 @@ const ROUTES = new Map<string, Route>([
 
 type WriteRoute = (config: BoardConfig, body: string) => { status: number; reply: object };
 
-/** The plant tap: reached only past writeRefusal. `/move` has its own checks. */
+/** The plant tap: reached only past writeRefusal. `/move` and `/note` have their own checks. */
 const WRITE_ROUTES = new Map<string, WriteRoute>([
   ['/plants/tap', (config, body) => recordTap(config.plantsAnchor, body, new Date())],
 ]);
@@ -206,7 +221,7 @@ interface FormRoute {
 function policyFor(url: string): Record<string, string> {
   if (url === '/') return SHELL_HEADERS;
   if (url.startsWith('/site/')) return SITE_HEADERS;
-  if (url === '/move' || url.startsWith('/move?')) return MOVE_HEADERS;
+  if (/^\/(move|note)(\?|$)/.test(url)) return FORM_HEADERS;
   return SECURITY_HEADERS;
 }
 
@@ -269,6 +284,55 @@ export function createBoardServer(config: BoardConfig): http.Server {
     return { status: 200, page: renderRecorded(result.line) };
   }
 
+  const noteTokens = new Tokens<NotePlan>(NOTE_LIFE_MS, NOTE_TOKEN_WORDS);
+
+  /** A POST to `/note`. The request is checked before the token, so any later refusal can show the text back. */
+  function postNote(headers: http.IncomingHttpHeaders, body: Buffer, over: boolean): Answer {
+    const refused = (refusal: Refusal, typed?: string, fresh?: string): Answer => ({
+      status: refusal.status,
+      page: renderNoteRefused(refusal, typed, fresh),
+      error: refusal.reason,
+    });
+    if (over) {
+      const page = 'The note is far too long. Press Back to copy your text.';
+      return refused({ status: 413, reason: 'body too large', page });
+    }
+    const fault = requestRefusal(headers, config);
+    if (fault) return refused(fault);
+    const form = new URLSearchParams(body.toString('utf8'));
+    const typed = form.get('text') ?? '';
+    const at = now();
+    const taken = noteTokens.take(form.get('token') ?? '', at);
+    if ('refusal' in taken) return refused(taken.refusal, typed, form.get('on') ?? '');
+
+    const { plan } = taken;
+    const spent = (refusal: Refusal, fresh?: string): Answer => {
+      plan.outcome = `the note was not recorded. ${refusal.page}`;
+      return refused(refusal, typed, fresh);
+    };
+    // A new note page is linked only where it would work: not while the workbench cannot be read.
+    let failing: { page: string; fresh?: string } = { page: 'The board could not read the workbench.' };
+    try {
+      const ticket = oneTicket(plan.item, (id) => findItem(config.workbench, id));
+      if ('problem' in ticket) return spent({ status: 409, reason: ticket.problem, page: ticket.problem });
+      const text = cleanNote(typed);
+      const unfit = noteRefusal(text);
+      if (unfit) return spent(unfit, plan.item);
+      const date = new Date(at);
+      const time = localIsoTime(date, -date.getTimezoneOffset());
+      failing = { page: 'The board could not write it to the file.', fresh: plan.item };
+      const result = recordLine(config.exports, 'notes.jsonl', null, (notes) =>
+        nextNote(notes, { time, item: plan.item, login: config.login, text }),
+      );
+      if ('refusal' in result) return spent(result.refusal);
+      plan.outcome = `recorded, as note #${result.line.n}.`;
+      return { status: 200, page: renderNoteRecorded(result.line) };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return spent({ status: 500, reason, page: failing.page }, failing.fresh);
+    }
+  }
+
   const forms = new Map<string, FormRoute>([
     [
       '/move',
@@ -281,6 +345,21 @@ export function createBoardServer(config: BoardConfig): http.Server {
         post: postMove,
         renderProblem,
         renderRefused,
+      },
+    ],
+    [
+      '/note',
+      {
+        show: (query) => {
+          const plan = planNote(query, (id) => findItem(config.workbench, id));
+          return 'problem' in plan
+            ? plan
+            : { page: renderNoteForm(plan, noteTokens.issue({ item: plan.item }, now())) };
+        },
+        bodyCap: NOTE_BODY_CAP,
+        post: postNote,
+        renderProblem: renderNoteProblem,
+        renderRefused: renderNoteRefused,
       },
     ],
   ]);
