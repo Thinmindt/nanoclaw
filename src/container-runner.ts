@@ -1523,7 +1523,9 @@ export function composeSessionSpec(input: ComposeSessionSpecInput): SessionSpec 
     // Run the v2 entry point directly (no tsc, no stdin). The driver maps the
     // 'standard' posture's PID-1 requirement onto this: Docker adds `--init`.
     command: ['bash', '-c'],
-    args: ['exec bun run /app/src/index.ts'],
+    // Bun loads `.env` and `bunfig.toml` from the folder it starts in, and the
+    // image's own is on the seat's writable mount, so start in read-only /app.
+    args: ['cd /app && exec bun run /app/src/index.ts'],
     mounts: mergeMounts(toMountSpecs(mounts, agentGroup.id), gateway.mounts ?? []),
     contributedEnv,
   };

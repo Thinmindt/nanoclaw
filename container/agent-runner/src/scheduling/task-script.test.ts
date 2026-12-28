@@ -18,6 +18,8 @@ import path from 'node:path';
 
 import { initTestSessionDb, closeSessionDb, getInboundDb, getOutboundDb } from '../mailbox/sqlite/connection.js';
 import { getPendingMessages, markScriptSkipped } from '../db/messages-in.js';
+import { runPollLoop } from '../poll-loop.js';
+import type { AgentProvider } from '../providers/types.js';
 import { applyPreTaskScripts, runScript } from './task-script.js';
 
 beforeEach(() => {
@@ -47,7 +49,7 @@ const ackStatus = (id: string): string | undefined =>
 describe('script-skip ack chain (container leg)', () => {
   it('an erroring script skips with reason "error" and acks script-skip:error', async () => {
     insertTask('t-err', 'echo boom >&2; exit 1');
-    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages());
+    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages(), os.tmpdir());
 
     expect(keep).toHaveLength(0);
     expect(skipped).toEqual([{ id: 't-err', reason: 'error' }]);
@@ -58,7 +60,7 @@ describe('script-skip ack chain (container leg)', () => {
 
   it('a deliberate wakeAgent=false gate acks plain completed — never backs off', async () => {
     insertTask('t-gated', 'echo \'{"wakeAgent": false}\'');
-    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages());
+    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages(), os.tmpdir());
 
     expect(keep).toHaveLength(0);
     expect(skipped).toEqual([{ id: 't-gated', reason: 'gated' }]);
@@ -69,12 +71,27 @@ describe('script-skip ack chain (container leg)', () => {
 
   it('wakeAgent=true keeps the task and enriches the prompt with script data', async () => {
     insertTask('t-wake', 'echo \'{"wakeAgent": true, "data": {"alerts": 2}}\'');
-    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages());
+    const { keep, skipped } = await applyPreTaskScripts(getPendingMessages(), os.tmpdir());
 
     expect(skipped).toHaveLength(0);
     expect(keep).toHaveLength(1);
     expect(JSON.parse(keep[0].content).scriptOutput).toEqual({ alerts: 2 });
   });
+});
+
+it('starts a gate script in the agent folder, so it can read ../agent/<file>', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'task-script-cwd-'));
+  const cwd = path.join(root, 'agent');
+  fs.mkdirSync(cwd);
+  fs.writeFileSync(path.join(cwd, 'gate.json'), '{"wakeAgent": false}');
+  insertTask('t-cwd', 'cat ../agent/gate.json');
+  try {
+    // The gate holds the task back, so the loop never queries the provider.
+    await runPollLoop({ provider: {} as AgentProvider, providerName: 'mock', cwd, signal: AbortSignal.timeout(500) });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+  expect(ackStatus('t-cwd')).toBe('completed'); // 'script-skip:error' when the file is not found
 });
 
 describe('a timed-out script is reported as a timeout', () => {
@@ -99,7 +116,7 @@ describe('a timed-out script is reported as a timeout', () => {
   };
 
   it('names the timeout and the ceiling it hit, not a generic command failure', async () => {
-    const lines = await captureLogs(() => runScript('sleep 5', 't-timeout', 150));
+    const lines = await captureLogs(() => runScript('sleep 5', 't-timeout', os.tmpdir(), 150));
     const joined = lines.join('\n');
     expect(joined).toContain('[t-timeout] timed out after 150ms');
     expect(joined).not.toContain('error: Command failed');
@@ -107,12 +124,12 @@ describe('a timed-out script is reported as a timeout', () => {
 
   it('still resolves null, so the task is skipped exactly as before', async () => {
     await captureLogs(async () => {
-      expect(await runScript('sleep 5', 't-timeout-null', 150)).toBeNull();
+      expect(await runScript('sleep 5', 't-timeout-null', os.tmpdir(), 150)).toBeNull();
     });
   });
 
   it('leaves a genuine non-zero exit reported as an error', async () => {
-    const lines = await captureLogs(() => runScript('exit 3', 't-exit', 5000));
+    const lines = await captureLogs(() => runScript('exit 3', 't-exit', os.tmpdir(), 5000));
     const joined = lines.join('\n');
     expect(joined).toContain('error: Command failed');
     expect(joined).not.toContain('timed out');
@@ -135,7 +152,7 @@ describe('a timed-out script takes its children down with it', () => {
     const original = console.error;
     console.error = () => {};
     try {
-      expect(await runScript(script, 't-orphan', 300)).toBeNull();
+      expect(await runScript(script, 't-orphan', os.tmpdir(), 300)).toBeNull();
     } finally {
       console.error = original;
     }
@@ -153,7 +170,7 @@ describe('a timed-out script takes its children down with it', () => {
     console.error = () => {};
     try {
       // set -m puts the background job in its own process group.
-      expect(await runScript('set -m; (sleep 6; echo escaped >&2) & wait', 't-escape', 200)).toBeNull();
+      expect(await runScript('set -m; (sleep 6; echo escaped >&2) & wait', 't-escape', os.tmpdir(), 200)).toBeNull();
     } finally {
       console.error = original;
     }
@@ -167,7 +184,7 @@ describe('a timed-out script takes its children down with it', () => {
     try {
       const script = `trap 'echo 1 > ${cleaned}; exit 1' TERM; sleep 5 & wait`;
       const started = Date.now();
-      expect(await runScript(script, 't-trap', 200)).toBeNull();
+      expect(await runScript(script, 't-trap', os.tmpdir(), 200)).toBeNull();
       // Exited on SIGTERM, so it resolves inside the grace instead of waiting for SIGKILL.
       expect(Date.now() - started).toBeLessThan(1500);
     } finally {
@@ -187,7 +204,7 @@ describe('a timed-out script takes its children down with it', () => {
       // The script's own bash is the group leader, so its pid is the group id.
       const script = `echo $$ > ${pgidFile}; bash -c 'trap "" TERM; echo $$ > ${pidFile}; sleep 3; echo 1 > ${marker}'`;
       const started = Date.now();
-      expect(await runScript(script, 't-stubborn', 200)).toBeNull();
+      expect(await runScript(script, 't-stubborn', os.tmpdir(), 200)).toBeNull();
       expect(Date.now() - started).toBeGreaterThanOrEqual(2000);
     } finally {
       console.error = original;
@@ -208,7 +225,7 @@ describe('a timed-out script takes its children down with it', () => {
     try {
       // 400k three-byte chars: under 1 MiB of characters, over 1 MiB of bytes.
       const script = `printf '{"wakeAgent":true,"data":"'; head -c 400000 /dev/zero | tr '\\0' 'x' | sed 's/x/界/g'; printf '"}\\n'`;
-      expect(await runScript(script, 't-bytes', 10_000)).toBeNull();
+      expect(await runScript(script, 't-bytes', os.tmpdir(), 10_000)).toBeNull();
     } finally {
       console.error = original;
     }

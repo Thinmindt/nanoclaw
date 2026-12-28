@@ -26,6 +26,7 @@ function log(msg: string): void {
 export async function runScript(
   script: string,
   taskId: string,
+  cwd: string,
   timeoutMs: number = SCRIPT_TIMEOUT_MS,
 ): Promise<ScriptResult | null> {
   const scriptPath = path.join('/tmp', `task-script-${taskId}.sh`);
@@ -35,7 +36,12 @@ export async function runScript(
     // Bash forks the last command of a script file instead of exec'ing it, so
     // killing bash alone orphans that child and its side effects still land.
     // Run the script in its own process group and kill the whole group.
-    const child = spawn('bash', [scriptPath], { detached: true, env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn('bash', [scriptPath], {
+      cwd,
+      detached: true,
+      env: process.env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
 
     const out = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     const bytes = { stdout: 0, stderr: 0 };
@@ -181,7 +187,7 @@ export interface TaskScriptOutcome {
 }
 
 /**
- * Run pre-task scripts for any task messages that carry one, serially.
+ * Run pre-task scripts for any task messages that carry one, serially, in `cwd`.
  * - Errors / missing output / wakeAgent=false → task id added to `skipped`,
  *   with the reason. The caller acks these as script-skips (not plain
  *   completions) so the host can count consecutive failures and back off.
@@ -189,7 +195,7 @@ export interface TaskScriptOutcome {
  *   formatter renders it into the prompt.
  * Non-task messages and tasks without scripts pass through unchanged.
  */
-export async function applyPreTaskScripts(messages: MessageInRow[]): Promise<TaskScriptOutcome> {
+export async function applyPreTaskScripts(messages: MessageInRow[], cwd: string): Promise<TaskScriptOutcome> {
   const keep: MessageInRow[] = [];
   const skipped: Array<{ id: string; reason: ScriptSkipReason }> = [];
 
@@ -215,7 +221,7 @@ export async function applyPreTaskScripts(messages: MessageInRow[]): Promise<Tas
 
     log(`running script for task ${msg.id}`);
     touchHeartbeat();
-    const result = await runScript(script, msg.id);
+    const result = await runScript(script, msg.id, cwd);
     touchHeartbeat();
 
     if (!result || !result.wakeAgent) {
