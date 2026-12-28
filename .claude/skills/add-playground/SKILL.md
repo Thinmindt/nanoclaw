@@ -93,6 +93,17 @@ One GPU run goes at a time across every agent, and it takes one of the slots, so
 is refused while CPU runs still start. The card has no memory cap of its own, and the Windows desktop
 shares it.
 
+The image also carries an example, `/examples/flux2-klein.py`, that makes one 1024x1024 picture from a text
+prompt with FLUX.2 klein 4B, and the Python packages it needs, pinned with their hashes in
+`requirements-gpu.txt`. `ncl playground-run --help` gives an agent the full command. The operator downloads
+the model once (step 4) and sets `PLAYGROUND_GPU_WEIGHTS` (step 5); the sandbox still has no network. The
+example loads the text encoder, drops it, then loads the transformer, since the card holds one but not both.
+Before loading it stops with one line if there is no prompt, if a file of the model is missing, has the wrong size or can't
+be read, or if too little card memory is free. It takes the free figure from `nvidia-smi`: under WSL,
+PyTorch's own does not show what other programs hold. It also limits PyTorch to that figure less a margin, because
+WSL lets a run that fills the card spill into Windows memory instead of failing. It can't stop a spill
+caused by another program taking card memory after the start.
+
 From the install root, the operator takes the card back with
 `pnpm exec tsx scripts/playground-gpu-hold.ts on` and gives it back with `off`. The script refuses to run
 anywhere else. A GPU run already told its stop time still stops then after `off`. While held, a new `--gpu` run is refused at once, also at a last check just before
@@ -216,8 +227,12 @@ Run every step from the NanoClaw project root. Each step is safe to re-run.
 .claude/skills/add-playground/resources/running.test.ts                   → src/cli/resources/running.test.ts
 .claude/skills/add-playground/resources/Dockerfile                        → container/playground/Dockerfile
 .claude/skills/add-playground/resources/Dockerfile.gpu                    → container/playground/Dockerfile.gpu
+.claude/skills/add-playground/resources/requirements-gpu.txt              → container/playground/requirements-gpu.txt
+.claude/skills/add-playground/resources/flux2-klein.py                    → container/playground/flux2-klein.py
+.claude/skills/add-playground/resources/flux2-klein-4b.files              → container/playground/flux2-klein-4b.files
 .claude/skills/add-playground/resources/runner.mjs                        → container/playground/runner.mjs
 .claude/skills/add-playground/resources/playground-runner.test.ts        → container/playground-runner.test.ts
+.claude/skills/add-playground/resources/playground-flux2-klein.test.ts    → container/playground-flux2-klein.test.ts
 .claude/skills/add-playground/resources/playground-gpu-hold.ts            → scripts/playground-gpu-hold.ts
 ```
 
@@ -227,8 +242,9 @@ cp $R/playground-tool.ts $R/playground-tool.test.ts $R/playground-skill-sync.tes
 cp $R/restart-warning.ts $R/restart-warning.test.ts src/
 cp $R/playground.ts $R/playground-group-scope.test.ts $R/restart.ts $R/restart.test.ts \
   $R/running.ts $R/running.test.ts src/cli/resources/
-mkdir -p container/playground && cp $R/Dockerfile $R/Dockerfile.gpu $R/runner.mjs container/playground/
-cp $R/playground-runner.test.ts container/
+mkdir -p container/playground && cp $R/Dockerfile $R/Dockerfile.gpu $R/runner.mjs $R/requirements-gpu.txt \
+  $R/flux2-klein.py $R/flux2-klein-4b.files container/playground/
+cp $R/playground-runner.test.ts $R/playground-flux2-klein.test.ts container/
 cp $R/playground-gpu-hold.ts scripts/
 ```
 
@@ -247,7 +263,8 @@ import './running.js';
 ```bash
 pnpm run build
 pnpm exec vitest run src/playground-tool.test.ts src/playground-skill-sync.test.ts src/cli/resources/playground-group-scope.test.ts \
-  src/restart-warning.test.ts src/cli/resources/restart.test.ts src/cli/resources/running.test.ts container/playground-runner.test.ts
+  src/restart-warning.test.ts src/cli/resources/restart.test.ts src/cli/resources/running.test.ts container/playground-runner.test.ts \
+  container/playground-flux2-klein.test.ts
 ```
 
 The group-scope test drives the real dispatch as a group-scoped agent, and the restart and running tests drive it as
@@ -259,8 +276,9 @@ the operator; delete a barrel line and one goes red.
 docker build -t nanoclaw-playground:latest container/playground
 ```
 
-Re-run after changing the Dockerfile or `runner.mjs`; the GPU image below also carries `runner.mjs`, so
-rebuild it too after a runner change. Then check the sandbox really has no network:
+Re-run after changing the Dockerfile or `runner.mjs`. The GPU image below also carries `runner.mjs`, and the
+picture example with its file list and packages, so rebuild it after a change to any of them. Then check
+the sandbox really has no network:
 
 ```bash
 docker run --rm --network none --entrypoint node nanoclaw-playground:latest \
@@ -277,6 +295,31 @@ docker build -f container/playground/Dockerfile.gpu -t nanoclaw-playground-gpu:l
 ```
 
 Its base pins a CUDA version; the Windows or Linux driver must support it (`nvidia-smi`'s CUDA version).
+The build fails if a package is not in `requirements-gpu.txt`, if PyTorch or its CUDA is not the version the
+Dockerfile names, or if a name the example imports is gone.
+
+For pictures, download FLUX.2 klein 4B (Apache 2.0) on the host. It takes 16 GB. On WSL, check the free space
+of the Windows drive that holds the distro, not `df`, and keep the folder on the Linux disk, not under `/mnt/c`:
+
+```bash
+MODEL=~/models/flux2-klein-4b
+LIST=container/playground/flux2-klein-4b.files
+URL=https://huggingface.co/black-forest-labs/FLUX.2-klein-4B/resolve/e7b7dc27f91deacad38e78976d1f2b499d76a294
+cut -d ' ' -f 3 $LIST | while read -r file; do
+  curl -fL --retry 5 -C - --create-dirs -o "$MODEL/$file" "$URL/$file" || break
+done
+awk '{print $1 "  " $3}' $LIST | (cd "$MODEL" && sha256sum --check)
+chmod -R a+rX "$MODEL"
+```
+
+The list names one fixed revision's safetensors and config files, each with its checksum and size. Every line
+of the check must end in `OK`: the example compares only names and sizes, so nothing later catches a wrong
+file of the right size. If the download stops, run it again and it goes on where it stopped. If a line then
+still ends in `FAILED`, delete that file and run it again. The sandbox's user, 65534, must be able to read every
+file and folder, which the `chmod` sees to.
+
+The folder must hold the model and nothing else. Every agent on the GPU list can read all of it at `/weights`
+and bring files back, and the host does not check what is inside.
 
 ### 5. Choose the agents
 
@@ -304,7 +347,8 @@ GPU runs, all optional:
 - `PLAYGROUND_GPU_TMP` and `PLAYGROUND_GPU_SHM`: the sizes of a GPU run's `/tmp` and `/dev/shm`, `4g`
   and `2g` by default; they count inside its memory.
 - `PLAYGROUND_GPU_WEIGHTS`: a host folder of model weights, mounted read-only at `/weights`; none by
-  default.
+  default. For pictures, the full path of the model's folder from step 4. Make the folder first: with the line in
+  and the folder gone, Docker refuses every GPU run.
 - `PLAYGROUND_GPU_GRACE`: the seconds a running GPU run has between a hold and its stop, 300 by default.
 
 To take the workbench board's requests to stop an entry ("What is running" above), optional:
@@ -380,6 +424,9 @@ run's folder, so faking only misleads about that run.
   `ncl restart end` lifts it.
 - **A `--gpu` run fails at start with a CDI error**: the toolkit's CDI spec is missing or stale (after
   a driver update); `nvidia-ctk cdi list` should name `nvidia.com/gpu=all`.
+- **Every `--gpu` run fails with "bind source path does not exist"**: `PLAYGROUND_GPU_WEIGHTS` names a folder that
+  is gone. Put it back, or take the line out of `.env`.
+- **"No picture: …"**: the example's own line says what is wrong with the model's files or the card.
 - **"every playground slot is taken"**: `PLAYGROUND_SLOTS` runs are already going; ask again when
   one finishes.
 - **No frames**: the script must save them in its working folder (`/out`), not a subfolder, as

@@ -102,6 +102,12 @@
       "kind": "container image (Dockerfile FROM)",
       "source": ".claude/skills/add-playground/resources/Dockerfile.gpu",
       "why": "a base image; Dependabot's docker ecosystem could read a Dockerfile, not configured"
+    },
+    {
+      "pin": "requirements-gpu.txt",
+      "kind": "pip manifest",
+      "source": ".claude/skills/add-playground/resources/requirements-gpu.txt",
+      "why": "Dependabot can read this file itself (package-ecosystem pip); not configured"
     }
   ]
 }

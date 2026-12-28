@@ -4,7 +4,7 @@
 # playground tool runs it with the same posture as the CPU image (see
 # Dockerfile) and adds the card as a CDI device (--device nvidia.com/gpu=all).
 # The base is pinned by digest; its CUDA (13.2) must not be newer than the
-# Windows driver's (nvidia-smi's "CUDA UMD Version").
+# Windows driver's (nvidia-smi's "CUDA UMD Version"). It also carries what the FLUX.2 klein example needs.
 FROM node:22-bookworm-slim AS node
 
 FROM pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime@sha256:924707fa828f821c9a82d987b405675df6369eee5ce368aece6757b025ffcde5
@@ -16,6 +16,14 @@ RUN apt-get update \
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 # The runner starts a .py entry as python3 on a fixed PATH; PyTorch's Python lives in /opt/conda.
 RUN ln -s /opt/conda/bin/python3 /usr/local/bin/python3
+
+# pip refuses any package that requirements-gpu.txt does not pin. The build fails if that changed PyTorch
+# or its CUDA, or if a name the example imports is gone (run_path stops short of the example's main).
+COPY requirements-gpu.txt flux2-klein.py flux2-klein-4b.files /examples/
+RUN python3 -m pip install --break-system-packages --no-cache-dir --only-binary :all: --require-hashes \
+      -r /examples/requirements-gpu.txt \
+ && python3 -c "import torch; v = (torch.__version__, torch.version.cuda); assert v == ('2.15.0+cu132', '13.2'), v" \
+ && python3 -c "import runpy; runpy.run_path('/examples/flux2-klein.py')"
 
 COPY runner.mjs /runner.mjs
 
