@@ -170,10 +170,11 @@ export interface RoutableAgentMessage {
  *    triggering row's `source_session_id`. That column was stamped when the
  *    original outbound was routed — it's the session that started the
  *    conversation, and replies should land there even when the target has
- *    multiple active sessions.
+ *    multiple active sessions. A seat broadcast's row carries its poster's
+ *    session the same way, so a message to the poster lands there too.
  *
  * 2. **Peer-affinity fallback**: if (1) misses (in_reply_to is null or the
- *    referenced row isn't an a2a inbound), look up the most recent a2a
+ *    referenced row has no source session), look up the most recent a2a
  *    inbound *from the target agent group* in source's inbound and use its
  *    `source_session_id`. The intuition: the last time this peer talked to
  *    me, which target session was driving? Route the reply there, since
@@ -195,7 +196,7 @@ async function resolveTargetSession(
     }
     if (!origin) {
       // Peer-affinity fallback — runs when in_reply_to is null or names a
-      // row with no source session (a channel message, a task run).
+      // row with no source session (a person's channel message, a task run).
       origin = srcDb.getMostRecentPeerSourceSessionId(targetAgentGroupId);
     }
     return origin;
