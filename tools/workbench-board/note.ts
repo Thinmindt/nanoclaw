@@ -94,8 +94,8 @@ export interface NoteLine {
 
 /**
  * The line a note appends to `notes.jsonl`, or the day's cap. A line that does
- * not parse stops nothing: it counts toward the number only, so its own is not
- * used again. After a last line cut short, the note starts on a line of its own.
+ * not parse stops nothing: it only adds to the line count. After a last line
+ * cut short, the note starts on a line of its own.
  */
 export function nextNote(
   notes: string,

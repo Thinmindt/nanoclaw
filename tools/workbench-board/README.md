@@ -111,8 +111,8 @@ wrong and has no box. The page has no script, and the confirm page's headers and
 question or context for the PM: it approves nothing, and no other text in the address is used.
 
 A note keeps what a title keeps, plus line breaks, tabs, and two characters that show nothing by themselves,
-wherever they are: the joiner (U+200D) and U+FE0F, which emoji are built with. A CRLF, which is how a browser sends a line break, becomes one
-LF. The note is then counted: 2,000 characters at most.
+wherever they are: the joiner (U+200D) and U+FE0F, which emoji are built with. A CRLF, which is how a browser
+sends a line break, becomes one LF. The note is then counted: 2,000 characters at most.
 
 The page's token is good on `/note` only, for 30 minutes, once; the server holds 16 of them apart from the
 moves'. A POST is checked in this order, and the first fault answers:
