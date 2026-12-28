@@ -22,9 +22,13 @@ const PAIRS: [string, string][] = [
   ['running.test.ts', 'src/cli/resources/running.test.ts'],
   ['Dockerfile', 'container/playground/Dockerfile'],
   ['Dockerfile.gpu', 'container/playground/Dockerfile.gpu'],
+  ['requirements-gpu.txt', 'container/playground/requirements-gpu.txt'],
+  ['flux2-klein.py', 'container/playground/flux2-klein.py'],
+  ['flux2-klein-4b.files', 'container/playground/flux2-klein-4b.files'],
   ['playground-gpu-hold.ts', 'scripts/playground-gpu-hold.ts'],
   ['runner.mjs', 'container/playground/runner.mjs'],
   ['playground-runner.test.ts', 'container/playground-runner.test.ts'],
+  ['playground-flux2-klein.test.ts', 'container/playground-flux2-klein.test.ts'],
 ];
 
 describe('add-playground skill copies', () => {
