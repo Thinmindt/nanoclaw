@@ -59,6 +59,7 @@ import type {
   MailboxSession,
   MailboxSessionKey,
   MailboxTimelineMessage,
+  NewestWake,
   OutboundMailbox,
   ProcessingAck,
   TaskRecord,
@@ -253,6 +254,14 @@ export function wrapSqliteInbound(db: Database.Database, nextSequence = () => ne
         .get();
       return chatter ? 'chatter' : 'none';
     },
+    newestWake: () =>
+      // A `system` row answers a waiting tool; it wakes nothing (countDueMessages).
+      db
+        .prepare(
+          `SELECT channel_type AS channelType, source_session_id AS sourceSessionId FROM messages_in
+            WHERE trigger = 1 AND kind != 'system' ORDER BY seq DESC LIMIT 1`,
+        )
+        .get() as NewestWake | undefined,
     insertTask: async (task) => insertTaskRow(db, task, nextSequence()),
     armNextTask: async (originalId, task) => {
       const sequence = nextSequence();

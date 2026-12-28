@@ -903,7 +903,7 @@ async function deliverMessage(
  * message (e.g. onboarding affordances) without hardcoding platform
  * behavior in the delivery core.
  *
- * Hooks are decoration only: each invocation is wrapped in try/catch, so a
+ * Hooks come after the fact: each invocation is wrapped in try/catch, so a
  * failing hook can never affect delivery, markDelivered, or retries.
  */
 export interface PostDeliveryInfo {

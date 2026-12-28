@@ -300,7 +300,7 @@ export function migrateMessagesInTable(db: Database.Database): void {
 
 /**
  * Look up an inbound row's source_session_id by its message id. Returns null
- * if the row doesn't exist or the column is NULL (channel inbound or
+ * if the row doesn't exist or the column is NULL (a person's channel message or
  * pre-migration a2a inbound). Used by a2a routing to route replies back to
  * the originating session.
  */

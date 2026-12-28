@@ -299,7 +299,8 @@ export async function writeSessionMessage(
     /**
      * For agent-to-agent inbound: the source session id that emitted the
      * outbound message which became this inbound row. Used as the return
-     * path so the target's reply routes back to that exact session.
+     * path so the target's reply routes back to that exact session. A seat
+     * broadcast's row carries the posting session's id the same way.
      */
     sourceSessionId?: string | null;
     /**

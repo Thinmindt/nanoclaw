@@ -31,6 +31,7 @@ export type {
   MailboxSessionKey,
   MailboxSession,
   MessageRetry,
+  NewestWake,
   OutboundMessage,
   OutboundMailbox,
   ProcessingClaim,

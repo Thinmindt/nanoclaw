@@ -109,6 +109,12 @@ export interface MailboxTimelineMessage {
   platformMessageId?: string;
 }
 
+export interface NewestWake {
+  channelType: string | null;
+  /** The session that wrote it, when an agent did. */
+  sourceSessionId: string | null;
+}
+
 /** Host-visible inbound mailbox behavior. Storage layout and lifecycle are implementation-private. */
 export type WakeEvidence = 'woken' | 'chatter' | 'none';
 
@@ -126,10 +132,12 @@ export interface InboundMailbox {
   markDeliveryFailed(messageOutId: string): void;
   getInboundSourceSessionId(messageId: string): string | null;
   getMostRecentPeerSourceSessionId(peerAgentGroupId: string): string | null;
-  /** True once another agent has messaged this session, answered or not. */
+  /** True once another agent has sent this session a direct message, answered or not. */
   hasMessagesFromOtherAgents(selfAgentGroupId: string): boolean;
   /** Whether anything woke this session, or it holds only silent chat (echoes ignored). */
   wakeEvidence(): WakeEvidence;
+  /** Where the newest message that woke this session came from; undefined when nothing has. */
+  newestWake(): NewestWake | undefined;
   insertTask(task: Task): Promise<void>;
   cancelTask(taskId?: string): number;
   pauseTask(taskId: string): number;
@@ -174,7 +182,7 @@ export interface OutboundMailbox {
   writeDirect(message: DirectOutboundMessage): Promise<void>;
   getOutboundHistory(limit: number): MailboxHistoryMessage[];
   getTopLevelOutbound(limit: number): MailboxTimelineMessage[];
-  /** True once this session has messaged another agent, which routes its replies back here. */
+  /** True once this session has sent another agent a direct message, which routes its replies back here. */
   hasMessagesToOtherAgents(selfAgentGroupId: string): boolean;
 }
 

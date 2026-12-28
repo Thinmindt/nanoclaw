@@ -128,7 +128,7 @@ registerResource({
 
         // A peer agent's replies return to the session that messaged it (agent-route.ts),
         // not to the newest one, and its assignments wait in this session's inbox, so every
-        // session here in a conversation with another agent stays. Read before the
+        // session here that has exchanged direct messages with another agent stays. Read before the
         // transaction: holding it across mailbox reads can deadlock.
         const peerUsed: Array<{ id: string; agent_group_id: string }> = [];
         const scanStart = new Date().toISOString();

@@ -363,14 +363,6 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
   const parsed = safeParseContent(event.message.content);
   const messageText = parsed.text ?? '';
 
-  // Per-wiring thread policy inputs, resolved once per event. Each wiring's
-  // threads override (NULL = inherit) resolves against the channel's declared
-  // defaults, hard-bounded by the live adapter's raw capability. Undeclared
-  // adapters resolve through the behavior-faithful fallback, so a NULL-threads
-  // wiring reproduces the historical supportsThreads-derived routing exactly.
-  const channelDefaults = getChannelDefaults(mg.instance ?? mg.channel_type, mg.channel_type);
-  const supportsThreads = adapter?.supportsThreads === true;
-
   let engagedCount = 0;
   let accumulatedCount = 0;
   let subscribed = false;
@@ -379,21 +371,7 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
     const agentGroup = await getAgentGroup(agent.agent_group_id);
     if (!agentGroup) continue;
 
-    // Effective thread id for THIS wiring: the event-derived address is
-    // policy-stripped when the wiring (or its channel declaration) opts out
-    // of threads. event.replyTo is operator intent from the CLI admin
-    // transport and is never nulled. Guard: platform thread ids must never
-    // collide with the reserved 'system:%' session namespace
-    // (src/db/sessions.ts) — they are platform-native identifiers, and this
-    // is the only place an inbound thread id enters session resolution.
-    const threadsEnabled = resolveThreadPolicy(
-      agent.threads ?? null,
-      channelDefaults,
-      mg.is_group === 1,
-      supportsThreads,
-    );
-    const effectiveThreadId = threadsEnabled ? event.threadId : null;
-
+    const { threadsEnabled, effectiveThreadId } = threadForWiring(agent, mg, event.threadId);
     const engages = await evaluateEngage(agent, messageText, isMention, mg, effectiveThreadId);
 
     const accessOk = engages && (!accessGate || (await accessGate(event, userId, mg, agent.agent_group_id)).allowed);
@@ -456,6 +434,53 @@ export async function routeInbound(event: InboundEvent): Promise<void> {
       agent_group_id: null,
     });
   }
+}
+
+/**
+ * Effective thread id for one wiring: the event-derived address is
+ * policy-stripped when the wiring (or its channel declaration) opts out of
+ * threads. The wiring's threads override (NULL = inherit) resolves against the
+ * channel's declared defaults, hard-bounded by the live adapter's raw
+ * capability. Undeclared adapters resolve through the behavior-faithful
+ * fallback, so a NULL-threads wiring reproduces the historical
+ * supportsThreads-derived routing exactly. event.replyTo is operator intent
+ * from the CLI admin transport and is never nulled. Guard: platform thread ids
+ * must never collide with the reserved 'system:%' session namespace
+ * (src/db/sessions.ts) — they are platform-native identifiers, and this is the
+ * only place an inbound thread id enters session resolution.
+ */
+function threadForWiring(
+  agent: MessagingGroupAgent,
+  mg: MessagingGroup,
+  threadId: string | null,
+): { threadsEnabled: boolean; effectiveThreadId: string | null } {
+  const instance = mg.instance ?? mg.channel_type;
+  const threadsEnabled = resolveThreadPolicy(
+    agent.threads ?? null,
+    getChannelDefaults(instance, mg.channel_type),
+    mg.is_group === 1,
+    getChannelAdapter(instance)?.supportsThreads === true,
+  );
+  return { threadsEnabled, effectiveThreadId: threadsEnabled ? threadId : null };
+}
+
+/**
+ * Hand one agent's post to another agent wired to the same room, in the session a person's post there would reach.
+ * Returns false when the text would not engage this wiring. The access and sender gates judge people and are not
+ * asked: the caller decides which agents may wake which (src/modules/seat-broadcast/).
+ */
+export async function wakeWithAgentPost(
+  agent: MessagingGroupAgent,
+  mg: MessagingGroup,
+  event: InboundEvent,
+  sourceSessionId: string,
+): Promise<boolean> {
+  const { threadsEnabled, effectiveThreadId } = threadForWiring(agent, mg, event.threadId);
+  const text = safeParseContent(event.message.content).text ?? '';
+  if (!(await evaluateEngage(agent, text, false, mg, effectiveThreadId))) return false;
+  const agentGroup = (await getAgentGroup(agent.agent_group_id))!; // a wiring's foreign key
+  await deliverToAgent(agent, agentGroup, mg, event, null, threadsEnabled, effectiveThreadId, true, sourceSessionId);
+  return true;
 }
 
 /**
@@ -560,6 +585,7 @@ async function deliverToAgent(
   threadsEnabled: boolean,
   effectiveThreadId: string | null,
   wake: boolean,
+  sourceSessionId: string | null = null,
 ): Promise<void> {
   // Apply the resolved thread policy (wiring override AND channel declaration
   // AND adapter capability — resolveThreadPolicy at fanout): thread-enabled
@@ -657,6 +683,7 @@ async function deliverToAgent(
       threadId: deliveryAddr.threadId,
       content: event.message.content,
       trigger: wake,
+      sourceSessionId,
     });
   } finally {
     turn.release();
