@@ -30,7 +30,7 @@ export const MOVE_BODY_CAP = 4 * 1024;
  * punctuation, symbols and plain spaces; then what Unicode calls default ignorable, and U+2800, a symbol
  * that shows as a blank.
  */
-const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
+export const HIDDEN = /[^\p{L}\p{M}\p{N}\p{P}\p{S} ]|[\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /** The title as the page shows it; any other space becomes a plain one, so no two words join. */
 export function cleanTitle(title: string): string {
@@ -72,17 +72,29 @@ export function planMove(query: URLSearchParams, find: (id: string) => Found[]):
   return { item, from: read.state, to, title, sha256: sha256(file.bytes) };
 }
 
-interface Held {
-  plan: Plan;
+interface Held<P> {
+  plan: P;
   renderedAt: number;
   used: boolean;
 }
 
-/** The confirm pages' tokens, in memory: a restart forgets them all. */
-export class Tokens {
-  private readonly held = new Map<string, Held>();
+/** What a page says about a token that is refused. */
+export interface TokenWords<P> {
+  unknown: string;
+  expired: string;
+  used: (plan: P) => { heading: string; page: string };
+}
 
-  issue(plan: Plan, now: number): string {
+/** One route's tokens, in memory: a restart forgets them all. */
+export class Tokens<P> {
+  private readonly held = new Map<string, Held<P>>();
+
+  constructor(
+    private readonly lifeMs: number,
+    private readonly words: TokenWords<P>,
+  ) {}
+
+  issue(plan: P, now: number): string {
     const token = crypto.randomBytes(18).toString('base64url');
     this.held.set(token, { plan, renderedAt: now, used: false });
     if (this.held.size > TOKEN_STORE) this.held.delete(this.held.keys().next().value!);
@@ -90,27 +102,24 @@ export class Tokens {
   }
 
   /** Spends the token, whatever the POST's fate after this. */
-  take(token: string, now: number): { plan: Plan; renderedAt: number } | { refusal: Refusal } {
+  take(token: string, now: number): { plan: P; renderedAt: number } | { refusal: Refusal } {
     const held = this.held.get(token);
-    if (!held)
-      return { refusal: { status: 400, reason: 'unknown token', page: 'This confirm is not known to the board.' } };
-    if (held.used) {
-      return {
-        refusal: {
-          status: 409,
-          reason: 'token already used',
-          heading: 'This confirm was already used',
-          page: 'A confirm records one move at most, so nothing more was recorded.',
-        },
-      };
-    }
+    if (!held) return { refusal: refusal(400, 'unknown token', this.words.unknown) };
+    if (held.used) return { refusal: { status: 409, reason: 'token already used', ...this.words.used(held.plan) } };
     held.used = true;
-    if (now - held.renderedAt > TOKEN_LIFE_MS) {
-      return { refusal: { status: 400, reason: 'token expired', page: 'This confirm has expired.' } };
-    }
+    if (now - held.renderedAt > this.lifeMs) return { refusal: refusal(400, 'token expired', this.words.expired) };
     return held;
   }
 }
+
+export const MOVE_TOKEN_WORDS: TokenWords<Plan> = {
+  unknown: 'This confirm is not known to the board.',
+  expired: 'This confirm has expired.',
+  used: () => ({
+    heading: 'This confirm was already used',
+    page: 'A confirm records one move at most, so nothing more was recorded.',
+  }),
+};
 
 /** Why a POST was refused: its status, the log's reason, and the page's sentence (and heading, if not the usual). */
 export interface Refusal {
@@ -133,19 +142,21 @@ export function isPageLoad(headers: http.IncomingHttpHeaders): boolean {
   return dest === undefined || dest === 'document';
 }
 
+/** Whether a tap landed before the owner could have read the page. */
+export function tooSoon(renderedAt: number, now: number): Refusal | null {
+  return now - renderedAt < FLOOR_MS ? refusal(425, 'too soon after the page', 'The tap came too soon.') : null;
+}
+
 /**
  * The checks on the request itself. Serve replaces `Tailscale-User-Login`
  * with the sender's tailnet login, so the login refuses everyone but the
  * owner; the fetch metadata and the Origin refuse a tap that did not come from
- * the confirm page in the owner's own browser.
+ * the board's own page in the owner's own browser.
  */
 export function requestRefusal(
   headers: http.IncomingHttpHeaders,
   config: { host: string; login: string },
-  renderedAt: number,
-  now: number,
 ): Refusal | null {
-  if (now - renderedAt < FLOOR_MS) return refusal(425, 'too soon after the page', 'The tap came too soon.');
   const site = headers['sec-fetch-site'];
   if (site === undefined) return refusal(403, 'no Sec-Fetch-Site', 'It did not say where it came from.');
   if (site !== 'same-origin') return refusal(403, 'cross-site', 'It came from another site.');
@@ -186,7 +197,7 @@ export function nextMove(
   return { line: { n, time, item: plan.item, from: plan.from, to: plan.to, login, sha256: plan.sha256 } };
 }
 
-function page(title: string, body: string): string {
+export function page(title: string, body: string): string {
   return (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width, initial-scale=1">' +

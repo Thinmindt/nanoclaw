@@ -1,16 +1,19 @@
 /**
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
  * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
- * `/site/...` serves as bytes. Two routes write: `/move`, which records a card
- * move the owner confirmed on a page the host renders, and the plant page's
- * tap, which passes the shared write guard.
+ * `/site/...` serves as bytes. Three routes write: `/move` and `/note`, which
+ * record a card move or a note the owner sent from a page the host renders, and
+ * the plant page's tap, which passes the shared write guard.
  */
 import fs from 'node:fs';
 import http from 'node:http';
 
 import {
   MOVE_BODY_CAP,
+  MOVE_TOKEN_WORDS,
+  type Plan,
   type Refusal,
+  TOKEN_LIFE_MS,
   Tokens,
   isPageLoad,
   nextMove,
@@ -21,8 +24,25 @@ import {
   renderRefused,
   requestRefusal,
   sha256,
+  tooSoon,
 } from './move.js';
-import { recordMove } from './move-record.js';
+import { recordLine } from './move-record.js';
+import {
+  NOTE_BODY_CAP,
+  NOTE_LIFE_MS,
+  NOTE_TOKEN_WORDS,
+  type NotePlan,
+  cleanNote,
+  nextNote,
+  notRecorded,
+  noteRefusal,
+  oneTicket,
+  planNote,
+  renderNoteForm,
+  renderNoteProblem,
+  renderNoteRecorded,
+  renderNoteRefused,
+} from './note.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -36,7 +56,7 @@ export interface BoardConfig {
   login: string;
   /** A folder no seat can write, holding `agent-share/plants/`. */
   plantsAnchor: string;
-  /** A folder no seat can write, where `board/` records the moves. */
+  /** A folder no seat can write, where `board/` records the moves and the notes. */
   exports: string;
   log?: (line: string) => void;
   /** The clock, in milliseconds; tests set it. */
@@ -92,10 +112,10 @@ const SITE_HEADERS = {
 };
 
 /**
- * The confirm page and its POST: top-level only, no script. `same-origin`
+ * The confirm page, the note page and their POSTs: top-level only, no script. `same-origin`
  * referrers keep the form POST's Origin the board's own instead of `null`.
  */
-const MOVE_HEADERS = {
+const FORM_HEADERS = {
   ...ALWAYS,
   'Content-Security-Policy': "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
   'Cross-Origin-Opener-Policy': 'same-origin',
@@ -161,7 +181,7 @@ const ROUTES = new Map<string, Route>([
 
 type WriteRoute = (config: BoardConfig, body: string) => { status: number; reply: object };
 
-/** The plant tap: reached only past writeRefusal. `/move` has its own checks. */
+/** The plant tap: reached only past writeRefusal. `/move` and `/note` have their own checks. */
 const WRITE_ROUTES = new Map<string, WriteRoute>([
   ['/plants/tap', (config, body) => recordTap(config.plantsAnchor, body, new Date())],
 ]);
@@ -179,11 +199,29 @@ const CLIENT_ERROR =
 const HTML = 'text/html; charset=utf-8';
 const TEXT = 'text/plain; charset=utf-8';
 
-/** The headers for a raw request path. */
+/** A form POST's answer: its page, and the reason the log line gets. */
+interface Answer {
+  status: number;
+  page: string;
+  error?: string;
+}
+
+/** A route whose GET renders a form with a token, and whose POST records what the owner sent. */
+interface FormRoute {
+  /** The page for what the address asks, or what is wrong with it. */
+  show: (query: URLSearchParams) => { page: string } | { problem: string };
+  /** The most a POST's body may hold, in bytes. */
+  bodyCap: number;
+  /** `body` is what arrived, cut at the cap when `over`. */
+  post: (headers: http.IncomingHttpHeaders, body: Buffer, over: boolean) => Answer;
+  renderProblem: (problem: string) => string;
+  renderRefused: (refused: Refusal) => string;
+}
+
+/** The headers for a raw request path that is not a form's. */
 function policyFor(url: string): Record<string, string> {
   if (url === '/') return SHELL_HEADERS;
   if (url.startsWith('/site/')) return SITE_HEADERS;
-  if (url === '/move' || url.startsWith('/move?')) return MOVE_HEADERS;
   return SECURITY_HEADERS;
 }
 
@@ -210,14 +248,10 @@ function readBody(req: http.IncomingMessage, cap: number, done: (body: Buffer, o
 export function createBoardServer(config: BoardConfig): http.Server {
   const log = config.log ?? ((line: string) => console.log(line));
   const now = config.now ?? Date.now;
-  const tokens = new Tokens();
+  const moveTokens = new Tokens<Plan>(TOKEN_LIFE_MS, MOVE_TOKEN_WORDS);
 
   /** A POST to `/move`, past its token: every check, then the copy and the line. */
-  function postMove(
-    req: http.IncomingMessage,
-    body: Buffer,
-    over: boolean,
-  ): { status: number; page: string; error?: string } {
+  function postMove(headers: http.IncomingHttpHeaders, body: Buffer, over: boolean): Answer {
     const refused = (refusal: Refusal) => ({
       status: refusal.status,
       page: renderRefused(refusal),
@@ -227,11 +261,11 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const form = new URLSearchParams(body.toString('utf8'));
     const token = form.get('token');
     if (!token) return refused({ status: 400, reason: 'no token', page: 'The tap carried no confirm.' });
-    const taken = tokens.take(token, at);
+    const taken = moveTokens.take(token, at);
     if ('refusal' in taken) return refused(taken.refusal);
     if (over) return refused({ status: 413, reason: 'body too large', page: 'The tap carried too much.' });
     if (!form.has('tick')) return refused({ status: 400, reason: 'not ticked', page: 'The box was not ticked.' });
-    const fault = requestRefusal(req.headers, config, taken.renderedAt, at);
+    const fault = tooSoon(taken.renderedAt, at) ?? requestRefusal(headers, config);
     if (fault) return refused(fault);
     const found = findItem(config.workbench, taken.plan.item);
     const changed = (reason: string) =>
@@ -243,14 +277,98 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const date = new Date(at);
     const time = localIsoTime(date, -date.getTimezoneOffset());
     const login = config.login;
-    const result = recordMove(config.exports, file, (moves) => nextMove(moves, taken.plan, login, time));
+    const result = recordLine(config.exports, 'moves.jsonl', { folder: 'confirmed', bytes: file }, (moves) =>
+      nextMove(moves, taken.plan, login, time),
+    );
     if ('refusal' in result) return refused(result.refusal);
     return { status: 200, page: renderRecorded(result.line) };
   }
 
+  const noteTokens = new Tokens<NotePlan>(NOTE_LIFE_MS, NOTE_TOKEN_WORDS);
+
+  /** A POST to `/note`. The request is checked before the token, so any later refusal can show the text back. */
+  function postNote(headers: http.IncomingHttpHeaders, body: Buffer, over: boolean): Answer {
+    const refused = (refusal: Refusal, typed?: string, fresh?: string): Answer => ({
+      status: refusal.status,
+      page: renderNoteRefused(refusal, typed, fresh),
+      error: refusal.reason,
+    });
+    if (over) {
+      const page = 'The note is far too long. Press Back to copy your text.';
+      return refused({ status: 413, reason: 'body too large', page });
+    }
+    const fault = requestRefusal(headers, config);
+    if (fault) return refused(fault);
+    const form = new URLSearchParams(body.toString('utf8'));
+    const typed = form.get('text') ?? '';
+    const at = now();
+    const taken = noteTokens.take(form.get('token') ?? '', at);
+    if ('refusal' in taken) return refused(taken.refusal, typed, form.get('on') ?? '');
+
+    const { plan } = taken;
+    const spent = (refusal: Refusal, fresh?: string): Answer => {
+      plan.outcome = notRecorded(refusal.page);
+      return refused(refusal, typed, fresh);
+    };
+    // A new note page is linked only where it would work: not while the workbench cannot be read.
+    let failing: { page: string; fresh?: string } = { page: 'The board could not read the workbench.' };
+    try {
+      const ticket = oneTicket(plan.item, (id) => findItem(config.workbench, id));
+      if ('problem' in ticket) return spent({ status: 409, reason: ticket.problem, page: ticket.problem });
+      const text = cleanNote(typed);
+      const unfit = noteRefusal(text);
+      if (unfit) return spent(unfit, plan.item);
+      const date = new Date(at);
+      const time = localIsoTime(date, -date.getTimezoneOffset());
+      failing = { page: 'The board could not write it to the file.', fresh: plan.item };
+      const result = recordLine(config.exports, 'notes.jsonl', null, (notes) =>
+        nextNote(notes, { time, item: plan.item, login: config.login, text }),
+      );
+      if ('refusal' in result) return spent(result.refusal);
+      plan.outcome = `recorded, as note #${result.line.n}.`;
+      return { status: 200, page: renderNoteRecorded(result.line) };
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return spent({ status: 500, reason, page: failing.page }, failing.fresh);
+    }
+  }
+
+  const forms = new Map<string, FormRoute>([
+    [
+      '/move',
+      {
+        show: (query) => {
+          const plan = planMove(query, (id) => findItem(config.workbench, id));
+          return 'problem' in plan ? plan : { page: renderConfirm(plan, moveTokens.issue(plan, now())) };
+        },
+        bodyCap: MOVE_BODY_CAP,
+        post: postMove,
+        renderProblem,
+        renderRefused,
+      },
+    ],
+    [
+      '/note',
+      {
+        show: (query) => {
+          const plan = planNote(query, (id) => findItem(config.workbench, id));
+          return 'problem' in plan
+            ? plan
+            : { page: renderNoteForm(plan, noteTokens.issue({ item: plan.item }, now())) };
+        },
+        bodyCap: NOTE_BODY_CAP,
+        post: postNote,
+        renderProblem: renderNoteProblem,
+        renderRefused: renderNoteRefused,
+      },
+    ],
+  ]);
+
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
-    const policy = policyFor(url);
+    const [formPath] = url.split('?', 1);
+    const form = forms.get(formPath);
+    const policy = form ? FORM_HEADERS : policyFor(url);
     const respond = (status: number, type: string, body: string | Buffer): void => {
       res.writeHead(status, { ...policy, 'Content-Type': type });
       res.end(body);
@@ -291,34 +409,34 @@ export function createBoardServer(config: BoardConfig): http.Server {
       return respond(200, type, bytes);
     }
 
-    if (policy === MOVE_HEADERS) {
+    if (form) {
       if (req.method === 'GET') {
         if (!isPageLoad(req.headers)) {
           error = 'not a page load';
-          return respond(400, HTML, renderProblem('Open this page from the board.'));
+          return respond(400, HTML, form.renderProblem('Open this page from the board.'));
         }
-        let plan: ReturnType<typeof planMove>;
+        let shown: ReturnType<FormRoute['show']>;
         try {
-          plan = planMove(new URLSearchParams(url.slice('/move'.length)), (id) => findItem(config.workbench, id));
+          shown = form.show(new URLSearchParams(url.slice(formPath.length)));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
-          return respond(500, HTML, renderProblem('The board could not read the workbench.'));
+          return respond(500, HTML, form.renderProblem('The board could not read the workbench.'));
         }
-        if ('problem' in plan) {
-          error = plan.problem;
-          return respond(400, HTML, renderProblem(plan.problem));
+        if ('problem' in shown) {
+          error = shown.problem;
+          return respond(400, HTML, form.renderProblem(shown.problem));
         }
-        return respond(200, HTML, renderConfirm(plan, tokens.issue(plan, now())));
+        return respond(200, HTML, shown.page);
       }
       if (req.method !== 'POST') return respond(405, TEXT, 'GET or POST only\n');
-      readBody(req, MOVE_BODY_CAP, (body, over) => {
-        let answer: ReturnType<typeof postMove>;
+      readBody(req, form.bodyCap, (body, over) => {
+        let answer: Answer;
         try {
-          answer = postMove(req, body, over);
+          answer = form.post(req.headers, body, over);
         } catch (err) {
           answer = {
             status: 500,
-            page: renderRefused({ status: 500, reason: '', page: 'The board hit an error.' }),
+            page: form.renderRefused({ status: 500, reason: '', page: 'The board hit an error.' }),
             error: err instanceof Error ? err.message : String(err),
           };
         }

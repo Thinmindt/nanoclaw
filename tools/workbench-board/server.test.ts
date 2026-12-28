@@ -86,7 +86,7 @@ describe('workbench board server', () => {
   });
 
   it('refuses any other Host on every route, the bare name without the port included', async () => {
-    for (const rawPath of ['/', '/site/index.html', '/move?item=alpha-1&to=Done']) {
+    for (const rawPath of ['/', '/site/index.html', '/move?item=alpha-1&to=Done', '/note?on=alpha-1']) {
       for (const host of ['board.example.ts.net', '127.0.0.1:8792', 'evil.example:8444']) {
         expect((await board.send('GET', rawPath, { host })).status, `${host} ${rawPath}`).toBe(421);
       }
@@ -103,7 +103,7 @@ describe('workbench board server', () => {
     expect(css.headers['content-type']).toBe('text/css; charset=utf-8');
   });
 
-  it('takes a POST on /move and /plants/tap only', async () => {
+  it('takes a POST on /move, /note and /plants/tap only', async () => {
     const json = { ...TAP, 'content-type': 'application/json', 'content-length': '2' };
     const expected = { '/': 404, '/site/index.html': 405, '/board.css': 404, '/nothing': 404 };
     for (const [rawPath, status] of Object.entries(expected)) {
@@ -120,6 +120,8 @@ describe('workbench board server', () => {
       await board.send('GET', '/move?item=nope'),
       await move(board, 'alpha-1', 'Done'),
       await board.send('POST', '/move', TAP, 'token=unknown'),
+      await board.send('GET', '/note?on=alpha-1'),
+      await board.send('POST', '/note', TAP, 'token=unknown'),
       await board.send('GET', '/nothing'),
       await board.send('GET', '/', { host: 'other:1' }),
       await board.send('POST', '/plants/tap', { host: HOST }, '{}'),
@@ -215,6 +217,8 @@ describe('workbench board server', () => {
       await board.send('GET', rawPath);
     }
     expect((await move(board, 'alpha-1', 'In review')).status).toBe(200);
+    const token = tokenOf((await board.send('GET', '/note?on=alpha-1')).body);
+    expect((await board.send('POST', '/note', TAP, `token=${token}&text=hello`)).status).toBe(200);
     const plantTap = await board.send(
       'POST',
       '/plants/tap',

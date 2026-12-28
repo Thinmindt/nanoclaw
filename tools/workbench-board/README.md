@@ -1,7 +1,7 @@
 # Workbench board
 
 The Project Manager's board for the owner's phone and desk. The PM writes the board itself, as a static
-site; this server shows it and records the card moves the owner confirms. It listens on `127.0.0.1:8792`
+site; this server shows it and records the card moves and the notes the owner sends. It listens on `127.0.0.1:8792`
 only and is reached through Tailscale Serve on Windows, tailnet only.
 
 | Route | What it does |
@@ -10,17 +10,19 @@ only and is reached through Tailscale Serve on Windows, tailnet only.
 | `GET /site/<path>` | The bytes of `board-site/<path>` in the workbench, the PM's generated site. |
 | `GET /move?item=<id>&to=<state>` | The confirm page, rendered by the host from the item file. |
 | `POST /move` | Records the move that page showed. |
+| `GET /note?on=<id>` | The note page: one ticket's title and a box to write in, rendered by the host. |
+| `POST /note` | Records the note. |
 | `GET /plants`, `GET /plant-taps.js`, `POST /plants/tap` | The plant page, its script and its tap (below). |
-| `GET /board.css` | The stylesheet of the shell, the confirm pages and the plant page. |
+| `GET /board.css` | The stylesheet of the shell, the confirm and note pages, and the plant page. |
 
-Any other path is 404. `/site/<path>` serves files and answers 405 to anything but GET. `/move` answers 405
-to anything but GET and POST. A POST to any other path meets the plant tap's checks first, so it can get
+Any other path is 404. `/site/<path>` serves files and answers 405 to anything but GET. `/move` and `/note`
+answer 405 to anything but GET and POST. A POST to any other path meets the plant tap's checks first, so it can get
 403, 415, 411 or 413 before the 404. OPTIONS is 405 everywhere. Every request is answered for the one Host
 `BOARD_HOST` only (421 otherwise). Every answer the board writes, its 400 to a request Node cannot parse
 included, carries `nosniff` and `no-store`. The few answers Node writes by itself, such as a 417 to an
 unknown `Expect` header, carry neither. No response sets a cookie, and each request logs one JSON line from
 its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an `error` when the
-confirm page or a move is refused, a `/site/` file cannot be read, or the board cannot read or write what it
+confirm page, a move, the note page or a note is refused, a `/site/` file cannot be read, or the board cannot read or write what it
 needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong Host or method, and an
 unknown path log none. It holds `request aborted` when the client leaves before the answer.
 
@@ -98,8 +100,45 @@ A line that does not parse stops every later move with a 500 until it is taken o
 and regenerates the site.
 
 `Serve` replaces any `Tailscale-User-Login` a client sends with the sender's tailnet login, so through
-Serve only a device signed in as the owner can move a card. A program that connects to
+Serve only a device signed in as the owner can move a card or write a note. A program that connects to
 `127.0.0.1:8792` directly can send any header: the loopback bind and the seats' network keep it out.
+
+## Writing a note
+
+`/note?on=<id>`, linked from a ticket's page with `target="_top"`, opens a page with the ticket's id and title,
+a text box and Send. The id must name exactly one item file, as for a move; otherwise the page says what is
+wrong and has no box. The page has no script, and the confirm page's headers and page-load rule. A note is a
+question or context for the PM: it approves nothing, and no other text in the address is used.
+
+A note keeps what a title keeps, plus line breaks, tabs, and two characters that show nothing by themselves,
+wherever they are: the joiner (U+200D) and U+FE0F, which emoji are built with. A CRLF, which is how a browser
+sends a line break, becomes one LF. The note is then counted: 2,000 characters at most.
+
+The page's token is good on `/note` only, for 30 minutes, once; the server holds 16 of them apart from the
+moves'. A POST is checked in this order, and the first fault answers:
+
+| Fault | The page | Token |
+|-------|----------|-------|
+| Its body is over 32 KiB | says to press Back to copy the text | not spent |
+| `Sec-Fetch-Site`, `Sec-Fetch-User`, `Origin` or `Tailscale-User-Login` is wrong, as for a move | does not show the text | not spent |
+| Its token is missing or unknown (a restart forgets them) | shows the text, links a new note page | none to spend |
+| Its token was already used | shows the text, links a new note page, and says what the first tap did | already spent |
+| Its token is older than 30 minutes | shows the text, links a new note page | spent |
+| The ticket is gone, on two files, or it or the workbench cannot be read | shows the text | spent |
+| It is empty once cleaned, or over 2,000 characters | shows the text, links a new note page | spent |
+| 30 notes are already recorded today, by the host's local clock | shows the text | spent |
+| The line cannot be written | shows the text, links a new note page | spent |
+
+A ticket that changed while the owner was writing is no fault. A note that passes adds one line to
+`board/notes.jsonl` under `BOARD_EXPORTS`, and its page shows the text back and links to the ticket:
+
+```
+{"n":1,"time":"2026-12-28T09:30:01-08:00","item":"nanoclaw-1","login":"<login>","text":"<the note>"}
+```
+
+`n` is one past the larger of the file's line count and its highest number. A line that does not parse is
+passed over, and after a last line cut short the next note starts a line of its own; neither stops a move.
+The text is in no log line.
 
 ## The plant page
 
@@ -125,7 +164,8 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 |-------|--------------|
 | `board.ts` | The workbench states, and an item file's state and title. Pure. |
 | `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks on the request, the line. Pure but for the hash and the token's random bytes. |
-| `move-record.ts` | Writes the copy and the line in `board/` under the exports folder, through `src/anchored-dir.ts`. |
+| `note.ts` | The `/note` decisions: the note page, what a note keeps, the line. Pure. |
+| `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id and the site's files through `src/anchored-dir.ts`: no symlink is followed below the workbench root. |
 | `plants.ts` | The plant page's decisions: its cards, and whether a tap becomes a line. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
@@ -141,14 +181,14 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 ```
 BOARD_HOST=<tailnet name>:<Serve's HTTPS port>
 BOARD_WORKBENCH=/home/<user>/workbench
-BOARD_LOGIN=<the owner's Tailscale login, the only one a move or a tap is taken from>
+BOARD_LOGIN=<the owner's Tailscale login, the only one a move, a note or a tap is taken from>
 BOARD_PLANTS_ANCHOR=/home/<user>
 BOARD_EXPORTS=/home/<user>/exports
 ```
 
 `BOARD_PLANTS_ANCHOR` is a folder no seat can write that holds `agent-share/`; the plant page opens
 `agent-share/plants/` below it. `BOARD_EXPORTS` is an existing folder no seat can write; the server creates
-`board/` and `board/confirmed/` in it on the first move, and refuses a move if the folder is missing. The server does not start without every setting.
+`board/` in it on the first move or note (and `board/confirmed/` on the first move), and refuses both if the folder is missing. The server does not start without every setting.
 
 `BOARD_HOST` is the one Host header the server answers; every other gets 421. Browsers drop the port
 from Host only for 443, so write it with the port.
