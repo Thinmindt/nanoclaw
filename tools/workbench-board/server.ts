@@ -10,7 +10,10 @@ import http from 'node:http';
 
 import {
   MOVE_BODY_CAP,
+  MOVE_TOKEN_WORDS,
+  type Plan,
   type Refusal,
+  TOKEN_LIFE_MS,
   Tokens,
   isPageLoad,
   nextMove,
@@ -21,8 +24,9 @@ import {
   renderRefused,
   requestRefusal,
   sha256,
+  tooSoon,
 } from './move.js';
-import { recordMove } from './move-record.js';
+import { recordLine } from './move-record.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -179,6 +183,25 @@ const CLIENT_ERROR =
 const HTML = 'text/html; charset=utf-8';
 const TEXT = 'text/plain; charset=utf-8';
 
+/** A form POST's answer: its page, and the reason the log line gets. */
+interface Answer {
+  status: number;
+  page: string;
+  error?: string;
+}
+
+/** A route whose GET renders a form with a token, and whose POST records what the owner sent. */
+interface FormRoute {
+  /** The page for what the address asks, or what is wrong with it. */
+  show: (query: URLSearchParams) => { page: string } | { problem: string };
+  /** The most a POST's body may hold, in bytes. */
+  bodyCap: number;
+  /** `body` is what arrived, cut at the cap when `over`. */
+  post: (headers: http.IncomingHttpHeaders, body: Buffer, over: boolean) => Answer;
+  renderProblem: (problem: string) => string;
+  renderRefused: (refused: Refusal) => string;
+}
+
 /** The headers for a raw request path. */
 function policyFor(url: string): Record<string, string> {
   if (url === '/') return SHELL_HEADERS;
@@ -210,14 +233,10 @@ function readBody(req: http.IncomingMessage, cap: number, done: (body: Buffer, o
 export function createBoardServer(config: BoardConfig): http.Server {
   const log = config.log ?? ((line: string) => console.log(line));
   const now = config.now ?? Date.now;
-  const tokens = new Tokens();
+  const moveTokens = new Tokens<Plan>(TOKEN_LIFE_MS, MOVE_TOKEN_WORDS);
 
   /** A POST to `/move`, past its token: every check, then the copy and the line. */
-  function postMove(
-    req: http.IncomingMessage,
-    body: Buffer,
-    over: boolean,
-  ): { status: number; page: string; error?: string } {
+  function postMove(headers: http.IncomingHttpHeaders, body: Buffer, over: boolean): Answer {
     const refused = (refusal: Refusal) => ({
       status: refusal.status,
       page: renderRefused(refusal),
@@ -227,11 +246,11 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const form = new URLSearchParams(body.toString('utf8'));
     const token = form.get('token');
     if (!token) return refused({ status: 400, reason: 'no token', page: 'The tap carried no confirm.' });
-    const taken = tokens.take(token, at);
+    const taken = moveTokens.take(token, at);
     if ('refusal' in taken) return refused(taken.refusal);
     if (over) return refused({ status: 413, reason: 'body too large', page: 'The tap carried too much.' });
     if (!form.has('tick')) return refused({ status: 400, reason: 'not ticked', page: 'The box was not ticked.' });
-    const fault = requestRefusal(req.headers, config, taken.renderedAt, at);
+    const fault = tooSoon(taken.renderedAt, at) ?? requestRefusal(headers, config);
     if (fault) return refused(fault);
     const found = findItem(config.workbench, taken.plan.item);
     const changed = (reason: string) =>
@@ -243,10 +262,28 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const date = new Date(at);
     const time = localIsoTime(date, -date.getTimezoneOffset());
     const login = config.login;
-    const result = recordMove(config.exports, file, (moves) => nextMove(moves, taken.plan, login, time));
+    const result = recordLine(config.exports, 'moves.jsonl', { folder: 'confirmed', bytes: file }, (moves) =>
+      nextMove(moves, taken.plan, login, time),
+    );
     if ('refusal' in result) return refused(result.refusal);
     return { status: 200, page: renderRecorded(result.line) };
   }
+
+  const forms = new Map<string, FormRoute>([
+    [
+      '/move',
+      {
+        show: (query) => {
+          const plan = planMove(query, (id) => findItem(config.workbench, id));
+          return 'problem' in plan ? plan : { page: renderConfirm(plan, moveTokens.issue(plan, now())) };
+        },
+        bodyCap: MOVE_BODY_CAP,
+        post: postMove,
+        renderProblem,
+        renderRefused,
+      },
+    ],
+  ]);
 
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
@@ -291,34 +328,36 @@ export function createBoardServer(config: BoardConfig): http.Server {
       return respond(200, type, bytes);
     }
 
-    if (policy === MOVE_HEADERS) {
+    const [formPath] = url.split('?', 1);
+    const form = forms.get(formPath);
+    if (form) {
       if (req.method === 'GET') {
         if (!isPageLoad(req.headers)) {
           error = 'not a page load';
-          return respond(400, HTML, renderProblem('Open this page from the board.'));
+          return respond(400, HTML, form.renderProblem('Open this page from the board.'));
         }
-        let plan: ReturnType<typeof planMove>;
+        let shown: ReturnType<FormRoute['show']>;
         try {
-          plan = planMove(new URLSearchParams(url.slice('/move'.length)), (id) => findItem(config.workbench, id));
+          shown = form.show(new URLSearchParams(url.slice(formPath.length)));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
-          return respond(500, HTML, renderProblem('The board could not read the workbench.'));
+          return respond(500, HTML, form.renderProblem('The board could not read the workbench.'));
         }
-        if ('problem' in plan) {
-          error = plan.problem;
-          return respond(400, HTML, renderProblem(plan.problem));
+        if ('problem' in shown) {
+          error = shown.problem;
+          return respond(400, HTML, form.renderProblem(shown.problem));
         }
-        return respond(200, HTML, renderConfirm(plan, tokens.issue(plan, now())));
+        return respond(200, HTML, shown.page);
       }
       if (req.method !== 'POST') return respond(405, TEXT, 'GET or POST only\n');
-      readBody(req, MOVE_BODY_CAP, (body, over) => {
-        let answer: ReturnType<typeof postMove>;
+      readBody(req, form.bodyCap, (body, over) => {
+        let answer: Answer;
         try {
-          answer = postMove(req, body, over);
+          answer = form.post(req.headers, body, over);
         } catch (err) {
           answer = {
             status: 500,
-            page: renderRefused({ status: 500, reason: '', page: 'The board hit an error.' }),
+            page: form.renderRefused({ status: 500, reason: '', page: 'The board hit an error.' }),
             error: err instanceof Error ? err.message : String(err),
           };
         }
