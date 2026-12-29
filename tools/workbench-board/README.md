@@ -279,7 +279,7 @@ and styles in files of their own, and makes no request. Each request Node can pa
 | 1 | The Project Manager | Moves `refs/heads/live` of the Particle Life repository to the commit to show, after that commit has been read and its tests pass. |
 | 2 | The operator, or their coding session | `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh` exports that commit into a new folder, writes the commit's id beside the files, and points `current` at it by a rename. |
 | 3 | The same | `bash ~/nanoclaw/tools/workbench-board/deploy.sh` restarts the server, the board with it. |
-| 4 | The same | Checks that the last line below ends with the commit step 1 moved to. |
+| 4 | The same | Checks that the last line below ends with the commit step 1 moved to or, when going back, the id given to step 2. |
 
 ```bash
 cat <BOARD_PARTICLE_LIFE_EXPORTS>/current/commit
@@ -379,7 +379,8 @@ If the merge changed `workbench-board.service`, copy it again and run `systemctl
 first (the install steps above).
 
 `deploy.sh` does not look at Particle Life. The first deploy with it needs the folder and the export that Install
-names, before `deploy.sh`; then step 4 of [Refreshing Particle Life](#refreshing-particle-life).
+names, before `deploy.sh`; then step 4 of [Refreshing Particle Life](#refreshing-particle-life), and its port on
+Serve (Install, above).
 
 ## Tests
 
