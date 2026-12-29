@@ -45,6 +45,7 @@ import {
   renderNoteRefused,
 } from './note.js';
 import { pageFault } from './page-links.js';
+import type { ParticleLifeConfig } from './particle-life.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -69,7 +70,7 @@ export interface BoardConfig {
  * The settings from the environment (the unit's git-ignored EnvironmentFile; README.md).
  * Each is required: with no BOARD_HOST, a request with no Host header would match.
  */
-export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
+export function readSettings(env: NodeJS.ProcessEnv): BoardConfig & { particleLife: ParticleLifeConfig } {
   const setting = (name: string): string => {
     const value = env[name];
     if (!value) throw new Error(`workbench-board: ${name} is not set (see tools/workbench-board/README.md)`);
@@ -81,6 +82,10 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
     login: setting('BOARD_LOGIN'),
     plantsAnchor: setting('BOARD_PLANTS_ANCHOR'),
     exports: setting('BOARD_EXPORTS'),
+    particleLife: {
+      host: setting('BOARD_PARTICLE_LIFE_HOST'),
+      exports: setting('BOARD_PARTICLE_LIFE_EXPORTS'),
+    },
   };
 }
 

@@ -3,7 +3,8 @@
 The Project Manager's board for the owner's phone and desk. The PM writes the board itself, as a static
 site; this server shows it and records the card moves and the notes the owner sends. It also serves the plant
 page, which another agent writes the same way, and records its taps. It listens on `127.0.0.1:8792`
-only and is reached through Tailscale Serve on Windows, tailnet only.
+only and is reached through Tailscale Serve on Windows, tailnet only. The same program serves
+[Particle Life](#particle-life) on a second port, `127.0.0.1:8793`; the rest of this page is about the first.
 
 | Route | What it does |
 |-------|--------------|
@@ -243,8 +244,60 @@ the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one 
 the table above, for a plant in today's `status.json`.
 The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
 
-The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
+The board writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
 `inbox.jsonl`. It never writes in the workbench, sends no message and makes no outbound call.
+
+## Particle Life
+
+Particle Life is a page that agents write, script included. So it has its own port, and with it its own origin: the
+board refuses every write from there (`wrong origin`), and this listener takes no write at all.
+
+- **What it serves:** the files of one commit, exported by the host to a folder no agent can write. `/` is
+  `index.html`. A folder has no listing and no page of its own: ask for `/world/index.html`, not `/world/`.
+- **Types:** `.html`, `.css` and `.js`, each with its fixed type. Any other file is 404.
+- **Paths:** split on `/`, then each name is decoded once. A name that is empty, starts with `.`, holds `/`, `\` or
+  NUL, or does not decode is 404. So is a link, anything that is not a regular file, and a file over 2 MiB.
+- **Methods:** GET only; any other is 405 on every path. A Host other than `BOARD_PARTICLE_LIFE_HOST` is 421.
+- **Errors:** an error while serving a file is a 404, and the board goes on answering.
+
+Every response, refusals included, carries `nosniff`, `no-store`, `Referrer-Policy: no-referrer` and
+
+```
+default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+A page that needs more than this is changed in Particle Life; the policy is not widened. So a page keeps its script
+and styles in files of their own, and makes no request. Each request logs one JSON line, marked
+`"listener":"particle-life"`.
+
+### Refreshing Particle Life
+
+| Step | Who | What |
+|------|-----|------|
+| 1 | The Project Manager | Moves the `live` branch of the Particle Life repository to the commit to show, after that commit has been read and its tests pass. |
+| 2 | The operator, or their coding session | `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh` exports `live` into a new folder, writes the commit's id beside the files, and points `current` at it by a rename. |
+| 3 | The same | `bash ~/nanoclaw/tools/workbench-board/deploy.sh` restarts the server, the board with it. |
+| 4 | The same | Checks that the last line below ends with the commit `live` names. |
+
+```bash
+cat <BOARD_PARTICLE_LIFE_EXPORTS>/current/commit
+journalctl --user -u workbench-board.service -o cat | grep '^particle-life: ' | tail -n 1
+# particle-life: listening on 127.0.0.1:8793 for <name>:<port>, export <commit id>
+```
+
+The server picks its export when it starts, so the files served are always those of the commit it logged. Without
+step 2, or without step 3, the log still ends with the old id. `not served: <reason>` in place of `listening` means
+it found no export; the board runs without the page.
+
+**To go back,** give step 2 the older commit's full id, then do steps 3 and 4:
+`bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh <commit id>`. Older exports stay in their folders
+until someone deletes them.
+
+**Always on.** A scheduled task on Windows starts the distro when Windows starts, with nobody logged in. The distro
+starts this unit (it is a user unit, so lingering must be on: `loginctl show-user <user> -p Linger`), and
+`Restart=always` brings the server back whenever it stops by itself.
+
+## Files
 
 | File | What it holds |
 |-------|--------------|
@@ -258,7 +311,9 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
 | `plant-taps.js` | Both plant pages' script: posts a button's tap and shows whether it was recorded. |
 | `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |
-| `main.ts` | Reads the settings, logs the commit it runs, listens. |
+| `particle-life.ts` | Particle Life's listener: which names and types it serves, its headers, and the export it starts on. |
+| `export-particle-life.sh` | Exports a Particle Life commit and points `current` at it. |
+| `main.ts` | Reads the settings, logs the commit it runs, listens on both ports. |
 | `deploy.sh` | Restarts the unit and checks the logged commit against `main`. |
 
 ## Settings
@@ -271,11 +326,15 @@ BOARD_WORKBENCH=/home/<user>/workbench
 BOARD_LOGIN=<the owner's Tailscale login, the only one a move, a note or a tap is taken from>
 BOARD_PLANTS_ANCHOR=/home/<user>
 BOARD_EXPORTS=/home/<user>/exports
+BOARD_PARTICLE_LIFE_HOST=<tailnet name>:<Particle Life's own Serve HTTPS port>
+BOARD_PARTICLE_LIFE_EXPORTS=/home/<user>/particle-life
+BOARD_PARTICLE_LIFE_REPO=<the Particle Life repository, read by export-particle-life.sh only>
 ```
 
 `BOARD_PLANTS_ANCHOR` is a folder no seat can write that holds `agent-share/`; the plant page opens
 `agent-share/plants/` below it. `BOARD_EXPORTS` is an existing folder no seat can write; the server creates
-`board/` in it on the first move or note (and `board/confirmed/` on the first move), and refuses both if the folder is missing. The server does not start without every setting.
+`board/` in it on the first move or note (and `board/confirmed/` on the first move), and refuses both if the folder is missing. `BOARD_PARTICLE_LIFE_EXPORTS` is an existing folder that is mounted in no
+agent's container. The server does not start without every setting but the last.
 
 `BOARD_HOST` is the one Host header the server answers; every other gets 421. Browsers drop the port
 from Host only for 443, so write it with the port.
@@ -291,10 +350,11 @@ systemctl --user enable --now workbench-board.service
 journalctl --user -u workbench-board.service -n 5 -o cat   # "listening on 127.0.0.1:8792 ..., commit <sha>"
 ```
 
-On Windows, give the board its own HTTPS port on Serve, tailnet only (no Funnel):
+On Windows, give the board and Particle Life each its own HTTPS port on Serve, tailnet only (no Funnel):
 
 ```powershell
 tailscale serve --bg --https=<port> http://127.0.0.1:8792
+tailscale serve --bg --https=<Particle Life's port> http://127.0.0.1:8793
 tailscale serve status
 ```
 

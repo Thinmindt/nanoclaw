@@ -3,13 +3,13 @@
  * its confinement to `agent-share/plants/` below the anchor.
  */
 import fs from 'node:fs';
-import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { HOST, LOGIN, PARTICLE_LIFE_HOST, type Reply, send } from './harness.js';
 import { createBoardServer } from './server.js';
 import { SITE_CAP } from './workbench.js';
 
@@ -27,8 +27,6 @@ vi.mock('./plants.js', async (importOriginal) => {
   };
 });
 
-const HOST = 'board.example.ts.net:8444';
-const LOGIN = 'owner@example.com';
 const WRITE = {
   host: HOST,
   origin: `https://${HOST}`,
@@ -69,12 +67,6 @@ afterEach(() => {
   fs.rmSync(anchor, { recursive: true, force: true });
 });
 
-interface Reply {
-  status: number;
-  headers: http.IncomingHttpHeaders;
-  body: string;
-}
-
 async function request(
   method: string,
   rawPath: string,
@@ -93,20 +85,9 @@ async function request(
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
   try {
-    return await new Promise<Reply>((resolve, reject) => {
-      const sent = {
-        ...headers,
-        ...(body !== undefined && !chunked ? { 'content-length': `${Buffer.byteLength(body)}` } : {}),
-      };
-      const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers: sent }, (res) => {
-        let text = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk: string) => (text += chunk));
-        res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
-      });
-      req.on('error', reject);
-      req.end(body);
-    });
+    const sent = { ...headers };
+    if (body !== undefined && !chunked) sent['content-length'] = `${Buffer.byteLength(body)}`;
+    return await send(port, method, rawPath, sent, body);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
@@ -131,7 +112,9 @@ describe('plant route', () => {
   });
 
   it('refuses a bad Origin with 403', async () => {
-    expect((await tap({ ...WRITE, origin: 'https://evil.example' })).status).toBe(403);
+    for (const origin of ['https://evil.example', `https://${PARTICLE_LIFE_HOST}`]) {
+      expect(await tap({ ...WRITE, origin })).toMatchObject({ status: 403, body: '{"error":"wrong origin"}' });
+    }
     expect(inbox()).toBe('');
   });
 
