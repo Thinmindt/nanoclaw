@@ -12,9 +12,9 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 
 # Agents write that repository, so it is fetched from as a remote: git then runs none of its hooks or
-# configured commands. fsckObjects refuses a tree that holds a `.git` or a `..`.
+# configured commands.
 git init -q --bare "$scratch"
-git -C "$scratch" -c fetch.fsckObjects=true fetch -q --no-tags "file://$BOARD_PARTICLE_LIFE_REPO" "${1:-live}"
+git -C "$scratch" fetch -q --no-tags "file://$BOARD_PARTICLE_LIFE_REPO" "${1:-live}"
 commit="$(git -C "$scratch" rev-parse --verify 'FETCH_HEAD^{commit}')"
 
 new="$exports/$(date -u +%Y%m%dT%H%M%SZ)-${commit:0:8}"

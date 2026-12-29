@@ -2,7 +2,7 @@
  * Particle Life's listener beside the board's in one process, each on its own
  * loopback port, with raw request paths.
  */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import type http from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -194,11 +194,18 @@ describe('particle life listener', () => {
     for (const name of ['x.md', 'README', 'names.json']) write(path.join(files, name), 'never served');
     fs.mkdirSync(path.join(files, 'folder.js'));
     write(path.join(files, 'world', 'index.html'), 'world page');
-    execFileSync('mkfifo', [path.join(files, 'fifo.js')]);
-    for (const rawPath of ['/x.md', '/README', '/names.json', '/folder.js', '/world', '/world/', '/fifo.js']) {
-      expect(await ask('GET', rawPath), rawPath).toMatchObject({ status: 404, body: 'not found\n' });
+    const fifo = path.join(files, 'fifo.js');
+    execFileSync('mkfifo', [fifo]);
+    // A server that opened the FIFO by its path would stop this whole process; a writer lets it go on, and fail here.
+    const writer = spawn('sh', ['-c', 'sleep 1 && : >"$0"', fifo]);
+    try {
+      for (const rawPath of ['/x.md', '/README', '/names.json', '/folder.js', '/world', '/world/', '/fifo.js']) {
+        expect(await ask('GET', rawPath), rawPath).toMatchObject({ status: 404, body: 'not found\n' });
+      }
+      expect((await ask('GET', '/world/index.html')).body).toBe('world page');
+    } finally {
+      writer.kill();
     }
-    expect((await ask('GET', '/world/index.html')).body).toBe('world page');
   });
 
   it('answers 404 when its handler throws, and the board in the same process still answers', async () => {
