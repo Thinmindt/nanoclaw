@@ -1,7 +1,8 @@
 # Workbench board
 
 The Project Manager's board for the owner's phone and desk. The PM writes the board itself, as a static
-site; this server shows it and records the card moves and the notes the owner sends. It listens on `127.0.0.1:8792`
+site; this server shows it and records the card moves and the notes the owner sends. It also serves the plant
+page, which another agent writes the same way, and records its taps. It listens on `127.0.0.1:8792`
 only and is reached through Tailscale Serve on Windows, tailnet only.
 
 | Route | What it does |
@@ -12,17 +13,22 @@ only and is reached through Tailscale Serve on Windows, tailnet only.
 | `POST /move` | Records the move that page showed. |
 | `GET /note?on=<id>` | The note page: one ticket's title and a box to write in, rendered by the host. |
 | `POST /note` | Records the note. |
-| `GET /plants`, `GET /plant-taps.js`, `POST /plants/tap` | The plant page, its script and its tap (below). |
-| `GET /board.css` | The stylesheet of the shell, the confirm and note pages, and the plant page. |
+| `GET /plants` | Sends the browser to `/plants/site/index.html`, or to `/plants/log` when that file cannot be served. |
+| `GET /plants/site/<path>` | The bytes of `agent-share/plants/site/<path>`, the plant page its author lays out. |
+| `GET /plants/log` | The board's own plant page: a card per plant, and buttons. |
+| `POST /plants/tap` | Records a tap from either plant page. |
+| `GET /plant-taps.js` | The script both plant pages load: it posts the taps. |
+| `GET /board.css` | The stylesheet of the shell, the confirm and note pages, and `/plants/log`. |
 
-Any other path is 404. `/site/<path>` serves files and answers 405 to anything but GET. `/move` and `/note`
-answer 405 to anything but GET and POST. A POST to any other path meets the plant tap's checks first, so it can get
-403, 415, 411 or 413 before the 404. OPTIONS is 405 everywhere. Every request is answered for the one Host
+Any other path is 404. `/site/<path>` and `/plants/site/<path>` serve files and answer 405 to anything but GET.
+`/move` and `/note` answer 405 to anything but GET and POST. A POST to any other path meets the plant tap's checks
+first, so it can get 403, 415, 411 or 413 before the 404. OPTIONS is 405 everywhere. Every request is answered for the one Host
 `BOARD_HOST` only (421 otherwise). Every answer the board writes, its 400 to a request Node cannot parse
 included, carries `nosniff` and `no-store`. The few answers Node writes by itself, such as a 417 to an
 unknown `Expect` header, carry neither. No response sets a cookie, and each request logs one JSON line from
 its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an `error` when the
-confirm page, a move, the note page or a note is refused, a `/site/` file cannot be read, or the board cannot read or write what it
+confirm page, a move, the note page or a note is refused, a file of either site cannot be read (`/plants` then
+opens `/plants/log`, and the line says why), or the board cannot read or write what it
 needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong Host or method, and an
 unknown path log none. It holds `request aborted` when the client leaves before the answer.
 
@@ -142,19 +148,78 @@ The text is in no log line.
 
 ## The plant page
 
-The same server has the plant page at `/plants`: a card per plant in `agent-share/plants/status.json`
-(name, last watered, due date, confidence) with Watered, Still wet and Dry buttons, plus Photos sent and
-Jars refreshed for the house. Each tap appends one line to `agent-share/plants/inbox.jsonl`, stamped with
-the server's local time, for the plant model's side to fold in. Both files belong to that side: the
-server reads `status.json` and `inbox.jsonl` (to count the day's taps), appends to an `inbox.jsonl` that
-already exists (it never creates it), and touches nothing else in `agent-share`, opening `plants/` by
-descriptor below an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only
-grows, so a tap reads just its last 64 KiB.
+`/plants` opens the plant page its author lays out, `agent-share/plants/site/index.html`, with no frame. When that
+file is missing, over 2 MiB, behind a link or cannot be read, `/plants` opens `/plants/log` instead, and the log
+line says why.
+The files are served by the rules of the PM's site (GET only, names, types, size, no links), from their own
+folder, and nothing else in `agent-share` has an address. Every response carries
+
+```
+default-src 'none'; script-src https://<BOARD_HOST>/plant-taps.js; style-src 'self'; img-src 'self'; connect-src https://<BOARD_HOST>/plants/tap; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+```
+
+and `Referrer-Policy: no-referrer`. So a page there runs the board's own script and no other, posts no form, and
+its script reaches the tap only. A link or an automatic refresh on it can still open any page, the board's
+confirm page included, which records nothing until the owner ticks its box and taps its button.
+
+### Writing the page
+
+What the page's author needs. The files go in `agent-share/plants/site/`: `.html`, `.css`, `.png` and `.webp`, at
+most 2 MiB each. Links may be relative (`fern.html`) or absolute (`/plants/site/fern.html`).
+
+| Address | What it is |
+|---------|------------|
+| `/plants` | The way in: opens `/plants/site/index.html` |
+| `/plants/site/<file>` | A file of the folder |
+| `/plants/log` | The board's own page, for when the author's is broken |
+| `/plant-taps.js` | The script that makes the buttons work |
+
+A page with buttons loads the script once, in its head, and writes each button as plain HTML, anywhere on the page:
+
+```html
+<script src="/plant-taps.js" defer></script>
+<button type="button" data-plant="pothos" data-type="check" data-obs="wet">Still wet</button>
+```
+
+| `data-type` | `data-plant` | `data-obs` |
+|-------------|--------------|------------|
+| `water` | a plant in `status.json` | none |
+| `check` | a plant in `status.json` | `bone_dry`, `dry`, `slightly_dry`, `moist` or `wet` |
+| `feed` | a plant in `status.json`, never `house` or `jars` | none |
+| `refresh` | `jars` | none |
+| `photos` | `house` | none |
+
+Any other tap is refused and says so, as is any past the day's 50th. The message names the button's text and the first `h3` of the `article`
+around it, or the plant's id when there is none. It is shown in the element with the id `tap-status`, or, on a page
+without one, in a line at the bottom of the screen. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
+stays until the next tap. The page itself does not change until its author writes it again.
+
+A recorded tap is one line in `agent-share/plants/inbox.jsonl`, always with these five fields:
+
+```
+{"ts":"2026-12-28T09:30:01-08:00","plant":"pothos","type":"water","obs":null,"src":"page"}
+{"ts":"2026-12-28T09:30:09-08:00","plant":"pothos","type":"check","obs":"wet","src":"page"}
+{"ts":"2026-12-28T09:30:17-08:00","plant":"pothos","type":"check","obs":"dry","src":"page"}
+{"ts":"2026-12-28T09:30:25-08:00","plant":"pothos","type":"feed","obs":null,"src":"page"}
+{"ts":"2026-12-28T09:30:33-08:00","plant":"jars","type":"refresh","obs":null,"src":"page"}
+{"ts":"2026-12-28T09:30:41-08:00","plant":"house","type":"photos","obs":null,"src":"page"}
+```
+
+### The board's own page and the taps
+
+`/plants/log` has a card per plant in `agent-share/plants/status.json` (name, last watered, due date,
+confidence) with Watered, Still wet and Dry buttons, plus Photos sent and Jars refreshed for the house. Each
+tap from either page appends one line to `agent-share/plants/inbox.jsonl`, stamped with the server's local
+time, for the plant model's side to fold in. All the files in `plants/` belong to that side: the server reads
+`status.json`, `inbox.jsonl` (to count the day's taps) and `site/`, appends to an `inbox.jsonl` that already
+exists (it never creates it), and touches nothing else in `agent-share`, opening `plants/` by descriptor below
+an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only grows, so a tap reads just
+its last 64 KiB. Without a `status.json` it can read, the server refuses every tap and `/plants/log` is an error.
 
 A tap must carry the exact Origin `https://<BOARD_HOST>`, `Content-Type: application/json`, a
 Content-Length of at most 256 bytes, and the owner's `Tailscale-User-Login` (the PC's own browser through
 the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes the plant
-model's fold takes, for a plant in today's `status.json` (each card's three buttons are three of them).
+model's fold takes (the table above), for a plant in today's `status.json`.
 The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
 
 The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
@@ -166,10 +231,10 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 | `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks on the request, the line. Pure but for the hash and the token's random bytes. |
 | `note.ts` | The `/note` decisions: the note page, what a note keeps, the line. Pure. |
 | `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
-| `workbench.ts` | Reads one item file by id and the site's files through `src/anchored-dir.ts`: no symlink is followed below the workbench root. |
-| `plants.ts` | The plant page's decisions: its cards, and whether a tap becomes a line. Pure. |
+| `workbench.ts` | Reads one item file by id, and either site's files, through `src/anchored-dir.ts`: no symlink is followed below the workbench or the plants' anchor. |
+| `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
-| `plant-taps.js` | The plant page's script: posts a button's tap and shows whether it was recorded. |
+| `plant-taps.js` | Both plant pages' script: posts a button's tap and shows whether it was recorded. |
 | `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |
 | `main.ts` | Reads the settings, logs the commit it runs, listens. |
 | `deploy.sh` | Restarts the unit and checks the logged commit against `main`. |

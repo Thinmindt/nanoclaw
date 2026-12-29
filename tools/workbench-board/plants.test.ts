@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import { DAILY_TAP_CAP, decideTap, localIsoTime, parseStatus, renderPlants } from './plants.js';
@@ -117,6 +119,44 @@ describe('plant page', () => {
       });
     }
     expect(decideTap('{"plant":', status, '', ts)).toEqual({ status: 400, error: 'the body is not JSON' });
+  });
+
+  it('follows the tap table: each type for its own kind of plant, and feed never for a chore', () => {
+    const checks = ['bone_dry', 'dry', 'slightly_dry', 'moist', 'wet'];
+    const table: [type: string, obs: string | null, takenFor: string[]][] = [
+      ['water', null, ['pothos']],
+      ...checks.map((obs): [string, string, string[]] => ['check', obs, ['pothos']]),
+      ['feed', null, ['pothos']],
+      ['photos', null, ['house']],
+      ['refresh', null, ['jars']],
+      ['check', null, []],
+      ['water', 'wet', []],
+      ['feed', 'wet', []],
+      ['photos', 'wet', []],
+      ['refresh', 'wet', []],
+      ['repot', null, []],
+    ];
+    for (const [type, obs, takenFor] of table) {
+      for (const plant of ['pothos', 'house', 'jars', 'jade']) {
+        const decision = decideTap(JSON.stringify({ plant, type, obs }), status, '', ts);
+        expect('line' in decision, `${type} ${obs} ${plant}`).toBe(takenFor.includes(plant));
+      }
+    }
+    const choresAsPlants = parseStatus(JSON.stringify({ plants: { house: {}, jars: {} } }));
+    for (const plant of ['house', 'jars']) {
+      expect(decideTap(JSON.stringify({ plant, type: 'feed' }), choresAsPlants, '', ts)).toMatchObject({ status: 400 });
+    }
+  });
+
+  it("writes the README's example lines, one per tap", () => {
+    const readme = fs.readFileSync(new URL('./README.md', import.meta.url), 'utf8');
+    const lines = readme.split('\n').filter((line) => line.startsWith('{"ts":'));
+    const shapes = lines.map((line) => {
+      const { ts: at, src: _src, ...tap } = JSON.parse(line);
+      expect(decideTap(JSON.stringify(tap), status, '', at)).toEqual({ line: `${line}\n`, ts: at });
+      return `${tap.type} ${tap.obs}`;
+    });
+    expect(shapes).toEqual(['water null', 'check wet', 'check dry', 'feed null', 'refresh null', 'photos null']);
   });
 
   it('takes the house buttons whatever status.json says about chores, as the fold does', () => {

@@ -1,7 +1,8 @@
 /**
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
  * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
- * `/site/...` serves as bytes. Three routes write: `/move` and `/note`, which
+ * `/site/...` serves as bytes; `/plants` opens the plant page's author's own
+ * site, served the same way. Three routes write: `/move` and `/note`, which
  * record a card move or a note the owner sent from a page the host renders, and
  * the plant page's tap, which passes the shared write guard.
  */
@@ -112,6 +113,20 @@ const SITE_HEADERS = {
 };
 
 /**
+ * The plant site's files, set here for the same reason. They may load one script, by its full address, and that script
+ * may reach the tap only: `connect-src 'self'` would let it reach `/move` too.
+ */
+function plantSiteHeaders(host: string): Record<string, string> {
+  return {
+    ...ALWAYS,
+    'Content-Security-Policy':
+      `default-src 'none'; script-src https://${host}/plant-taps.js; style-src 'self'; img-src 'self'; ` +
+      `connect-src https://${host}/plants/tap; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+/**
  * The confirm page, the note page and their POSTs: top-level only, no script. `same-origin`
  * referrers keep the form POST's Origin the board's own instead of `null`.
  */
@@ -184,7 +199,7 @@ const ROUTES = new Map<string, Route>([
   ['/', () => ({ type: 'text/html; charset=utf-8', body: SHELL })],
   ['/board.css', () => ({ type: 'text/css; charset=utf-8', body: css })],
   [
-    '/plants',
+    '/plants/log',
     (config) => ({ type: 'text/html; charset=utf-8', body: renderPlants(readPlantStatus(config.plantsAnchor)) }),
   ],
   ['/plant-taps.js', () => ({ type: 'text/javascript; charset=utf-8', body: plantsScript })],
@@ -368,7 +383,16 @@ export function createBoardServer(config: BoardConfig): http.Server {
     ],
   ]);
 
-  const sites: Site[] = [{ prefix: '/site/', root: config.workbench, folders: ['board-site'], headers: SITE_HEADERS }];
+  const plantSite: Site = {
+    prefix: '/plants/site/',
+    root: config.plantsAnchor,
+    folders: ['agent-share', 'plants', 'site'],
+    headers: plantSiteHeaders(config.host),
+  };
+  const sites: Site[] = [
+    { prefix: '/site/', root: config.workbench, folders: ['board-site'], headers: SITE_HEADERS },
+    plantSite,
+  ];
 
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
@@ -471,6 +495,18 @@ export function createBoardServer(config: BoardConfig): http.Server {
           respond(500, 'application/json', JSON.stringify({ error: 'not recorded' }));
         }
       });
+      return;
+    }
+    if (url === '/plants') {
+      let to = `${plantSite.prefix}index.html`;
+      try {
+        readSiteFile(plantSite.root, [...plantSite.folders, 'index.html']);
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+        to = '/plants/log';
+      }
+      res.writeHead(302, { ...policy, Location: to });
+      res.end();
       return;
     }
     const route = ROUTES.get(url);

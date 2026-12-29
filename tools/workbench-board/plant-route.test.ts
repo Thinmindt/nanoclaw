@@ -11,6 +11,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createBoardServer } from './server.js';
+import { SITE_CAP } from './workbench.js';
 
 // A hook run with the tap's decision inputs, just before it returns: between the server's count of the inbox and its append.
 type DecideArgs = Parameters<typeof import('./plants.js').decideTap>;
@@ -116,7 +117,7 @@ const tap = (headers: Record<string, string> = WRITE, body = TAP) => request('PO
 
 describe('plant route', () => {
   it('shows the cards and its script, and a tap appends one line and says when', async () => {
-    const page = await request('GET', '/plants', { host: HOST });
+    const page = await request('GET', '/plants/log', { host: HOST });
     expect(page.status).toBe(200);
     expect(page.body).toContain('<h3>Pothos</h3>');
     expect(page.body).toContain('<script src="/plant-taps.js" defer></script>');
@@ -244,13 +245,13 @@ describe('plant route', () => {
 
   it('refuses a status.json over 4 MiB', async () => {
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
-    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(500);
     expect(JSON.parse(logged.at(-1)!).error).toContain('over');
   });
 
   it('refuses the page with status.json as a link', async () => {
     planted['status.json as a link']();
-    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(500);
   });
 
   it('closes every descriptor it opens, for the page, a tap, a refusal, an oversized file and a missing inbox', async () => {
@@ -266,11 +267,11 @@ describe('plant route', () => {
       open.delete(fd);
       closeSync(fd);
     });
-    expect((await request('GET', '/plants', { host: HOST })).status).toBe(200);
+    expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(200);
     expect((await tap()).status).toBe(200);
     expect((await tap(WRITE, '{"plant":"fern","type":"water"}')).status).toBe(400);
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
-    expect((await request('GET', '/plants', { host: HOST })).status).toBe(500);
+    expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(500);
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS);
     fs.rmSync(path.join(plants, 'inbox.jsonl'));
     expect((await tap()).status).toBe(409);
@@ -292,5 +293,64 @@ describe('plant route', () => {
     const changed = snapshot().filter((line) => !before.includes(line));
     expect(changed).toHaveLength(1);
     expect(changed[0]).toContain(path.join(plants, 'inbox.jsonl'));
+  });
+});
+
+describe('plant site', () => {
+  let site: string;
+  const get = (rawPath: string) => request('GET', rawPath, { host: HOST });
+  /** Where `/plants` sends the browser, and what the log says of it. */
+  const opened = async () => {
+    const reply = await get('/plants');
+    expect(reply.status).toBe(302);
+    expect(reply.body).toBe('');
+    return { to: reply.headers.location, error: JSON.parse(logged.at(-1)!).error };
+  };
+
+  beforeEach(() => {
+    site = path.join(plants, 'site');
+    fs.writeFileSync(path.join(elsewhere, 'index.html'), 'the plant page');
+  });
+
+  it("opens the plant site from /plants, and the board's own page when it cannot be served, logging why", async () => {
+    expect(await opened()).toEqual({ to: '/plants/log', error: 'no folder agent-share/plants/site' });
+    fs.mkdirSync(site);
+    expect(await opened()).toMatchObject({ to: '/plants/log', error: expect.stringContaining('ENOENT') });
+    expect((await get('/plants/site/index.html')).status).toBe(404);
+    fs.writeFileSync(path.join(site, 'index.html'), Buffer.alloc(SITE_CAP + 1));
+    expect(await opened()).toEqual({ to: '/plants/log', error: `over ${SITE_CAP} bytes` });
+    fs.writeFileSync(path.join(site, 'index.html'), 'the plant page');
+    expect(await opened()).toEqual({ to: '/plants/site/index.html', error: undefined });
+    expect((await get('/plants/site/index.html')).body).toBe('the plant page');
+  });
+
+  it('refuses a site/ that is itself a link, and serves the same files in a plain folder', async () => {
+    fs.symlinkSync(elsewhere, site);
+    const reply = await get('/plants/site/index.html');
+    expect(reply.status).toBe(404);
+    expect(reply.body).toBe('not found\n');
+    expect(await opened()).toMatchObject({ to: '/plants/log', error: expect.stringContaining('refusing') });
+
+    fs.unlinkSync(site);
+    fs.cpSync(elsewhere, site, { recursive: true });
+    expect((await get('/plants/site/index.html')).body).toBe('the plant page');
+    expect((await opened()).to).toBe('/plants/site/index.html');
+  });
+
+  it('serves nothing else in agent-share, .html files and the plant data included', async () => {
+    fs.mkdirSync(site);
+    fs.writeFileSync(path.join(site, 'note.html'), 'in the site');
+    fs.writeFileSync(path.join(plants, 'note.html'), 'private');
+    fs.writeFileSync(path.join(anchor, 'agent-share', 'note.html'), 'private');
+    const data = ['status.json', 'inbox.jsonl', 'timeline.json', 'history.json'];
+    for (const name of data) fs.writeFileSync(path.join(plants, name), 'private');
+    for (const name of ['note.html', ...data]) {
+      for (const folder of ['/plants', '/plants/site/..', '/plants/site/%2e%2e', '/plants/site/../..', '']) {
+        const reply = await get(`${folder}/${name}`);
+        expect(reply.status, `${folder}/${name}`).toBe(404);
+        expect(reply.body, `${folder}/${name}`).toBe('not found\n');
+      }
+    }
+    expect((await get('/plants/site/note.html')).body).toBe('in the site');
   });
 });
