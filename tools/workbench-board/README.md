@@ -293,9 +293,9 @@ it found no export; the board runs without the page.
 `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh <commit id>`. Older exports stay in their folders
 until someone deletes them.
 
-**Always on.** A scheduled task on Windows starts the distro when Windows starts, with nobody logged in. The distro
-starts this unit (it is a user unit, so lingering must be on: `loginctl show-user <user> -p Linger`), and
-`Restart=always` brings the server back whenever it stops by itself.
+**Always on.** The `NanoClaw WSL keepalive` task in the Windows Task Scheduler starts the distro when Windows starts,
+with nobody logged in. The distro starts `workbench-board.service` (it is a user unit, so lingering must be on:
+`loginctl show-user <user> -p Linger`), and `Restart=always` brings the server back whenever it stops by itself.
 
 ## Files
 
