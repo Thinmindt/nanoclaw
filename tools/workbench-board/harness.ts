@@ -12,7 +12,7 @@ import { type BoardConfig, createBoardServer } from './server.js';
 
 export const HOST = 'board.example.ts.net:8444';
 export const LOGIN = 'owner@example.com';
-/** Particle Life's page is on the same name, so its own origin. */
+/** Particle Life's page: the board's name with another port, so another origin. */
 export const PARTICLE_LIFE_HOST = 'board.example.ts.net:10000';
 
 export interface Reply {

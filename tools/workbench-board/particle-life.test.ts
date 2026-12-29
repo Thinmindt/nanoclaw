@@ -150,7 +150,8 @@ describe('particle life listener', () => {
     expect((server.address() as AddressInfo).address).toBe('127.0.0.1');
   });
 
-  // `fileNames` refuses each by itself; most would otherwise reach one of the files the test writes.
+  // Without the check on each name, `/.x.js`, `/%2ex.js` and `/a/.b/c.js` would be served. The rest would still be a 404:
+  // from the decoding, the file type or src/anchored-dir.ts.
   const BAD_PATHS = [
     '/world%2Fpage.js',
     '/world%5Cpage.js',

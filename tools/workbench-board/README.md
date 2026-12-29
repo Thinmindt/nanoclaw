@@ -339,7 +339,7 @@ BOARD_PARTICLE_LIFE_REPO=<the Particle Life repository, read by export-particle-
 `board/` in it on the first move or note (and `board/confirmed/` on the first move), and refuses both if the folder is missing. `BOARD_PARTICLE_LIFE_EXPORTS` is an existing folder that is mounted in no
 agent's container. The server does not start without every setting but the last.
 
-`BOARD_HOST` is the one Host header the server answers; every other gets 421. Browsers drop the port
+`BOARD_HOST` is the one Host header the board answers; every other gets 421. Browsers drop the port
 from Host only for 443, so write it with the port.
 
 ## Install (once, by the operator)
