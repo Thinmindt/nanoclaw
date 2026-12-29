@@ -258,6 +258,8 @@ board refuses every write from there (`wrong origin`), and this listener takes n
 - **Paths:** split on `/`, then each name is decoded once. A name that is empty, starts with `.`, holds `/`, `\` or
   NUL, or does not decode is 404. So is a link, anything that is not a regular file, and a file over 2 MiB.
 - **Methods:** GET only; any other is 405 on every path. A Host other than `BOARD_PARTICLE_LIFE_HOST` is 421.
+- **Service workers:** the request for one's script is 404. The policy covers only what this server sends; a worker
+  would answer later loads itself, with no policy, and stay in the browser after its file is gone.
 - **Errors:** an error while serving a file is a 404, and the board goes on answering.
 
 Every response, refusals included, carries `nosniff`, `no-store`, `Referrer-Policy: no-referrer` and
@@ -267,17 +269,17 @@ default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; form-ac
 ```
 
 A page that needs more than this is changed in Particle Life; the policy is not widened. So a page keeps its script
-and styles in files of their own, and makes no request. Each request logs one JSON line, marked
+and styles in files of their own, and makes no request. Each request Node can parse logs one JSON line, marked
 `"listener":"particle-life"`.
 
 ### Refreshing Particle Life
 
 | Step | Who | What |
 |------|-----|------|
-| 1 | The Project Manager | Moves the `live` branch of the Particle Life repository to the commit to show, after that commit has been read and its tests pass. |
-| 2 | The operator, or their coding session | `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh` exports `live` into a new folder, writes the commit's id beside the files, and points `current` at it by a rename. |
+| 1 | The Project Manager | Moves `refs/heads/live` of the Particle Life repository to the commit to show, after that commit has been read and its tests pass. |
+| 2 | The operator, or their coding session | `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh` exports that commit into a new folder, writes the commit's id beside the files, and points `current` at it by a rename. |
 | 3 | The same | `bash ~/nanoclaw/tools/workbench-board/deploy.sh` restarts the server, the board with it. |
-| 4 | The same | Checks that the last line below ends with the commit `live` names. |
+| 4 | The same | Checks that the last line below ends with the commit step 1 moved to. |
 
 ```bash
 cat <BOARD_PARTICLE_LIFE_EXPORTS>/current/commit
@@ -287,7 +289,7 @@ journalctl --user -u workbench-board.service -o cat | grep '^particle-life: ' | 
 
 The server picks its export when it starts, so the files served are always those of the commit it logged. Without
 step 2, or without step 3, the log still ends with the old id. `not served: <reason>` in place of `listening` means
-it found no export; the board runs without the page.
+it found no export, or its port was taken; the board runs without the page.
 
 **To go back,** give step 2 the older commit's full id, then do steps 3 and 4:
 `bash ~/nanoclaw/tools/workbench-board/export-particle-life.sh <commit id>`. Older exports stay in their folders
@@ -295,7 +297,8 @@ until someone deletes them.
 
 **Always on.** The `NanoClaw WSL keepalive` task in the Windows Task Scheduler starts the distro when Windows starts,
 with nobody logged in. The distro starts `workbench-board.service` (it is a user unit, so lingering must be on:
-`loginctl show-user <user> -p Linger`), and `Restart=always` brings the server back whenever it stops by itself.
+`loginctl show-user <user> -p Linger`). `Restart=always` with `RestartSec=5` starts the server again five seconds
+after it stops by itself, however often that happens.
 
 ## Files
 
@@ -341,7 +344,8 @@ from Host only for 443, so write it with the port.
 
 ## Install (once, by the operator)
 
-In the distro:
+In the distro, once `.env` is written, the folder `BOARD_PARTICLE_LIFE_EXPORTS` made, and steps 1 and 2 of
+[Refreshing Particle Life](#refreshing-particle-life) done:
 
 ```bash
 cp ~/nanoclaw/tools/workbench-board/workbench-board.service ~/.config/systemd/user/
@@ -373,6 +377,9 @@ bash ~/nanoclaw/tools/workbench-board/deploy.sh
 
 If the merge changed `workbench-board.service`, copy it again and run `systemctl --user daemon-reload`
 first (the install steps above).
+
+`deploy.sh` does not look at Particle Life. The first deploy with it needs the folder and the export that Install
+names, before `deploy.sh`; then step 4 of [Refreshing Particle Life](#refreshing-particle-life).
 
 ## Tests
 

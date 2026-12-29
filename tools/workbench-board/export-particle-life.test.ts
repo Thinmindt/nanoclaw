@@ -26,7 +26,12 @@ function commit(page: string): string {
   return git('rev-parse', 'HEAD');
 }
 
-const run = (...args: string[]) => spawnSync('bash', [script, ...args], { encoding: 'utf8' });
+function run(...args: string[]) {
+  const tmp = path.join(root, 'tmp');
+  const done = spawnSync('bash', [script, ...args], { encoding: 'utf8', env: { ...process.env, TMPDIR: tmp } });
+  expect(fs.readdirSync(tmp), 'left in the temp folder').toEqual([]);
+  return done;
+}
 const current = (name: string) => fs.readFileSync(path.join(exports, 'current', name), 'utf8');
 
 beforeEach(() => {
@@ -35,6 +40,7 @@ beforeEach(() => {
   exports = path.join(root, 'exports');
   fs.mkdirSync(repo);
   fs.mkdirSync(exports);
+  fs.mkdirSync(path.join(root, 'tmp'));
   git('init', '-q', '-b', 'main');
   script = path.join(root, 'export-particle-life.sh');
   fs.copyFileSync(path.join(import.meta.dirname, 'export-particle-life.sh'), script);
@@ -47,10 +53,11 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
 describe('export-particle-life.sh', () => {
-  it('exports the commit `live` names, not the newest one, with its id and no .git', () => {
+  it('exports the commit the branch `live` names, not the newest one or a tag, with its id and no .git', () => {
     const live = commit('one');
     git('update-ref', 'refs/heads/live', live);
     commit('two');
+    git('tag', 'live');
     expect(run()).toMatchObject({ status: 0, stderr: '' });
     expect(current('commit')).toBe(`${live}\n`);
     expect(current('files/index.html')).toBe('one');
@@ -66,6 +73,16 @@ describe('export-particle-life.sh', () => {
     expect(current('commit')).toBe(`${old}\n`);
     expect(current('files/index.html')).toBe('one');
     expect(fs.readFileSync(path.join(before, 'files', 'index.html'), 'utf8')).toBe('two');
+  });
+
+  it("runs no command that the repository's own config names", () => {
+    const ran = path.join(root, 'ran');
+    git('config', 'filter.planted.smudge', `touch ${ran}; cat`);
+    fs.writeFileSync(path.join(repo, '.gitattributes'), '*.html filter=planted\n');
+    git('update-ref', 'refs/heads/live', commit('one'));
+    expect(run().status).toBe(0);
+    expect(current('files/index.html')).toBe('one');
+    expect(fs.existsSync(ran)).toBe(false);
   });
 
   it('fails and leaves `current` alone with no such commit, or a tree that holds a .git', () => {

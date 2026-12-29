@@ -87,6 +87,9 @@ export function createParticleLifeServer(host: string, files: string, log: (line
     if (req.method !== 'GET') return respond(405, TEXT, 'GET only\n');
     // The board runs in this process: whatever goes wrong here ends here.
     try {
+      // The policy covers what this server sends. A service worker would answer later loads itself, with no policy,
+      // and stay in the browser after its file is gone from the export.
+      if (req.headers['service-worker']) throw new Error('no service workers');
       const names = fileNames(req.url ?? '');
       const type = TYPES.get(path.extname(names.at(-1) ?? ''));
       if (!type) throw new Error('not a served type');
@@ -107,20 +110,23 @@ export function createParticleLifeServer(host: string, files: string, log: (line
 /**
  * Serves the export `current` names now, until the next start: a swap in
  * between changes nothing, so the commit logged here is the one served. With
- * no export it logs why and listens on nothing, and the board runs on.
+ * no export, or its port taken, it logs why, and the board runs on.
  */
 export function startParticleLife(config: ParticleLifeConfig, port: number): http.Server | null {
   const log = config.log ?? ((line: string) => console.log(line));
+  const notServed = (err: unknown): void =>
+    log(`particle-life: not served: ${err instanceof Error ? err.message : String(err)}`);
   let folder: string;
   let commit: string;
   try {
     folder = fs.realpathSync(path.join(config.exports, 'current'));
     commit = fs.readFileSync(path.join(folder, 'commit'), 'utf8').trim();
   } catch (err) {
-    log(`particle-life: not served: ${err instanceof Error ? err.message : String(err)}`);
+    notServed(err);
     return null;
   }
   const server = createParticleLifeServer(config.host, path.join(folder, 'files'), log);
+  server.on('error', notServed);
   // Not ", commit <id>": deploy.sh reads the board's own commit from a line that ends that way.
   return server.listen(port, '127.0.0.1', () =>
     log(`particle-life: listening on 127.0.0.1:${port} for ${config.host}, export ${commit}`),

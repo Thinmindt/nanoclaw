@@ -36,9 +36,9 @@ function exported(name: string, commit: string, index: string): string {
   return path.join(exports, name, 'files');
 }
 
-function start(): http.Server | null {
+function start(onPort = 0): http.Server | null {
   const exports = path.join(root, 'particle-life');
-  return startParticleLife({ host: PARTICLE_LIFE_HOST, exports, log: (line) => log.push(line) }, 0);
+  return startParticleLife({ host: PARTICLE_LIFE_HOST, exports, log: (line) => log.push(line) }, onPort);
 }
 
 const close = (stopping: http.Server) => new Promise((resolve) => stopping.close(resolve));
@@ -150,7 +150,7 @@ describe('particle life listener', () => {
     expect((server.address() as AddressInfo).address).toBe('127.0.0.1');
   });
 
-  // Each path is refused though a file it could be read as is there to serve.
+  // `fileNames` refuses each by itself; most would otherwise reach one of the files the test writes.
   const BAD_PATHS = [
     '/world%2Fpage.js',
     '/world%5Cpage.js',
@@ -208,6 +208,13 @@ describe('particle life listener', () => {
     }
   });
 
+  // The policy covers what this server sends; a service worker would answer later loads itself, with no policy.
+  it('refuses a script asked for as a service worker', async () => {
+    write(path.join(files, 'page.js'), 'js');
+    expect((await ask('GET', '/page.js')).status).toBe(200);
+    expect((await ask('GET', '/page.js', { 'service-worker': 'script' })).status).toBe(404);
+  });
+
   it('answers 404 when its handler throws, and the board in the same process still answers', async () => {
     vi.spyOn(fs, 'fstatSync').mockImplementationOnce(() => {
       throw new Error('broken');
@@ -259,5 +266,11 @@ describe('the export it serves', () => {
     fs.rmSync(path.join(root, 'particle-life', 'current'));
     expect(start()).toBeNull();
     expect(log.at(-1)).toMatch(/^particle-life: not served: ENOENT/);
+  });
+
+  it('is not served when its port is taken, and the board still answers', async () => {
+    start(port);
+    await vi.waitFor(() => expect(log.at(-1)).toMatch(/^particle-life: not served: .*EADDRINUSE/));
+    expect((await board.send('GET', '/')).status).toBe(200);
   });
 });

@@ -7,6 +7,7 @@ WorkingDirectory=%h/nanoclaw
 EnvironmentFile=%h/nanoclaw/tools/workbench-board/.env
 ExecStart=%h/nanoclaw/node_modules/.bin/tsx tools/workbench-board/main.ts
 Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=default.target
