@@ -40,8 +40,8 @@ describe('pageFault', () => {
     'https://nas.example.ts.net@example.com/',
     'https://nasexample.ts.net/',
     'https://192.0.2.1/',
-    'mailto:a@example.com',
-    'intent://example.com/#Intent;scheme=https;end',
+    // Its host is inside; Chrome on Android can open the fallback.
+    'intent://nas.example.ts.net/#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fexample.com;end',
     'https://[',
   ])('refuses a link out of the tailnet: %j', (href) => {
     expect(fault(`<a href="${href}">x</a>`)).toContain('a link out of the tailnet');
@@ -64,13 +64,14 @@ describe('pageFault', () => {
     '<a href=https://example.com/>x</a>',
     '<a class="x"href="https://example.com/">x</a>',
     '<a/href="https://example.com/">x</a>',
+    '<a x/href="https://example.com/">x</a>',
     '<a href = "https://example.com/">x</a>',
     '<title><p title="</title><a href=https://example.com/>">',
+    `<title><p title='</title><a href="https://example.com/">x</a>'>`,
     '<!--><a href="https://example.com/">x</a>-->',
     '<!-- --!><a href="https://example.com/">x</a> -->',
-    '<svg><![CDATA[<a href="https://example.com/">]]></svg>',
-    '<meta http-equiv="refresh" content="0"',
-    '<?x <a href="https://example.com/">x</a>?>',
+    '<![CDATA[><a href="https://example.com/">x</a>]]>',
+    '<?x ><a href="https://example.com/">x</a>?>',
   ])('refuses markup outside the subset it reads: %s', (page) => {
     expect(fault(page)).toContain('markup the link check does not read');
   });

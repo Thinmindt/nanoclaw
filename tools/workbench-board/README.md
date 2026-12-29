@@ -27,8 +27,8 @@ first, so it can get 403, 415, 411 or 413 before the 404. OPTIONS is 405 everywh
 included, carries `nosniff` and `no-store`. The few answers Node writes by itself, such as a 417 to an
 unknown `Expect` header, carry neither. No response sets a cookie, and each request logs one JSON line from
 its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an `error` when the
-confirm page, a move, the note page or a note is refused, a file of either site cannot be read (`/plants` then
-opens `/plants/log`, and the line says why), or the board cannot read or write what it
+confirm page, a move, the note page or a note is refused, a file of either site cannot be read or a plant page
+fails its link check (`/plants` then opens `/plants/log`, and the line says why), or the board cannot read or write what it
 needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong Host or method, and an
 unknown path log none. It holds `request aborted` when the client leaves before the answer.
 
@@ -151,7 +151,7 @@ The text is in no log line.
 `/plants` opens the plant page its author lays out, `agent-share/plants/site/index.html`, with no frame. When that
 file is missing, over 2 MiB, behind a link, refused by the link check below or cannot be read, `/plants` opens
 `/plants/log` instead, and the log line says why.
-The files are served by the rules of the PM's site (GET only, names, types, size, no links), from their own
+The files are served by the rules of the PM's site (GET only, names, types, size, no symlinks), from their own
 folder, and nothing else in `agent-share` has an address. Every response carries
 
 ```
@@ -167,7 +167,7 @@ the server reads each `.html` file of this folder before it sends it (`page-link
 
 - links out of the tailnet. A link may go to the board, or by `http` or `https` to a full name in the board's
   own tailnet, such as `https://nas.<tailnet>.ts.net/`. The tailnet is read from `BOARD_HOST`. Short names, numeric
-  addresses and other tailnets are refused;
+  addresses, other tailnets, and `mailto:` or `tel:` links are refused;
 - holds an `http-equiv`, a `srcdoc` or an SVG `attributeName`, the ways to refresh, to hold a page inside the page
   and to change a link by animation;
 - is not UTF-8, or has markup outside the plain HTML described below, which could hide a link from the check.
@@ -184,7 +184,7 @@ One fault and the whole page is refused, so write plain HTML:
 
 - Quote every attribute's value, with no space around the `=`, and put a space before each attribute.
 - Write `<` as `&lt;` in text and in values. In a link's address, `&amp;` is the only `&` form taken.
-- Start with `<!doctype html>`. No `<` or `>` inside a comment, and no `CDATA`.
+- `<!doctype html>` is the only doctype taken. No `<` or `>` inside a comment, and no `CDATA`.
 - No `<meta http-equiv>`: the server sends the headers.
 
 | Address | What it is |

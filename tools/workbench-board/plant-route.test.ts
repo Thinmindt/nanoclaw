@@ -336,6 +336,11 @@ describe('plant site', () => {
     fs.writeFileSync(path.join(site, 'index.html'), '<a href="https://nas.example.ts.net/">x</a>');
     expect((await opened()).to).toBe('/plants/site/index.html');
     expect((await get('/plants/site/index.html')).status).toBe(200);
+
+    fs.mkdirSync(path.join(site, 'old'));
+    fs.writeFileSync(path.join(site, 'old', 'fern.html'), '<a href="https://example.com/">x</a>');
+    expect((await get('/plants/site/old/fern.html')).status).toBe(404);
+    expect(JSON.parse(logged.at(-1)!).error).toBe('old/fern.html: a link out of the tailnet: https://example.com/');
   });
 
   it('refuses a site/ that is itself a link, and serves the same files in a plain folder', async () => {
