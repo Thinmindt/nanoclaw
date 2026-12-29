@@ -44,6 +44,7 @@ import {
   renderNoteRecorded,
   renderNoteRefused,
 } from './note.js';
+import { pageFault } from './page-links.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -153,6 +154,16 @@ interface Site {
   /** The way from `root` to the files; none of it is followed as a link. */
   folders: string[];
   headers: Record<string, string>;
+  /** Why an `.html` file may not be sent, or null. */
+  pageFault?: (bytes: Buffer) => string | null;
+}
+
+/** The bytes of a site's file; throws, saying why, when it may not be sent. */
+function siteFile(site: Site, names: string[]): Buffer {
+  const bytes = readSiteFile(site.root, [...site.folders, ...names]);
+  const fault = names.at(-1)?.endsWith('.html') && site.pageFault?.(bytes);
+  if (fault) throw new Error(`${names.join('/')}: ${fault}`);
+  return bytes;
 }
 
 /** A site's files by extension; any other is not served. */
@@ -388,6 +399,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
     root: config.plantsAnchor,
     folders: ['agent-share', 'plants', 'site'],
     headers: plantSiteHeaders(config.host),
+    pageFault: (bytes) => pageFault(bytes, config.host),
   };
   const sites: Site[] = [
     { prefix: '/site/', root: config.workbench, folders: ['board-site'], headers: SITE_HEADERS },
@@ -432,7 +444,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
       if (!type) return respond(404, TEXT, 'not found\n');
       let bytes: Buffer;
       try {
-        bytes = readSiteFile(site.root, [...site.folders, ...names]);
+        bytes = siteFile(site, names);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         return respond(404, TEXT, 'not found\n');
@@ -500,7 +512,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
     if (url === '/plants') {
       let to = `${plantSite.prefix}index.html`;
       try {
-        readSiteFile(plantSite.root, [...plantSite.folders, 'index.html']);
+        siteFile(plantSite, ['index.html']);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         to = '/plants/log';

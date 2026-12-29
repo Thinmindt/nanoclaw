@@ -149,8 +149,8 @@ The text is in no log line.
 ## The plant page
 
 `/plants` opens the plant page its author lays out, `agent-share/plants/site/index.html`, with no frame. When that
-file is missing, over 2 MiB, behind a link or cannot be read, `/plants` opens `/plants/log` instead, and the log
-line says why.
+file is missing, over 2 MiB, behind a link, refused by the link check below or cannot be read, `/plants` opens
+`/plants/log` instead, and the log line says why.
 The files are served by the rules of the PM's site (GET only, names, types, size, no links), from their own
 folder, and nothing else in `agent-share` has an address. Every response carries
 
@@ -159,13 +159,33 @@ default-src 'none'; script-src https://<BOARD_HOST>/plant-taps.js; style-src 'se
 ```
 
 and `Referrer-Policy: no-referrer`. So a page there runs the board's own script and no other, posts no form, and
-its script reaches the tap only. A link or an automatic refresh on it can still open any page, the board's
-confirm page included, which records nothing until the owner ticks its box and taps its button.
+its script reaches the tap only. A link on it can still open any page of the board, the confirm page included,
+which records nothing until the owner ticks its box and taps its button.
+
+No policy stops a link or an automatic refresh, and either could carry text to another site in its address. So
+the server reads each `.html` file of this folder before it sends it (`page-links.ts`), and answers 404 for one that:
+
+- links out of the tailnet. A link may go to the board, or by `http` or `https` to a full name in the board's
+  own tailnet, such as `https://nas.<tailnet>.ts.net/`. The tailnet is read from `BOARD_HOST`. Short names, numeric
+  addresses and other tailnets are refused;
+- holds an `http-equiv`, a `srcdoc` or an SVG `attributeName`, the ways to refresh, to hold a page inside the page
+  and to change a link by animation;
+- is not UTF-8, or has markup outside the plain HTML described below, which could hide a link from the check.
+
+What a page inside the tailnet does next is not checked, nor is a redirect it answers with.
 
 ### Writing the page
 
 What the page's author needs. The files go in `agent-share/plants/site/`: `.html`, `.css`, `.png` and `.webp`, at
-most 2 MiB each. Links may be relative (`fern.html`) or absolute (`/plants/site/fern.html`).
+most 2 MiB each. Links may be relative (`fern.html`), absolute (`/plants/site/fern.html`), or go to another
+machine of the tailnet by its full name.
+
+One fault and the whole page is refused, so write plain HTML:
+
+- Quote every attribute's value, with no space around the `=`, and put a space before each attribute.
+- Write `<` as `&lt;` in text and in values. In a link's address, `&amp;` is the only `&` form taken.
+- Start with `<!doctype html>`. No `<` or `>` inside a comment, and no `CDATA`.
+- No `<meta http-equiv>`: the server sends the headers.
 
 | Address | What it is |
 |---------|------------|
@@ -234,6 +254,7 @@ The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its ap
 | `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id, and either site's files, through `src/anchored-dir.ts`: no symlink is followed below the workbench or the plants' anchor. |
 | `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
+| `page-links.ts` | Whether a page of `/plants/site/` may be sent: no link out of the tailnet, no automatic refresh. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
 | `plant-taps.js` | Both plant pages' script: posts a button's tap and shows whether it was recorded. |
 | `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |

@@ -324,6 +324,20 @@ describe('plant site', () => {
     expect((await get('/plants/site/index.html')).body).toBe('the plant page');
   });
 
+  it('refuses a page that links out of the tailnet, at /plants and by its own address, logging why', async () => {
+    fs.mkdirSync(site);
+    const error = 'index.html: a link out of the tailnet: https://example.com/';
+    fs.writeFileSync(path.join(site, 'index.html'), '<a href="https://example.com/">x</a>');
+    expect(await opened()).toEqual({ to: '/plants/log', error });
+    const reply = await get('/plants/site/index.html');
+    expect(reply).toMatchObject({ status: 404, body: 'not found\n' });
+    expect(JSON.parse(logged.at(-1)!).error).toBe(error);
+
+    fs.writeFileSync(path.join(site, 'index.html'), '<a href="https://nas.example.ts.net/">x</a>');
+    expect((await opened()).to).toBe('/plants/site/index.html');
+    expect((await get('/plants/site/index.html')).status).toBe(200);
+  });
+
   it('refuses a site/ that is itself a link, and serves the same files in a plain folder', async () => {
     fs.symlinkSync(elsewhere, site);
     const reply = await get('/plants/site/index.html');

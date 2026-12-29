@@ -16,6 +16,7 @@ const SITES = [
   {
     prefix: '/site',
     folder: ['workbench', 'board-site'],
+    loose: '<meta http-equiv="Content-Security-Policy" content="script-src *"><script>x()</script>',
     csp:
       "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; base-uri 'none'; " +
       "frame-ancestors 'self'",
@@ -23,6 +24,8 @@ const SITES = [
   {
     prefix: '/plants/site',
     folder: ['anchor', 'agent-share', 'plants', 'site'],
+    // Its pages may hold no `http-equiv` (page-links.ts).
+    loose: '<script>x()</script>',
     csp:
       "default-src 'none'; script-src https://board.example.ts.net:8444/plant-taps.js; style-src 'self'; " +
       "img-src 'self'; connect-src https://board.example.ts.net:8444/plants/tap; form-action 'none'; " +
@@ -53,7 +56,7 @@ afterEach(async () => {
 
 const get = (rawPath: string) => board.send('GET', rawPath);
 
-describe.each(SITES)('site route $prefix', ({ prefix, folder, csp }) => {
+describe.each(SITES)('site route $prefix', ({ prefix, folder, csp, loose }) => {
   let site: string;
 
   beforeEach(() => {
@@ -66,8 +69,7 @@ describe.each(SITES)('site route $prefix', ({ prefix, folder, csp }) => {
   });
 
   it('serves each allowed extension as bytes with its type and the fixed policy, whatever the file says', async () => {
-    const page =
-      '<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src *"><script>x()</script>';
+    const page = `<!doctype html>${loose}`;
     write(path.join(site, 'index.html'), page);
     write(path.join(site, 'css', 'board.css'), 'p { color: red }');
     write(path.join(site, 'img', 'a.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
