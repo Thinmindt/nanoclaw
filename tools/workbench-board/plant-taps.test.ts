@@ -91,6 +91,7 @@ describe('on a page with no #tap-status and no card heading', () => {
       querySelectorAll: () => [
         row({ plant: 'fern', type: 'feed' }, 'Fertilized', true),
         row({ plant: 'pothos', type: 'water' }, 'Watered', false),
+        row({ plant: 'pothos', type: 'check', obs: 'wet' }, 'Still wet', false),
       ],
     });
     vi.resetModules();
@@ -111,6 +112,16 @@ describe('on a page with no #tap-status and no card heading', () => {
     expect(shown[0].textContent).not.toBe('');
     vi.advanceTimersByTime(1);
     expect(shown[0].textContent).toBe('');
+  });
+
+  it("sends a check button's reading", async () => {
+    const fetch = vi.fn(async () => RECORDED);
+    vi.stubGlobal('fetch', fetch);
+    await clicks[2]();
+    expect(fetch).toHaveBeenCalledWith(
+      '/plants/tap',
+      expect.objectContaining({ body: '{"plant":"pothos","type":"check","obs":"wet"}' }),
+    );
   });
 
   it('keeps a refusal, as the text the server sent, until the next tap', async () => {

@@ -145,6 +145,7 @@ describe('plant page', () => {
     const choresAsPlants = parseStatus(JSON.stringify({ plants: { house: {}, jars: {} } }));
     for (const plant of ['house', 'jars']) {
       expect(decideTap(JSON.stringify({ plant, type: 'feed' }), choresAsPlants, '', ts)).toMatchObject({ status: 400 });
+      expect(decideTap(JSON.stringify({ plant, type: 'water' }), choresAsPlants, '', ts)).toHaveProperty('line');
     }
   });
 

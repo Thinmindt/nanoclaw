@@ -86,7 +86,7 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
 /** On every response, whatever its route or status. No route sets a cookie. */
 const ALWAYS = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
 
-/** The plant page, its script and stylesheet, and anything not routed. */
+/** `/plants/log`, the plant script and the stylesheet, and anything not routed. */
 const SECURITY_HEADERS = {
   ...ALWAYS,
   'Content-Security-Policy':
@@ -148,7 +148,7 @@ const SHELL =
 interface Site {
   /** Starts and ends with `/`. */
   prefix: string;
-  /** A folder no seat can write. */
+  /** The host's own path: a link here is followed, so any name a seat can replace goes in `folders`. */
   root: string;
   /** The way from `root` to the files; none of it is followed as a link. */
   folders: string[];

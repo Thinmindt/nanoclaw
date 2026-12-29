@@ -183,18 +183,19 @@ A page with buttons loads the script once, in its head, and writes each button a
 
 | `data-type` | `data-plant` | `data-obs` |
 |-------------|--------------|------------|
-| `water` | a plant in `status.json` | none |
+| `water` | a plant in `status.json` | leave the attribute out |
 | `check` | a plant in `status.json` | `bone_dry`, `dry`, `slightly_dry`, `moist` or `wet` |
-| `feed` | a plant in `status.json`, never `house` or `jars` | none |
-| `refresh` | `jars` | none |
-| `photos` | `house` | none |
+| `feed` | a plant in `status.json`, never `house` or `jars` | leave it out |
+| `refresh` | `jars` | leave it out |
+| `photos` | `house` | leave it out |
 
 Any other tap is refused and says so, as is any past the day's 50th. The message names the button's text and the first `h3` of the `article`
 around it, or the plant's id when there is none. It is shown in the element with the id `tap-status`, or, on a page
 without one, in a line at the bottom of the screen. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
 stays until the next tap. The page itself does not change until its author writes it again.
 
-A recorded tap is one line in `agent-share/plants/inbox.jsonl`, always with these five fields:
+A recorded tap is one line in `agent-share/plants/inbox.jsonl`, always with these five fields.
+The author's fold has to take a line before a button that sends it goes on a page:
 
 ```
 {"ts":"2026-12-28T09:30:01-08:00","plant":"pothos","type":"water","obs":null,"src":"page"}
@@ -218,8 +219,8 @@ its last 64 KiB. Without a `status.json` it can read, the server refuses every t
 
 A tap must carry the exact Origin `https://<BOARD_HOST>`, `Content-Type: application/json`, a
 Content-Length of at most 256 bytes, and the owner's `Tailscale-User-Login` (the PC's own browser through
-the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes the plant
-model's fold takes (the table above), for a plant in today's `status.json`.
+the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes in
+the table above, for a plant in today's `status.json`.
 The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
 
 The server writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
