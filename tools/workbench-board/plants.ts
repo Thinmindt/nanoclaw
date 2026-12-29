@@ -1,5 +1,5 @@
 /**
- * The plant page's decisions: the cards from `status.json`, and whether a tap
+ * The plant decisions: `/plants/log`'s cards from `status.json`, and whether a tap
  * becomes a line in `inbox.jsonl`. Pure: text in, page or line out.
  *
  * `status.json` and `inbox.jsonl` sit in `agent-share/plants/`, written by the
@@ -57,6 +57,8 @@ export function localIsoTime(date: Date, offset: number): string {
 function isOffered(plant: unknown, type: unknown, obs: unknown, status: PlantStatus): boolean {
   if (typeof plant !== 'string') return false;
   if (type === 'water') return obs === null && Object.hasOwn(status.plants, plant);
+  // A plant only, even if status.json names a plant like a chore.
+  if (type === 'feed') return obs === null && Object.hasOwn(status.plants, plant) && !Object.hasOwn(CHORES, plant);
   if (type === 'check') return CHECK_OBS.includes(obs) && Object.hasOwn(status.plants, plant);
   return Object.hasOwn(CHORES, plant) && CHORES[plant].type === type && obs === null;
 }

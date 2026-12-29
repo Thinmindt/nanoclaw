@@ -1,6 +1,7 @@
 /**
- * `/site/...`: the PM's files under `board-site/` in the workbench, served as
- * bytes with a type fixed by the extension and a policy the PM cannot change.
+ * `/site/...` and `/plants/site/...`: the PM's files under `board-site/` in the
+ * workbench, and the plant site's under `plants/site/` in agent-share, served as
+ * bytes with a type fixed by the extension and a policy no file can change.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -10,24 +11,41 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Board, HOST, fixture, startBoard, write } from './harness.js';
 import { SITE_CAP } from './workbench.js';
 
-const SITE_CSP =
-  "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; base-uri 'none'; " +
-  "frame-ancestors 'self'";
+/** The two sites the one handler serves, each with its own root. */
+const SITES = [
+  {
+    prefix: '/site',
+    folder: ['workbench', 'board-site'],
+    loose: '<meta http-equiv="Content-Security-Policy" content="script-src *"><script>x()</script>',
+    csp:
+      "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'none'; form-action 'none'; base-uri 'none'; " +
+      "frame-ancestors 'self'",
+  },
+  {
+    prefix: '/plants/site',
+    folder: ['anchor', 'agent-share', 'plants', 'site'],
+    // Its pages may hold no `http-equiv` (page-links.ts).
+    loose: '<script>x()</script>',
+    csp:
+      "default-src 'none'; script-src https://board.example.ts.net:8444/plant-taps.js; style-src 'self'; " +
+      "img-src 'self'; connect-src https://board.example.ts.net:8444/plants/tap; form-action 'none'; " +
+      "base-uri 'none'; frame-ancestors 'none'",
+  },
+];
 
 let root: string;
-let workbench: string;
-let site: string;
 let outside: string;
 let board: Board;
 
 beforeEach(async () => {
+  let workbench: string;
   let exports: string;
   ({ root, workbench, exports } = fixture());
-  site = path.join(workbench, 'board-site');
+  fs.mkdirSync(path.join(root, 'anchor', 'agent-share', 'plants'), { recursive: true });
   outside = path.join(root, 'outside');
   write(path.join(outside, 'index.html'), 'outside page');
   write(path.join(outside, 'a.css'), 'outside css');
-  board = await startBoard({ workbench, exports });
+  board = await startBoard({ workbench, exports, plantsAnchor: path.join(root, 'anchor') });
 });
 
 afterEach(async () => {
@@ -38,59 +56,69 @@ afterEach(async () => {
 
 const get = (rawPath: string) => board.send('GET', rawPath);
 
-describe('site route', () => {
+describe.each(SITES)('site route $prefix', ({ prefix, folder, csp, loose }) => {
+  let site: string;
+
+  beforeEach(() => {
+    site = path.join(root, ...folder);
+  });
+
+  it("serves its own folder, not the other site's", async () => {
+    for (const other of SITES) write(path.join(root, ...other.folder, 'index.html'), other.prefix);
+    expect((await get(`${prefix}/index.html`)).body).toBe(prefix);
+  });
+
   it('serves each allowed extension as bytes with its type and the fixed policy, whatever the file says', async () => {
-    const page =
-      '<!doctype html><meta http-equiv="Content-Security-Policy" content="script-src *"><script>x()</script>';
+    const page = `<!doctype html>${loose}`;
     write(path.join(site, 'index.html'), page);
     write(path.join(site, 'css', 'board.css'), 'p { color: red }');
     write(path.join(site, 'img', 'a.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     write(path.join(site, 'img', 'b.webp'), 'RIFF');
     const types = {
-      '/site/index.html': 'text/html; charset=utf-8',
-      '/site/css/board.css': 'text/css; charset=utf-8',
-      '/site/img/a.png': 'image/png',
-      '/site/img/b.webp': 'image/webp',
+      [`${prefix}/index.html`]: 'text/html; charset=utf-8',
+      [`${prefix}/css/board.css`]: 'text/css; charset=utf-8',
+      [`${prefix}/img/a.png`]: 'image/png',
+      [`${prefix}/img/b.webp`]: 'image/webp',
     };
     for (const [rawPath, type] of Object.entries(types)) {
       const reply = await get(rawPath);
       expect(reply.status, rawPath).toBe(200);
       expect(reply.headers['content-type'], rawPath).toBe(type);
-      expect(reply.headers['content-security-policy'], rawPath).toBe(SITE_CSP);
+      expect(reply.headers['content-security-policy'], rawPath).toBe(csp);
       expect(reply.headers['referrer-policy'], rawPath).toBe('no-referrer');
     }
-    expect((await get('/site/index.html')).body).toBe(page);
+    expect((await get(`${prefix}/index.html`)).body).toBe(page);
   });
 
   it('answers 404 to any other extension, and serves the same file named .html', async () => {
     for (const name of ['font.woff2', 'icon.svg', 'app.js', 'data.json', 'notes.md', 'README', 'x.constructor']) {
       write(path.join(site, name), 'bytes');
-      const reply = await get(`/site/${name}`);
+      const reply = await get(`${prefix}/${name}`);
       expect(reply.status, name).toBe(404);
       expect(reply.body, name).not.toContain('bytes');
     }
     fs.renameSync(path.join(site, 'app.js'), path.join(site, 'app.html'));
-    expect((await get('/site/app.html')).body).toBe('bytes');
+    expect((await get(`${prefix}/app.html`)).body).toBe('bytes');
   });
 
   it('takes GET only', async () => {
     write(path.join(site, 'index.html'), 'page');
     for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
-      const reply = await board.send(method, '/site/index.html', { host: HOST });
+      const reply = await board.send(method, `${prefix}/index.html`, { host: HOST });
       expect(reply.status, method).toBe(405);
     }
   });
 
-  it('never follows a link: board-site, a folder in it, or a file', async () => {
+  it('never follows a link: the site folder, a folder in it, or a file', async () => {
     fs.symlinkSync(outside, site);
-    expect((await get('/site/index.html')).status).toBe(404);
+    expect((await get(`${prefix}/index.html`)).status).toBe(404);
 
     fs.unlinkSync(site);
     write(path.join(site, 'index.html'), 'inside page');
     fs.symlinkSync(outside, path.join(site, 'css'));
     fs.symlinkSync(path.join(outside, 'index.html'), path.join(site, 'linked.html'));
     fs.mkdirSync(path.join(site, 'folder.html'));
-    for (const rawPath of ['/site/css/a.css', '/site/linked.html', '/site/folder.html']) {
+    for (const rawPath of [`${prefix}/css/a.css`, `${prefix}/linked.html`, `${prefix}/folder.html`]) {
       const reply = await get(rawPath);
       expect(reply.status, rawPath).toBe(404);
       expect(reply.body, rawPath).not.toContain('outside');
@@ -98,23 +126,23 @@ describe('site route', () => {
     // Control: the same files in real folders are served.
     fs.unlinkSync(path.join(site, 'css'));
     write(path.join(site, 'css', 'a.css'), 'inside css');
-    expect((await get('/site/index.html')).body).toBe('inside page');
-    expect((await get('/site/css/a.css')).body).toBe('inside css');
+    expect((await get(`${prefix}/index.html`)).body).toBe('inside page');
+    expect((await get(`${prefix}/css/a.css`)).body).toBe('inside css');
   });
 
   it('refuses raw paths that climb, encode, double a slash or name a dot entry', async () => {
     write(path.join(site, 'index.html'), 'page');
     write(path.join(site, '.hidden.html'), 'hidden');
-    write(path.join(workbench, 'secret.html'), 'secret');
+    write(path.join(site, '..', 'secret.html'), 'secret');
     for (const rawPath of [
-      '/site/../secret.html',
-      '/site/%2e%2e/secret.html',
-      '/site/sub%2findex.html',
-      '/site//index.html',
-      '//site/index.html',
-      '/site/.hidden.html',
-      '/site/./index.html',
-      '/site/index.html?x=1',
+      `${prefix}/../secret.html`,
+      `${prefix}/%2e%2e/secret.html`,
+      `${prefix}/sub%2findex.html`,
+      `${prefix}//index.html`,
+      `/${prefix}/index.html`,
+      `${prefix}/.hidden.html`,
+      `${prefix}/./index.html`,
+      `${prefix}/index.html?x=1`,
     ]) {
       expect((await get(rawPath)).status, rawPath).toBe(404);
     }
@@ -128,14 +156,14 @@ describe('site route', () => {
     const short = (fd: number, buffer: Buffer, offset: number, length: number, position: number) =>
       real(fd, buffer, offset, length / 2, position);
     vi.spyOn(fs, 'readSync').mockImplementationOnce(short as typeof fs.readSync);
-    expect((await get('/site/index.html')).body).toBe(page.slice(0, page.length / 2));
+    expect((await get(`${prefix}/index.html`)).body).toBe(page.slice(0, page.length / 2));
   });
 
   it('serves a file at the size cap and refuses one a byte over', async () => {
     write(path.join(site, 'at.png'), Buffer.alloc(SITE_CAP));
     write(path.join(site, 'over.png'), Buffer.alloc(SITE_CAP + 1));
-    expect((await get('/site/at.png')).status).toBe(200);
-    const over = await get('/site/over.png');
+    expect((await get(`${prefix}/at.png`)).status).toBe(200);
+    const over = await get(`${prefix}/over.png`);
     expect(over.status).toBe(404);
     expect(over.body).toBe('not found\n');
     expect(JSON.parse(board.log.at(-1)!).error).toContain(`over ${SITE_CAP} bytes`);

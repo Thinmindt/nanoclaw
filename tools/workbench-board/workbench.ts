@@ -1,7 +1,7 @@
 /**
- * Reads the workbench for the board: one item file by its id, and the PM's
- * site files. Seats write the workbench, so every folder below the root is
- * opened through an anchored descriptor that never follows a symlink, and only
+ * Reads the workbench for the board: one item file by its id, and a
+ * site's files (the PM's, and the plant site's in agent-share). Seats write
+ * both, so every folder below the root is opened through an anchored descriptor that never follows a symlink, and only
  * real directories and regular files are read. The server never writes here.
  */
 import fs from 'fs';

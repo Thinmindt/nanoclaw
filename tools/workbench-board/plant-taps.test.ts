@@ -2,7 +2,7 @@
  * The page's script against a stand-in document: what it sends, and what it
  * says when the answer comes back or doesn't.
  */
-import { beforeAll, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tapStatus = { textContent: '' };
 let click: () => Promise<void>;
@@ -62,4 +62,88 @@ it('says the tap may have been recorded when no answer comes back', async () => 
   vi.stubGlobal('fetch', async () => Promise.reject(new TypeError('network')));
   await click();
   expect(tapStatus.textContent).toBe('No answer: Watered, Pothos may have been recorded; check before tapping again');
+});
+
+describe('on a page with no #tap-status and no card heading', () => {
+  interface Line {
+    textContent: string;
+    style: Record<string, string>;
+  }
+  let shown: Line[];
+  let clicks: (() => Promise<void>)[];
+  const RECORDED = { ok: true, json: async () => ({ ts: '2026-12-19T16:20:05-08:00' }) };
+  const REFUSED = { ok: false, json: async () => ({ error: '<b>no</b>' }) };
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    shown = [];
+    clicks = [];
+    const row = (dataset: Record<string, string>, textContent: string, inArticle: boolean) => ({
+      dataset,
+      textContent,
+      closest: () => (inArticle ? { querySelector: () => null } : null),
+      addEventListener: (_event: string, listener: () => Promise<void>) => clicks.push(listener),
+    });
+    vi.stubGlobal('document', {
+      getElementById: () => null,
+      createElement: (): Line => ({ textContent: '', style: {} }),
+      body: { append: (line: Line) => shown.push(line) },
+      querySelectorAll: () => [
+        row({ plant: 'fern', type: 'feed' }, 'Fertilized', true),
+        row({ plant: 'pothos', type: 'water' }, 'Watered', false),
+        row({ plant: 'pothos', type: 'check', obs: 'wet' }, 'Still wet', false),
+      ],
+    });
+    vi.resetModules();
+    await import('./plant-taps.js');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('adds one line for the message, names the plant by its id, and clears "Recorded" after 5 seconds', async () => {
+    vi.stubGlobal('fetch', async () => RECORDED);
+    await clicks[0]();
+    expect(shown).toHaveLength(1);
+    expect(shown[0]).toMatchObject({ role: 'status', style: { position: 'fixed' } });
+    expect(shown[0].textContent).toBe('Recorded: Fertilized, fern, 16:20');
+    vi.advanceTimersByTime(4999);
+    expect(shown[0].textContent).not.toBe('');
+    vi.advanceTimersByTime(1);
+    expect(shown[0].textContent).toBe('');
+  });
+
+  it("sends a check button's reading", async () => {
+    const fetch = vi.fn(async () => RECORDED);
+    vi.stubGlobal('fetch', fetch);
+    await clicks[2]();
+    expect(fetch).toHaveBeenCalledWith(
+      '/plants/tap',
+      expect.objectContaining({ body: '{"plant":"pothos","type":"check","obs":"wet"}' }),
+    );
+  });
+
+  it('keeps a refusal, as the text the server sent, until the next tap', async () => {
+    vi.stubGlobal('fetch', async () => REFUSED);
+    await clicks[0]();
+    vi.advanceTimersByTime(60_000);
+    expect(shown[0].textContent).toBe('Not recorded: Fertilized, fern (<b>no</b>)');
+    vi.stubGlobal('fetch', async () => RECORDED);
+    await clicks[1]();
+    expect(shown[0].textContent).toBe('Recorded: Watered, pothos, 16:20');
+  });
+
+  it("keeps a slow tap's failure when a later tap is recorded first", async () => {
+    let fail = (_reason: Error): void => undefined;
+    vi.stubGlobal('fetch', () => new Promise((_resolve, reject) => (fail = reject)));
+    const slow = clicks[0]();
+    vi.stubGlobal('fetch', async () => RECORDED);
+    await clicks[1]();
+    expect(shown[0].textContent).toBe('Sending: Fertilized, fern · Recorded: Watered, pothos, 16:20');
+    fail(new TypeError('network'));
+    await slow;
+    vi.advanceTimersByTime(60_000);
+    expect(shown[0].textContent).toBe('No answer: Fertilized, fern may have been recorded; check before tapping again');
+  });
 });

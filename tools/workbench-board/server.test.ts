@@ -86,7 +86,8 @@ describe('workbench board server', () => {
   });
 
   it('refuses any other Host on every route, the bare name without the port included', async () => {
-    for (const rawPath of ['/', '/site/index.html', '/move?item=alpha-1&to=Done', '/note?on=alpha-1']) {
+    const paths = ['/', '/site/index.html', '/plants', '/plants/site/index.html', '/plants/log'];
+    for (const rawPath of [...paths, '/move?item=alpha-1&to=Done', '/note?on=alpha-1']) {
       for (const host of ['board.example.ts.net', '127.0.0.1:8792', 'evil.example:8444']) {
         expect((await board.send('GET', rawPath, { host })).status, `${host} ${rawPath}`).toBe(421);
       }
@@ -123,6 +124,8 @@ describe('workbench board server', () => {
       await board.send('GET', '/note?on=alpha-1'),
       await board.send('POST', '/note', TAP, 'token=unknown'),
       await board.send('GET', '/nothing'),
+      await board.send('GET', '/plants'),
+      await board.send('GET', '/plants/site/index.html'),
       await board.send('GET', '/', { host: 'other:1' }),
       await board.send('POST', '/plants/tap', { host: HOST }, '{}'),
     ];
@@ -213,7 +216,14 @@ describe('workbench board server', () => {
         })
         .sort();
     const before = snapshot(workbench);
-    for (const rawPath of ['/', '/site/index.html', '/board.css', '/plants', '/move?item=beta-2&to=Done']) {
+    for (const rawPath of [
+      '/',
+      '/site/index.html',
+      '/board.css',
+      '/plants',
+      '/plants/log',
+      '/move?item=beta-2&to=Done',
+    ]) {
       await board.send('GET', rawPath);
     }
     expect((await move(board, 'alpha-1', 'In review')).status).toBe(200);

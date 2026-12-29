@@ -1,5 +1,5 @@
 /**
- * The plant route's only reach into agent-share: the `plants/` folder, opened
+ * The plant data's only reach into agent-share: the `plants/` folder, opened
  * by descriptor below an anchor no seat can write (`agent-share` is a seat's
  * read-write mount, and also holds pet records and private notes). No name
  * below the anchor is followed as a symlink, and only regular files are read

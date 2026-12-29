@@ -1,7 +1,8 @@
 /**
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
  * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
- * `/site/...` serves as bytes. Three routes write: `/move` and `/note`, which
+ * `/site/...` serves as bytes; `/plants` opens the plant page's author's own
+ * site, served the same way. Three routes write: `/move` and `/note`, which
  * record a card move or a note the owner sent from a page the host renders, and
  * the plant page's tap, which passes the shared write guard.
  */
@@ -43,6 +44,7 @@ import {
   renderNoteRecorded,
   renderNoteRefused,
 } from './note.js';
+import { pageFault } from './page-links.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import { findItem, readSiteFile } from './workbench.js';
@@ -85,7 +87,7 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig {
 /** On every response, whatever its route or status. No route sets a cookie. */
 const ALWAYS = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
 
-/** The plant page, its script and stylesheet, and anything not routed. */
+/** `/plants/log`, the plant script and the stylesheet, and anything not routed. */
 const SECURITY_HEADERS = {
   ...ALWAYS,
   'Content-Security-Policy':
@@ -112,6 +114,20 @@ const SITE_HEADERS = {
 };
 
 /**
+ * The plant site's files, set here for the same reason. They may load one script, by its full address, and that script
+ * may reach the tap only: `connect-src 'self'` would let it reach `/move` too.
+ */
+function plantSiteHeaders(host: string): Record<string, string> {
+  return {
+    ...ALWAYS,
+    'Content-Security-Policy':
+      `default-src 'none'; script-src https://${host}/plant-taps.js; style-src 'self'; img-src 'self'; ` +
+      `connect-src https://${host}/plants/tap; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+    'Referrer-Policy': 'no-referrer',
+  };
+}
+
+/**
  * The confirm page, the note page and their POSTs: top-level only, no script. `same-origin`
  * referrers keep the form POST's Origin the board's own instead of `null`.
  */
@@ -129,7 +145,28 @@ const SHELL =
   '<iframe sandbox="allow-top-navigation-by-user-activation" src="/site/index.html" title="Workbench board"></iframe>' +
   '</body></html>';
 
-/** The PM's site files by extension; any other is not served. */
+/** A folder of a seat's files, served as bytes at `prefix`. */
+interface Site {
+  /** Starts and ends with `/`. */
+  prefix: string;
+  /** The host's own path: a link here is followed, so any name a seat can replace goes in `folders`. */
+  root: string;
+  /** The way from `root` to the files; none of it is followed as a link. */
+  folders: string[];
+  headers: Record<string, string>;
+  /** Why an `.html` file may not be sent, or null. */
+  pageFault?: (bytes: Buffer) => string | null;
+}
+
+/** The bytes of a site's file; throws, saying why, when it may not be sent. */
+function siteFile(site: Site, names: string[]): Buffer {
+  const bytes = readSiteFile(site.root, [...site.folders, ...names]);
+  const fault = names.at(-1)?.endsWith('.html') && site.pageFault?.(bytes);
+  if (fault) throw new Error(`${names.join('/')}: ${fault}`);
+  return bytes;
+}
+
+/** A site's files by extension; any other is not served. */
 const SITE_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
@@ -137,8 +174,8 @@ const SITE_TYPES = new Map([
   ['.webp', 'image/webp'],
 ]);
 
-/** `/site/` and one or more names of letters, digits, `.`, `_` and `-`, none starting with `.`; no `%`, no empty name. */
-const SITE_PATH = /^\/site((?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+)$/;
+/** Below a site's prefix: one or more names of letters, digits, `.`, `_` and `-`, none starting with `.`; no `%`, no empty name. */
+const SITE_PATH = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 
 /** A write's body is one small JSON object. */
 export const BODY_CAP = 256;
@@ -173,7 +210,7 @@ const ROUTES = new Map<string, Route>([
   ['/', () => ({ type: 'text/html; charset=utf-8', body: SHELL })],
   ['/board.css', () => ({ type: 'text/css; charset=utf-8', body: css })],
   [
-    '/plants',
+    '/plants/log',
     (config) => ({ type: 'text/html; charset=utf-8', body: renderPlants(readPlantStatus(config.plantsAnchor)) }),
   ],
   ['/plant-taps.js', () => ({ type: 'text/javascript; charset=utf-8', body: plantsScript })],
@@ -216,13 +253,6 @@ interface FormRoute {
   post: (headers: http.IncomingHttpHeaders, body: Buffer, over: boolean) => Answer;
   renderProblem: (problem: string) => string;
   renderRefused: (refused: Refusal) => string;
-}
-
-/** The headers for a raw request path that is not a form's. */
-function policyFor(url: string): Record<string, string> {
-  if (url === '/') return SHELL_HEADERS;
-  if (url.startsWith('/site/')) return SITE_HEADERS;
-  return SECURITY_HEADERS;
 }
 
 /**
@@ -364,11 +394,24 @@ export function createBoardServer(config: BoardConfig): http.Server {
     ],
   ]);
 
+  const plantSite: Site = {
+    prefix: '/plants/site/',
+    root: config.plantsAnchor,
+    folders: ['agent-share', 'plants', 'site'],
+    headers: plantSiteHeaders(config.host),
+    pageFault: (bytes) => pageFault(bytes, config.host),
+  };
+  const sites: Site[] = [
+    { prefix: '/site/', root: config.workbench, folders: ['board-site'], headers: SITE_HEADERS },
+    plantSite,
+  ];
+
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
     const [formPath] = url.split('?', 1);
     const form = forms.get(formPath);
-    const policy = form ? FORM_HEADERS : policyFor(url);
+    const site = sites.find(({ prefix }) => url.startsWith(prefix));
+    const policy = form ? FORM_HEADERS : (site?.headers ?? (url === '/' ? SHELL_HEADERS : SECURITY_HEADERS));
     const respond = (status: number, type: string, body: string | Buffer): void => {
       res.writeHead(status, { ...policy, 'Content-Type': type });
       res.end(body);
@@ -394,14 +437,14 @@ export function createBoardServer(config: BoardConfig): http.Server {
     );
     if (req.headers.host !== config.host) return respond(421, TEXT, 'wrong host\n');
 
-    if (policy === SITE_HEADERS) {
+    if (site) {
       if (req.method !== 'GET') return respond(405, TEXT, 'GET only\n');
-      const names = SITE_PATH.exec(url)?.[1].slice(1).split('/') ?? [];
+      const names = SITE_PATH.exec(url.slice(site.prefix.length))?.[0].split('/') ?? [];
       const type = SITE_TYPES.get(/\.[^.]*$/.exec(names.at(-1) ?? '')?.[0] ?? '');
       if (!type) return respond(404, TEXT, 'not found\n');
       let bytes: Buffer;
       try {
-        bytes = readSiteFile(config.workbench, ['board-site', ...names]);
+        bytes = siteFile(site, names);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         return respond(404, TEXT, 'not found\n');
@@ -464,6 +507,18 @@ export function createBoardServer(config: BoardConfig): http.Server {
           respond(500, 'application/json', JSON.stringify({ error: 'not recorded' }));
         }
       });
+      return;
+    }
+    if (url === '/plants') {
+      let to = `${plantSite.prefix}index.html`;
+      try {
+        siteFile(plantSite, ['index.html']);
+      } catch (err) {
+        error = err instanceof Error ? err.message : String(err);
+        to = '/plants/log';
+      }
+      res.writeHead(302, { ...policy, Location: to });
+      res.end();
       return;
     }
     const route = ROUTES.get(url);
