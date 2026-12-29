@@ -12,6 +12,8 @@ import { type BoardConfig, createBoardServer } from './server.js';
 
 export const HOST = 'board.example.ts.net:8444';
 export const LOGIN = 'owner@example.com';
+/** Particle Life's page: the board's name with another port, so another origin. */
+export const PARTICLE_LIFE_HOST = 'board.example.ts.net:10000';
 
 export interface Reply {
   status: number;
@@ -36,6 +38,30 @@ export function fixture(): { root: string; workbench: string; exports: string } 
   write(path.join(workbench, 'projects', 'alpha', 'items', 'alpha-1.md'), item('In progress', 'Inside item'));
   fs.mkdirSync(exports);
   return { root, workbench, exports };
+}
+
+/** One request to a loopback port. No reply, to any request, may set a cookie or allow another origin. */
+export function send(
+  port: number,
+  method: string,
+  rawPath: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<Reply> {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => (text += chunk));
+      res.on('end', () => {
+        const banned = Object.keys(res.headers).filter((name) => /^(set-cookie|access-control-)/.test(name));
+        if (banned.length) reject(new Error(`${method} ${rawPath} answered with ${banned.join(', ')}`));
+        else resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text });
+      });
+    });
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 export interface Board {
@@ -66,17 +92,7 @@ export async function startBoard(
     log,
     port,
     clock,
-    send: (method, rawPath, headers = { host: HOST }, body) =>
-      new Promise<Reply>((resolve, reject) => {
-        const req = http.request({ host: '127.0.0.1', port, path: rawPath, method, headers }, (res) => {
-          let text = '';
-          res.setEncoding('utf8');
-          res.on('data', (chunk: string) => (text += chunk));
-          res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: text }));
-        });
-        req.on('error', reject);
-        req.end(body);
-      }),
+    send: (method, rawPath, headers = { host: HOST }, body) => send(port, method, rawPath, headers, body),
     close: () => new Promise((resolve) => server.close(() => resolve())),
   };
 }

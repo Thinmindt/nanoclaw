@@ -4,7 +4,20 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, LOGIN, TAP, fixture, item, move, startBoard, ticked, tokenOf, write } from './harness.js';
+import {
+  type Board,
+  HOST,
+  LOGIN,
+  PARTICLE_LIFE_HOST,
+  TAP,
+  fixture,
+  item,
+  move,
+  startBoard,
+  ticked,
+  tokenOf,
+  write,
+} from './harness.js';
 import { readSettings } from './server.js';
 
 let root: string;
@@ -72,6 +85,8 @@ describe('workbench board server', () => {
       BOARD_LOGIN: LOGIN,
       BOARD_PLANTS_ANCHOR: '/home/user',
       BOARD_EXPORTS: '/home/user/exports',
+      BOARD_PARTICLE_LIFE_HOST: PARTICLE_LIFE_HOST,
+      BOARD_PARTICLE_LIFE_EXPORTS: '/home/user/particle-life',
     };
     expect(readSettings(env)).toEqual({
       host: HOST,
@@ -79,6 +94,7 @@ describe('workbench board server', () => {
       login: LOGIN,
       plantsAnchor: '/home/user',
       exports: '/home/user/exports',
+      particleLife: { host: PARTICLE_LIFE_HOST, exports: '/home/user/particle-life' },
     });
     for (const name of Object.keys(env)) {
       expect(() => readSettings({ ...env, [name]: '' }), name).toThrow(`${name} is not set`);
@@ -132,6 +148,35 @@ describe('workbench board server', () => {
     for (const reply of replies) {
       expect(reply.headers).toMatchObject({ 'x-content-type-options': 'nosniff', 'cache-control': 'no-store' });
       expect(reply.headers['set-cookie']).toBeUndefined();
+    }
+  });
+
+  it('answers a request with a cookie as one without, and never logs the cookie', async () => {
+    const from = { host: HOST, origin: `https://${PARTICLE_LIFE_HOST}` };
+    for (const [method, rawPath] of [
+      ['GET', '/'],
+      ['GET', '/site/index.html'],
+      ['GET', '/plants/log'],
+      ['GET', '/move?item=alpha-1&to=Done'],
+      ['GET', '/note?on=alpha-1'],
+      ['POST', '/plants/tap'],
+      ['POST', '/move'],
+      ['POST', '/note'],
+    ]) {
+      // The confirm and note pages carry a new token each time.
+      const ask = async (headers: Record<string, string>) => {
+        const { status, body } = await board.send(method, rawPath, headers);
+        return { status, body: body.replace(/name="token" value="[^"]+"/, '') };
+      };
+      expect(await ask({ ...from, cookie: 'seen=1' }), `${method} ${rawPath}`).toEqual(await ask(from));
+    }
+    expect(board.log.join('\n')).not.toContain('seen=1');
+  });
+
+  it("answers 405 to OPTIONS from Particle Life's origin on every write route", async () => {
+    for (const rawPath of ['/plants/tap', '/move', '/note']) {
+      const reply = await board.send('OPTIONS', rawPath, { host: HOST, origin: `https://${PARTICLE_LIFE_HOST}` });
+      expect(reply.status, rawPath).toBe(405);
     }
   });
 

@@ -7,7 +7,19 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { type Board, HOST, type Reply, TAP, fixture, item, move, startBoard, tokenOf, write } from './harness.js';
+import {
+  type Board,
+  HOST,
+  PARTICLE_LIFE_HOST,
+  type Reply,
+  TAP,
+  fixture,
+  item,
+  move,
+  startBoard,
+  tokenOf,
+  write,
+} from './harness.js';
 import { TOKEN_STORE } from './move.js';
 import { DAILY_NOTE_CAP, NOTE_BODY_CAP, NOTE_CAP, NOTE_LIFE_MS } from './note.js';
 import { localIsoTime } from './plants.js';
@@ -218,6 +230,13 @@ describe('a refused note', () => {
     'the wrong origin': {
       ...request,
       headers: { ...TAP, origin: 'null' },
+      log: 'wrong origin',
+      page: 'from another page',
+    },
+    "Particle Life's origin, before any look at the token": {
+      ...request,
+      fields: { token: '' },
+      headers: { ...TAP, origin: `https://${PARTICLE_LIFE_HOST}` },
       log: 'wrong origin',
       page: 'from another page',
     },

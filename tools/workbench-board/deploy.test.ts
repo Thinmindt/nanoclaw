@@ -53,9 +53,10 @@ function deploy(logged: string) {
 }
 
 describe('deploy.sh', () => {
-  it("passes when the restarted board logs main's commit", () => {
-    const result = deploy(startLine(8792, 'h:1', main));
-    expect(result.status).toBe(0);
+  it("passes when the restarted board logs main's commit, whatever Particle Life's line says after it", () => {
+    for (const after of ['', `\nparticle-life: listening on 127.0.0.1:8793 for h:2, export ${'0'.repeat(40)}`]) {
+      expect(deploy(startLine(8792, 'h:1', main) + after).status).toBe(0);
+    }
   });
 
   it('fails when it logs another commit, or none', () => {

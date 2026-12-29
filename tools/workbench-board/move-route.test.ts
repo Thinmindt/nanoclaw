@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Board,
   HOST,
+  PARTICLE_LIFE_HOST,
   type Reply,
   TAP,
   fixture,
@@ -364,8 +365,10 @@ describe('a refused move', () => {
   it("refuses an Origin that is missing, null, or not exactly the board's", async () => {
     const { origin: _origin, ...missing } = TAP;
     await expectRefused(() => move(board, 'alpha-1', 'Done', missing), 'wrong origin');
-    for (const origin of ['null', `http://${HOST}`, 'https://board.example.ts.net', `https://${HOST}.evil`]) {
-      await expectRefused(() => move(board, 'alpha-1', 'Done', { ...TAP, origin }), 'wrong origin');
+    const names = [`http://${HOST}`, 'https://board.example.ts.net', `https://${HOST}.evil`];
+    for (const origin of ['null', ...names, `https://${PARTICLE_LIFE_HOST}`]) {
+      const reply = await expectRefused(() => move(board, 'alpha-1', 'Done', { ...TAP, origin }), 'wrong origin');
+      expect(reply.status).toBe(403);
     }
   });
 

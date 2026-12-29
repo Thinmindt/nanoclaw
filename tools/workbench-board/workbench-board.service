@@ -1,12 +1,13 @@
 [Unit]
-Description=Workbench board: the PM's site in a shell, card moves and the plant page, on 127.0.0.1:8792 behind tailscale serve on Windows
+Description=Workbench board on 127.0.0.1:8792 and Particle Life on 127.0.0.1:8793, behind tailscale serve on Windows
 
 [Service]
 WorkingDirectory=%h/nanoclaw
 # The BOARD_* settings; git-ignored (README.md).
 EnvironmentFile=%h/nanoclaw/tools/workbench-board/.env
 ExecStart=%h/nanoclaw/node_modules/.bin/tsx tools/workbench-board/main.ts
-Restart=on-failure
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=default.target
