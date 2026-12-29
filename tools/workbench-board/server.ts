@@ -129,7 +129,18 @@ const SHELL =
   '<iframe sandbox="allow-top-navigation-by-user-activation" src="/site/index.html" title="Workbench board"></iframe>' +
   '</body></html>';
 
-/** The PM's site files by extension; any other is not served. */
+/** A folder of a seat's files, served as bytes at `prefix`. */
+interface Site {
+  /** Starts and ends with `/`. */
+  prefix: string;
+  /** A folder no seat can write. */
+  root: string;
+  /** The way from `root` to the files; none of it is followed as a link. */
+  folders: string[];
+  headers: Record<string, string>;
+}
+
+/** A site's files by extension; any other is not served. */
 const SITE_TYPES = new Map([
   ['.html', 'text/html; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'],
@@ -137,8 +148,8 @@ const SITE_TYPES = new Map([
   ['.webp', 'image/webp'],
 ]);
 
-/** `/site/` and one or more names of letters, digits, `.`, `_` and `-`, none starting with `.`; no `%`, no empty name. */
-const SITE_PATH = /^\/site((?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+)$/;
+/** Below a site's prefix: one or more names of letters, digits, `.`, `_` and `-`, none starting with `.`; no `%`, no empty name. */
+const SITE_PATH = /^[A-Za-z0-9_-][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)*$/;
 
 /** A write's body is one small JSON object. */
 export const BODY_CAP = 256;
@@ -216,13 +227,6 @@ interface FormRoute {
   post: (headers: http.IncomingHttpHeaders, body: Buffer, over: boolean) => Answer;
   renderProblem: (problem: string) => string;
   renderRefused: (refused: Refusal) => string;
-}
-
-/** The headers for a raw request path that is not a form's. */
-function policyFor(url: string): Record<string, string> {
-  if (url === '/') return SHELL_HEADERS;
-  if (url.startsWith('/site/')) return SITE_HEADERS;
-  return SECURITY_HEADERS;
 }
 
 /**
@@ -364,11 +368,14 @@ export function createBoardServer(config: BoardConfig): http.Server {
     ],
   ]);
 
+  const sites: Site[] = [{ prefix: '/site/', root: config.workbench, folders: ['board-site'], headers: SITE_HEADERS }];
+
   const server = http.createServer((req, res) => {
     const url = req.url ?? '';
     const [formPath] = url.split('?', 1);
     const form = forms.get(formPath);
-    const policy = form ? FORM_HEADERS : policyFor(url);
+    const site = sites.find(({ prefix }) => url.startsWith(prefix));
+    const policy = form ? FORM_HEADERS : (site?.headers ?? (url === '/' ? SHELL_HEADERS : SECURITY_HEADERS));
     const respond = (status: number, type: string, body: string | Buffer): void => {
       res.writeHead(status, { ...policy, 'Content-Type': type });
       res.end(body);
@@ -394,14 +401,14 @@ export function createBoardServer(config: BoardConfig): http.Server {
     );
     if (req.headers.host !== config.host) return respond(421, TEXT, 'wrong host\n');
 
-    if (policy === SITE_HEADERS) {
+    if (site) {
       if (req.method !== 'GET') return respond(405, TEXT, 'GET only\n');
-      const names = SITE_PATH.exec(url)?.[1].slice(1).split('/') ?? [];
+      const names = SITE_PATH.exec(url.slice(site.prefix.length))?.[0].split('/') ?? [];
       const type = SITE_TYPES.get(/\.[^.]*$/.exec(names.at(-1) ?? '')?.[0] ?? '');
       if (!type) return respond(404, TEXT, 'not found\n');
       let bytes: Buffer;
       try {
-        bytes = readSiteFile(config.workbench, ['board-site', ...names]);
+        bytes = readSiteFile(site.root, [...site.folders, ...names]);
       } catch (err) {
         error = err instanceof Error ? err.message : String(err);
         return respond(404, TEXT, 'not found\n');
