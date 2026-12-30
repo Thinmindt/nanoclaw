@@ -64,7 +64,7 @@ async function waitFor(predicate: () => boolean): Promise<void> {
  * the first failed exchange, or once `until` holds when the stream ends quietly.
  */
 async function runLoop(
-  events: (pushes: string[]) => AsyncGenerator<ProviderEvent>,
+  events: (pushes: string[], opening: string) => AsyncGenerator<ProviderEvent>,
   until?: () => boolean,
   steersRunningTurn = false,
 ): Promise<void> {
@@ -76,8 +76,8 @@ async function runLoop(
     onExchangeComplete: (exchange) => {
       if (exchange.status === 'error') controller.abort();
     },
-    query: () => ({
-      events: events(pushes),
+    query: ({ prompt }) => ({
+      events: events(pushes, prompt),
       push: (prompt) => pushes.push(prompt),
       steersRunningTurn,
       end: () => {},
@@ -139,18 +139,17 @@ it('gives a context row to the turn it opens with, and not again to a follow-up'
     `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
      VALUES ('context', 'chat', '2026-12-21T17:14:00.000Z', 'pending', 0, '{"text":"overheard"}')`,
   );
-  let followUp = '';
+  let prompts: string[] = [];
   await runLoop(
-    async function* (pushes) {
+    async function* (pushes, opening) {
       insertMessage('request-b');
       await waitFor(() => pushes.length === 1);
-      followUp = pushes[0];
+      prompts = [opening, ...pushes];
       yield { type: 'result', text: '' };
     },
-    () => followUp !== '',
+    () => prompts.length > 0,
   );
-  expect(followUp).toContain('request-b');
-  expect(followUp).not.toContain('overheard');
+  expect(prompts.map((prompt) => prompt.includes('overheard'))).toEqual([true, false]);
 });
 
 it('leaves a rate-limited turn that sent nothing claimed, and logs it', async () => {
