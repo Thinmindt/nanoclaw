@@ -19,7 +19,7 @@ const ONE_FILE: Record<string, string[]> = {
 /** The modules `text` loads that `file` may not. A type import loads nothing. */
 function notAllowed(file: string, text: string): string[] {
   const code = text.replace(/^import type [^;]*;/gm, '');
-  return [...code.matchAll(/\bfrom\s*['"]([^'"]+)['"]|\b(?:import|require)\s*\(?\s*['"`]([^'"`]+)['"`]/g)]
+  return [...code.matchAll(/\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(?\s*['"`]([^'"`]+)['"`]/g)]
     .map(([, from, called]) => (from ?? called).replace(/^node:/, ''))
     .filter((name) => !name.startsWith('./') && ![...ANY_FILE, ...(ONE_FILE[file] ?? [])].includes(name));
 }

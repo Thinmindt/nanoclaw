@@ -119,21 +119,50 @@ describe('the list page', () => {
   });
 
   const STOPPING = { ...TALK, stop_at: STOP_AT };
-  it.each<[string, Entry[], () => Parameters<typeof host>[1], string, number]>([
-    ['a list over 30 seconds old', [RUN, STOPPING], () => ({ written_at: ago(30.001) }), "isn't answering", 0],
-    ['a list with no time', [RUN, STOPPING], () => ({ written_at: undefined }), "isn't answering", 0],
-    ['a list from the future', [RUN, STOPPING], () => ({ written_at: ago(-1) }), "isn't answering", 0],
-    ['an old, empty list', [], () => ({ written_at: ago(31) }), "isn't answering", 0],
-    ['an empty list, no requests taken', [], () => ({ requests_read_at: undefined }), 'Nothing running', 0],
-    ['no look for requests', [RUN, STOPPING], () => ({ requests_read_at: undefined }), "isn't taking stop requests", 0],
-    ['an old look', [RUN, STOPPING], () => ({ requests_read_at: ago(31) }), "isn't taking stop requests", 0],
-    ['both 30 seconds old', [RUN, STOPPING], () => ({ written_at: ago(30), requests_read_at: ago(30) }), '', 1],
-  ])('%s', async (_name, running, times, says, links) => {
+  it.each<[string, Entry[], () => Parameters<typeof host>[1], string, string, number]>([
+    [
+      'a list over 30 seconds old',
+      [RUN, STOPPING],
+      () => ({ written_at: ago(30.001) }),
+      '08:59:29',
+      "isn't answering",
+      0,
+    ],
+    ['a list with no time', [RUN, STOPPING], () => ({ written_at: undefined }), '', "isn't answering", 0],
+    ['a list from the future', [RUN, STOPPING], () => ({ written_at: ago(-1) }), '09:00:01', "isn't answering", 0],
+    ['an old, empty list', [], () => ({ written_at: ago(31) }), '08:59:29', "isn't answering", 0],
+    ['an empty list, no requests taken', [], () => ({ requests_read_at: undefined }), '08:59:59', 'Nothing running', 0],
+    [
+      'no look for requests',
+      [RUN, STOPPING],
+      () => ({ requests_read_at: undefined }),
+      '08:59:59',
+      "isn't taking stop requests",
+      0,
+    ],
+    [
+      'an old look',
+      [RUN, STOPPING],
+      () => ({ requests_read_at: ago(31) }),
+      '08:59:59',
+      "isn't taking stop requests",
+      0,
+    ],
+    [
+      'both 30 seconds old',
+      [RUN, STOPPING],
+      () => ({ written_at: ago(30), requests_read_at: ago(30) }),
+      '08:59:30',
+      '',
+      1,
+    ],
+  ])('%s', async (_name, running, times, from, says, links) => {
     host(running, times());
     const page = await list();
     for (const words of ["isn't answering", 'Nothing running', "isn't taking stop requests"]) {
       expect(page.includes(words), words).toBe(words === says);
     }
+    expect(/<p>The list is from (.*?)\.<\/p>/.exec(page)?.[1] ?? '').toBe(from && `Dec 20, ${from}`);
     expect(cards(page)).toHaveLength(running.length);
     expect(page.includes('stops at Dec 20, 09:04:00')).toBe(running.length > 0);
     expect(page.match(/class="stop"/g) ?? []).toHaveLength(links);
@@ -200,6 +229,11 @@ describe('the confirm page', () => {
     expect(body).not.toMatch(/token|<button/);
   });
 
+  it('logs why the list could not be read', async () => {
+    expect((await confirm(RUN.id)).status).toBe(400);
+    expect(error()).toContain(runningList);
+  });
+
   it("carries the move page's headers, as the list and every answer do, and no page loads a script", async () => {
     const { headers } = await board.send('GET', '/move?item=alpha-1&to=Done');
     host([RUN]);
@@ -217,19 +251,21 @@ describe('the confirm page', () => {
 });
 
 describe('a confirmed stop', () => {
-  it("adds the example's line, leaves the moves alone, and says what comes next", async () => {
+  it("adds the example's line after what is there, leaves the moves alone, and says what comes next", async () => {
     // The shape the host's reader is tested with too (src/cli/resources/running.test.ts).
     const example = fs.readFileSync('.claude/skills/add-playground/resources/stop-request.example.jsonl', 'utf8');
     const { time, id, seat } = JSON.parse(example);
     await move(board, 'alpha-1', 'In review');
     const moves = fs.readFileSync(path.join(exports, 'board', 'moves.jsonl'), 'utf8');
+    const earlier = '{"id":"earlier"}\n';
+    fs.writeFileSync(requestFile(), earlier);
     board.clock.now = Date.parse(time) - 1000;
     host([{ ...TALK, id, seat }]);
     const token = tokenOf((await confirm(id)).body);
     board.clock.now += 1000;
     const { status, body } = await post(ticked(token));
     expect(status).toBe(200);
-    expect(requests()).toBe(example);
+    expect(requests()).toBe(earlier + example);
     expect(body).toContain('<h1>The host was asked at Dec 26, 17:30:00</h1>');
     expect(body).toContain('<a href="/running">');
     expect(body).toContain(
@@ -244,7 +280,7 @@ describe('a confirmed stop', () => {
     const again = await post(ticked(token));
     expect(again.status).toBe(409);
     expect(again.body).toContain('The first tap: the host was asked at Dec 26, 17:30:00.');
-    expect(requests()).toBe(example);
+    expect(requests()).toBe(earlier + example);
     expect(fs.readFileSync(path.join(exports, 'board', 'moves.jsonl'), 'utf8')).toBe(moves);
     expect(fs.readdirSync(path.join(exports, 'board')).sort()).toEqual([
       'confirmed',
@@ -348,6 +384,13 @@ describe('a refused stop', () => {
       spent: true,
       given: () => host([], { written_at: ago(31) }),
       log: 'host not answering',
+      page: 'The host isn&#39;t answering.',
+    },
+    'a list that cannot be read': {
+      status: 503,
+      spent: true,
+      given: () => fs.rmSync(runningList),
+      log: 'running.json: ',
       page: 'The host isn&#39;t answering.',
     },
     'a host that stopped taking requests': {

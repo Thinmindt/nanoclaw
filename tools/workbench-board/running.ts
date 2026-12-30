@@ -152,7 +152,7 @@ export function renderRunning(list: HostList | null, now: number): string {
     "What's running",
     "<h1>What's running</h1>" +
       (state && `<p>${state}</p>`) +
-      (list ? `<p>The list is from ${clock(list.written_at ?? '')}.</p>` : '') +
+      (list?.written_at ? `<p>The list is from ${clock(list.written_at)}.</p>` : '') +
       running.map((entry) => card(entry, taking)).join(''),
   );
 }

@@ -153,7 +153,8 @@ The text is in no log line.
 
 ## Stopping something that is running
 
-`/running` shows the host's list of what is running, `data/running.json`, which the host writes every 5 seconds.
+`/running`, linked from the PM's site with `target="_top"`, shows the host's list of what is running,
+`data/running.json`, which the host writes every 5 seconds.
 Any device that can open the board can read it. A playground run shows its seat, id, start, time limit and device; a
 conversation its seat and the name the host gives it (its room and thread, or its task), or its id when the name is
 empty. Each is working or idle, and has a stop time once a stop has been asked for. Seats and names lose what a title

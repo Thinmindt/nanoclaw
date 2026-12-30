@@ -14,7 +14,7 @@ import { readSiteFile } from './workbench.js';
 export function readHostList(file: string): { list: HostList | null; error?: string } {
   try {
     const list = JSON.parse(readSiteFile(path.dirname(file), [path.basename(file)]).toString('utf8'));
-    if (!Array.isArray(list?.running)) throw new Error('it holds no list');
+    if (!Array.isArray(list.running)) throw new Error('it holds no list');
     return { list };
   } catch (err) {
     return { list: null, error: `${file}: ${err instanceof Error ? err.message : String(err)}` };

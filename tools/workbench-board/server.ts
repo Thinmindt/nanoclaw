@@ -282,8 +282,8 @@ interface Answer {
 
 /** A route whose GET renders a form with a token, and whose POST records what the owner sent. */
 interface FormRoute {
-  /** The page for what the address asks, or what is wrong with it. */
-  show: (query: URLSearchParams) => { page: string } | { problem: string };
+  /** The page for what the address asks, or what is wrong with it; `error` is for the log, when it says more. */
+  show: (query: URLSearchParams) => { page: string } | { problem: string; error?: string };
   /** The most a POST's body may hold, in bytes. */
   bodyCap: number;
   /** `body` is what arrived, cut at the cap when `over`. */
@@ -425,10 +425,10 @@ export function createBoardServer(config: BoardConfig): http.Server {
     if (early) return spent(early);
     if (!form.has('tick')) return spent({ status: 400, reason: 'not ticked', page: 'The box was not ticked.' });
     // Read before the clock, so a list written in between is not from the future.
-    const { list } = readHostList(config.runningList);
+    const { list, error } = readHostList(config.runningList);
     const at = now();
     const refusal = stopRefusal(list, plan.entry, at);
-    if (refusal) return spent(refusal);
+    if (refusal) return spent({ ...refusal, reason: error ?? refusal.reason });
     const { id, kind, seat } = plan.entry;
     try {
       appendStopRequest(config.exports, { time: new Date(at).toISOString(), id, kind, seat, login: config.login });
@@ -473,10 +473,10 @@ export function createBoardServer(config: BoardConfig): http.Server {
       '/running/stop',
       {
         show: (query) => {
-          const { list } = readHostList(config.runningList);
+          const { list, error } = readHostList(config.runningList);
           const found = findStoppable(list, query.get('id') ?? '', now());
           return 'refusal' in found
-            ? { problem: found.refusal.page }
+            ? { problem: found.refusal.page, error }
             : { page: renderStopConfirm(found.entry, stopTokens.issue({ entry: found.entry }, now())) };
         },
         bodyCap: MOVE_BODY_CAP,
@@ -559,7 +559,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
           return respond(500, HTML, form.renderProblem('The board could not read the workbench.'));
         }
         if ('problem' in shown) {
-          error = shown.problem;
+          error = shown.error ?? shown.problem;
           return respond(400, HTML, form.renderProblem(shown.problem));
         }
         return respond(200, HTML, shown.page);
