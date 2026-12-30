@@ -248,7 +248,8 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
       log(`Nothing left to answer in ${normalMessages.length} non-command message(s), skipping query`);
       continue;
     }
-    markProcessing(keep.filter((m) => m.trigger !== 1).map((m) => m.id));
+    const context = keep.filter((m) => m.trigger !== 1);
+    if (context.length > 0) markProcessing(context.map((m) => m.id));
 
     // Format messages: passthrough commands get raw text (only if the
     // provider natively handles slash commands), others get XML.
