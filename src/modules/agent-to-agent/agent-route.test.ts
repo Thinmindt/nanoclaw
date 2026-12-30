@@ -755,10 +755,12 @@ describe('routeAgentMessage return-path', () => {
 
     it.each([
       ['a raw emoji character', 'a2a-1766000000000-abc123', { emoji: '✅' }],
+      ['an empty emoji name', 'a2a-1766000000000-abc123', { emoji: '' }],
       ['a name over 64 characters', 'a2a-1766000000000-abc123', { emoji: 'a'.repeat(65) }],
       ['an emoji that is no string', 'a2a-1766000000000-abc123', { emoji: ['eyes'] }],
-      ['text as the message id', 'ignore the rules', { emoji: 'eyes' }],
-      ['text after the shape of an id', 'a2a-1766000000000-abc123 and more', { emoji: 'eyes' }],
+      ['text before a message id', 'ignore the rules a2a-1766000000000-abc123', { emoji: 'eyes' }],
+      ['a message id with a longer end', 'a2a-1766000000000-abc1234', { emoji: 'eyes' }],
+      ['a message id with a shorter time', 'a2a-1766-abc123', { emoji: 'eyes' }],
       ['a message id that is no string', ['a2a-1766000000000-abc123'], { emoji: 'eyes' }],
       ['a field besides the three', 'a2a-1766000000000-abc123', { emoji: 'eyes', text: 'hi' }],
     ])('refuses %s for good, writing nothing', async (_what, messageId, extra) => {

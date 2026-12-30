@@ -24,7 +24,7 @@ export function isSessionEcho(msg: MessageInRow): boolean {
  * never decides where a reply goes.
  */
 function isReaction(msg: MessageInRow): boolean {
-  return msg.channel_type === 'agent' && parseContent(msg.content)?.operation === 'reaction';
+  return parseContent(msg.content)?.operation === 'reaction';
 }
 
 /**
@@ -295,7 +295,7 @@ function formatReaction(msg: MessageInRow): string {
   const { messageId, emoji } = parseContent(msg.content);
   const to = getSeqByMessageId(messageId) ?? 'unknown';
   const time = formatLocalTime(msg.timestamp, TIMEZONE);
-  return `<reaction${originAttr(msg)} emoji="${escapeXml(emoji)}" to="${to}" time="${escapeXml(time)}"/>`;
+  return `<reaction${originAttr(msg)} emoji="${escapeXml(emoji)}" to="${to}" time="${time}"/>`;
 }
 
 /**

@@ -185,7 +185,7 @@ describe('agent message policies', () => {
 
   it('the card for a held reaction names the emoji', async () => {
     await setMessagePolicy(A, B, 'telegram:dana', now());
-    const content = JSON.stringify({ operation: 'reaction', messageId: 'a2a-1766000000000-abc123', emoji: 'eyes' });
+    const content = JSON.stringify({ operation: 'reaction', messageId: 'msg-1766000000000-abc123', emoji: 'eyes' });
     await routeAgentMessage({ id: 'm-held', platform_id: B, content, in_reply_to: null }, SA);
 
     expect(vi.mocked(requestApproval).mock.calls[0][0].question).toContain('reaction: eyes');

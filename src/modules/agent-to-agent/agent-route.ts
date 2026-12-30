@@ -241,7 +241,6 @@ export async function routeAgentMessage(
   if (decision.effect === 'deny') {
     throw new GuardDenyError(decision.reason);
   }
-  parseReaction(msg.content); // Throws on a malformed one, before it is counted or put on a card.
 
   // The approved replay of a held send carries the grant; the send was counted
   // when it was held. A delivered send is counted once delivered, so a throw
