@@ -79,7 +79,7 @@ describe('the list page', () => {
       { ...TALK, state: 'idle', stop_at: STOP_AT },
     ]);
     const page = await list();
-    expect(page).toContain('<p>The list is from Dec 20, 08:59:59.</p>');
+    expect(page).toContain("<h1>What's running</h1><p>The list is from Dec 20, 08:59:59.</p>");
     const run =
       '<h2>Architect</h2><p class="id">playground run couplets-a40e</p>' +
       '<p>Started Dec 20, 08:50:00, limit 900 s, GPU</p>';

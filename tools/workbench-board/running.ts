@@ -176,7 +176,7 @@ export function renderStopConfirm(entry: Entry, token: string): string {
       "<p>If it finishes on its own in those 5 minutes, or isn't working when the time comes, nothing is stopped. " +
       'That is a normal ending.</p>' +
       '<form method="post" action="/running/stop">' +
-      `<input type="hidden" name="token" value="${escapeHtml(token)}">` +
+      `<input type="hidden" name="token" value="${token}">` +
       '<input class="tick" type="checkbox" id="tick" name="tick" autocomplete="off">' +
       '<label for="tick">This is the one I want to stop</label>' +
       `<button class="confirm" type="submit">Stop it in 5 minutes</button></form>${TO_LIST}`,

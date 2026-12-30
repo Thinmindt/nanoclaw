@@ -19,7 +19,7 @@ const ONE_FILE: Record<string, string[]> = {
 /** The modules `text` loads that `file` may not. A type import loads nothing. */
 function notAllowed(file: string, text: string): string[] {
   const code = text.replace(/^import type [^;]*;/gm, '');
-  return [...code.matchAll(/\bfrom\s*['"]([^'"]+)['"]|\bimport\s*\(?\s*['"`]([^'"`]+)['"`]/g)]
+  return [...code.matchAll(/from\s*['"]([^'"]+)['"]|import\(?\s*['"`]([^'"`]+)['"`]/g)]
     .map(([, from, called]) => (from ?? called).replace(/^node:/, ''))
     .filter((name) => !name.startsWith('./') && ![...ANY_FILE, ...(ONE_FILE[file] ?? [])].includes(name));
 }
@@ -28,16 +28,17 @@ it("the board's files import only what they are allowed, so none reaches the hos
   const files = fs
     .readdirSync(import.meta.dirname)
     .filter((name) => /\.[jt]s$/.test(name) && !name.endsWith('.test.ts') && name !== 'harness.ts');
-  expect(files).toContain('server.ts');
+  expect(files).toEqual(expect.arrayContaining(['server.ts', 'plant-taps.js']));
   for (const file of files) {
     expect(notAllowed(file, fs.readFileSync(path.join(import.meta.dirname, file), 'utf8')), file).toEqual([]);
   }
 });
 
 it('a planted import is seen', () => {
-  expect(notAllowed('running.ts', "import http from 'node:http';")).toEqual(['http']);
+  expect(notAllowed('running.ts', 'import http from "node:http";')).toEqual(['http']);
   expect(notAllowed('server.ts', "import {\n  connect,\n} from 'net';")).toEqual(['net']);
-  expect(notAllowed('server.ts', "await import('node:child_process');")).toEqual(['child_process']);
+  expect(notAllowed('server.ts', 'await import(\n  `node:child_process`\n);')).toEqual(['child_process']);
   expect(notAllowed('main.ts', "import '../../src/cli/socket-client.js';")).toEqual(['../../src/cli/socket-client.js']);
+  expect(notAllowed('main.ts', 'import "net";')).toEqual(['net']);
   expect(notAllowed('move.ts', "import type http from 'node:http';")).toEqual([]);
 });
