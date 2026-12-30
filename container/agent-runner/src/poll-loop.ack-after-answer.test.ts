@@ -134,6 +134,25 @@ it('acks each turn at its own result and leaves turns the provider abandoned bef
   ]);
 });
 
+it('gives a context row to the turn it opens with, and not again to a follow-up', async () => {
+  getInboundDb().exec(
+    `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
+     VALUES ('context', 'chat', '2026-12-21T17:14:00.000Z', 'pending', 0, '{"text":"overheard"}')`,
+  );
+  let followUp = '';
+  await runLoop(
+    async function* (pushes) {
+      insertMessage('request-b');
+      await waitFor(() => pushes.length === 1);
+      followUp = pushes[0];
+      yield { type: 'result', text: '' };
+    },
+    () => followUp !== '',
+  );
+  expect(followUp).toContain('request-b');
+  expect(followUp).not.toContain('overheard');
+});
+
 it('leaves a rate-limited turn that sent nothing claimed, and logs it', async () => {
   const logged = await leftClaimedLines(() =>
     runLoop(async function* () {

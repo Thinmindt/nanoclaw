@@ -52,6 +52,7 @@ function insertRow(
 }
 
 const ARCHITECT = { channelType: 'agent', platformId: 'ag-architect' };
+const CHANNEL = { channelType: 'discord', platformId: 'chan-1' };
 
 function insertReaction(messageId: string): void {
   insertRow('a2a-reaction', 900, {
@@ -94,11 +95,20 @@ describe('the line for a reaction', () => {
     insertReaction('msg-held');
     expect(rendered()).toBe(line('unknown'));
   });
+
+  it('says unknown when the sent message is gone with a reset outbound.db', () => {
+    getInboundDb()
+      .prepare(
+        `INSERT INTO delivered (message_out_id, platform_message_id, status, delivered_at)
+         VALUES ('msg-gone', 'a2a-sent', 'delivered', ?)`,
+      )
+      .run(AT);
+    insertReaction('a2a-sent');
+    expect(rendered()).toBe(line('unknown'));
+  });
 });
 
 describe('reply routing', () => {
-  const CHANNEL = { channelType: 'discord', platformId: 'chan-1' };
-
   it('answers the channel message that woke a batch opened by a reaction', () => {
     insertReaction('a2a-sent');
     insertRow('m1', 902, { ...CHANNEL, content: { sender: 'Alice', text: 'hi' } });
@@ -112,16 +122,46 @@ describe('reply routing', () => {
   });
 });
 
-it('starts no turn on its own', async () => {
-  insertReaction('a2a-sent');
-  let turns = 0;
-  const provider = new MockProvider({}, () => `${++turns}`);
-  const signal = AbortSignal.timeout(300);
+describe('a batch with only a reaction left to answer', () => {
+  const gatedTask = (id: string, seq: number) =>
+    insertRow(id, seq, {
+      ...CHANNEL,
+      kind: 'task',
+      content: { prompt: 'digest', script: `echo '{"wakeAgent":false}'` },
+    });
 
-  await runPollLoop({ provider, providerName: 'mock', cwd: '/tmp', signal });
+  it.each([
+    ['nothing came with it', () => {}],
+    ['the task beside it was called off by its script', () => gatedTask('t1', 902)],
+    ['the message beside it was /clear', () => insertRow('m1', 902, { ...CHANNEL, content: { text: '/clear' } })],
+  ])('starts no turn and keeps the reaction: %s', async (_what, insertOther) => {
+    insertReaction('a2a-sent');
+    insertOther();
+    let turns = 0;
+    const provider = new MockProvider({}, () => `${++turns}`);
 
-  expect(turns).toBe(0);
-  expect(getPendingMessages().map((m) => m.id)).toEqual(['a2a-reaction']);
+    await runPollLoop({ provider, providerName: 'mock', cwd: '/tmp', signal: AbortSignal.timeout(1000) });
+
+    expect(turns).toBe(0);
+    expect(getPendingMessages().map((m) => m.id)).toEqual(['a2a-reaction']);
+  });
+
+  it('starts no second turn when it comes with a called-off task after an answer', async () => {
+    insertRow('m1', 800, { ...CHANNEL, content: { sender: 'Alice', text: 'hi' } });
+    let turns = 0;
+    const provider = new MockProvider({}, () => {
+      if (++turns === 1) {
+        insertReaction('a2a-sent');
+        gatedTask('t1', 902);
+      }
+      return '<message to="architect">ok</message>';
+    });
+
+    await runPollLoop({ provider, providerName: 'mock', cwd: '/tmp', signal: AbortSignal.timeout(2000) });
+
+    expect(turns).toBe(1);
+    expect(getPendingMessages().map((m) => m.id)).toEqual(['a2a-reaction']);
+  });
 });
 
 it.each([
