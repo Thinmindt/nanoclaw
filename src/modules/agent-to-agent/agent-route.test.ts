@@ -741,16 +741,14 @@ describe('routeAgentMessage return-path', () => {
       const [message] = readInbound(A, S2.id);
       expect(message).toMatchObject({ id: textId, trigger: 1 });
 
-      await react(SB, A, message.id);
+      // JSON.parse keeps the last of two fields with one name; the first must not be stored.
+      const reaction = JSON.stringify({ operation: 'reaction', messageId: message.id, emoji: 'white_check_mark' });
+      const content = reaction.replace('{', '{"emoji":"any free text",');
+      await routeAgentMessage({ id: 'msg-reaction', platform_id: A, content, in_reply_to: null }, SB);
 
       expect(wakeContainer).toHaveBeenCalledTimes(1);
       const [, row] = readInbound(A, S2.id);
-      expect(row).toMatchObject({ platform_id: B, channel_type: 'agent', trigger: 0 });
-      expect(JSON.parse(row.content)).toEqual({
-        operation: 'reaction',
-        messageId: message.id,
-        emoji: 'white_check_mark',
-      });
+      expect(row).toMatchObject({ platform_id: B, channel_type: 'agent', content: reaction, trigger: 0 });
     });
 
     it.each([

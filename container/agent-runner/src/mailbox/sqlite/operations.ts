@@ -206,8 +206,11 @@ export function sqliteGetSeqByMessageId(id: string): number | null {
   }));
   if (known.received) return known.received.seq;
   if (!known.sent) return null;
-  const sent = getOutboundDb().prepare('SELECT seq FROM messages_out WHERE id = ?').get(known.sent.message_out_id);
-  return (sent as { seq: number }).seq;
+  // The two files are reset apart, so a delivered message can be gone from this one.
+  const sent = getOutboundDb().prepare('SELECT seq FROM messages_out WHERE id = ?').get(known.sent.message_out_id) as {
+    seq: number;
+  } | null;
+  return sent?.seq ?? null;
 }
 
 export function sqliteGetDeliveryStatus(messageOutId: string): 'delivered' | 'failed' | null {

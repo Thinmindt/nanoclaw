@@ -418,8 +418,8 @@ async function performAgentRoute(
   const { sanitizeA2aContent } = await import('../a2a-gate/index.js');
   msg = { ...msg, content: await sanitizeA2aContent(session.agent_group_id, msg.content) };
   const reaction = parseReaction(msg.content);
-  // It answers the message it is on, so it goes to the session that wrote that one.
-  if (reaction) msg = { ...msg, in_reply_to: reaction.messageId };
+  // Stored as its checked fields. It answers the message it is on, so it goes to the session that wrote that one.
+  if (reaction) msg = { ...msg, content: JSON.stringify(reaction), in_reply_to: reaction.messageId };
 
   // A chat delete can remove the target session while the write is landing, which
   // leaves the message in an inbox nothing reads; route it once more if so.
