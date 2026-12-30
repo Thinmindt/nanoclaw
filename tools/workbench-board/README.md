@@ -1,7 +1,8 @@
 # Workbench board
 
 The Project Manager's board for the owner's phone and desk. The PM writes the board itself, as a static
-site; this server shows it and records the card moves and the notes the owner sends. It also serves the plant
+site; this server shows it and records the card moves and the notes the owner sends. It also lists what the
+host has running, and passes on the owner's requests to stop one entry. And it serves the plant
 page, which another agent writes the same way, and records its taps. It listens on `127.0.0.1:8792`
 only and is reached through Tailscale Serve on Windows, tailnet only. The same program serves
 [Particle Life](#particle-life) on a second port, `127.0.0.1:8793`; the rest of this page is about the first.
@@ -14,21 +15,24 @@ only and is reached through Tailscale Serve on Windows, tailnet only. The same p
 | `POST /move` | Records the move that page showed. |
 | `GET /note?on=<id>` | The note page: one ticket's title and a box to write in, rendered by the host. |
 | `POST /note` | Records the note. |
+| `GET /running` | What the host has running, and when that list was written. |
+| `GET /running/stop?id=<id>` | The confirm page for stopping one entry of that list. |
+| `POST /running/stop` | Asks the host to stop the entry that page showed. |
 | `GET /plants` | Sends the browser to `/plants/site/index.html`, or to `/plants/log` when that file cannot be served. |
 | `GET /plants/site/<path>` | The bytes of `agent-share/plants/site/<path>`, the plant page its author lays out. |
 | `GET /plants/log` | The board's own plant page: a card per plant, and buttons. |
 | `POST /plants/tap` | Records a tap from either plant page. |
 | `GET /plant-taps.js` | The script both plant pages load: it posts the taps. |
-| `GET /board.css` | The stylesheet of the shell, the confirm and note pages, and `/plants/log`. |
+| `GET /board.css` | The stylesheet of the shell, the confirm and note pages, `/running` and `/plants/log`. |
 
 Any other path is 404. `/site/<path>` and `/plants/site/<path>` serve files and answer 405 to anything but GET.
-`/move` and `/note` answer 405 to anything but GET and POST. A POST to any other path meets the plant tap's checks
+`/move`, `/note` and `/running/stop` answer 405 to anything but GET and POST. A POST to any other path meets the plant tap's checks
 first, so it can get 403, 415, 411 or 413 before the 404. OPTIONS is 405 everywhere. Every request is answered for the one Host
 `BOARD_HOST` only (421 otherwise). Every answer the board writes, its 400 to a request Node cannot parse
 included, carries `nosniff` and `no-store`. The few answers Node writes by itself, such as a 417 to an
 unknown `Expect` header, carry neither. No response sets a cookie, and each request logs one JSON line from
 its headers (with `Sec-Fetch-Site` and `Sec-Fetch-User`), never its body. The line holds an `error` when the
-confirm page, a move, the note page or a note is refused, a file of either site cannot be read or a plant page
+confirm page, a move, the note page, a note or a stop is refused, a file of either site cannot be read or a plant page
 fails its link check (`/plants` then opens `/plants/log`, and the line says why), or the board cannot read or write what it
 needs; a refused plant tap (a missing `inbox.jsonl` included, answered 409), a wrong Host or method, and an
 unknown path log none. It holds `request aborted` when the client leaves before the answer.
@@ -147,6 +151,57 @@ A ticket that changed while the owner was writing is no fault. A note that passe
 passed over, and after a last line cut short the next note starts a line of its own; neither stops a move.
 The text is in no log line.
 
+## Stopping something that is running
+
+`/running` shows the host's list of what is running, `data/running.json`, which the host writes every 5 seconds.
+Any device that can open the board can read it. A playground run shows its seat, id, start, time limit and device; a
+conversation its seat and the name the host gives it (its room and thread, or its task), or its id when the name is
+empty. Each is working or idle, and has a stop time once a stop has been asked for. Seats and names lose what a title
+loses. The list, the confirm page and its answers have the move page's headers, so none loads a script, and the list
+does not refresh itself.
+
+A time is fresh when it is 0 to 30 seconds old. The list holds two: when the host wrote it, and when the host last
+looked for stop requests. The first row that fits decides:
+
+| The list | The last look | The page |
+|----------|---------------|----------|
+| Missing, a link, over 2 MiB, or not a list | any | "The host isn't answering", no entries; the log line says why |
+| Not fresh | any | "The host isn't answering", the list's time, the old entries, no Stop link |
+| Fresh, nothing on it | any | "Nothing running", the list's time |
+| Fresh | not fresh | The entries, "The host isn't taking stop requests", no Stop link |
+| Fresh | fresh | The entries, with a Stop link on each that is working and has no stop time |
+
+The link opens a confirm page that names the entry and says what a stop does. It has the move page's box, button and
+page-load rule, and opens only for an entry that would have a link; otherwise it gives the reason and has no button.
+Its token holds the entry as shown and is good on `/running/stop` only, for 10 minutes, once; the server holds 16 of
+them apart from the moves' and the notes'. A POST is checked in this order, and the first fault answers:
+
+| Fault | Token |
+|-------|-------|
+| Its body is over 4 KiB | not spent |
+| `Sec-Fetch-Site`, `Sec-Fetch-User`, `Origin` or `Tailscale-User-Login` is wrong, as for a move | not spent |
+| Its token is missing or unknown | none to spend |
+| Its token was already used: the page says what the first tap did | already spent |
+| Its token is older than 10 minutes | spent |
+| It comes less than 1 s after the page was rendered | spent |
+| The box was not ticked | spent |
+| The list or the last look, read again now, is not fresh | spent |
+| The entry is not on the list, has a stop time, or is idle | spent |
+| Its kind, seat, start or name is not what the page showed | spent |
+| The line cannot be written | spent |
+
+A stop that passes adds one line to `board/stop-requests.jsonl` under `BOARD_EXPORTS`:
+
+```
+{"time":"2026-12-30T17:30:01.000Z","id":"<the entry's id>","kind":"playground run","seat":"<seat>","login":"<login>"}
+```
+
+There is no daily cap. The host reads that file every 5 seconds, warns the entry and stops it 5 minutes later; a
+taken request shows on `/running` as a stop time. The board asks and never learns more than the list says: it does
+not open the host's command socket or run `ncl`. The host's half, and what a stop does, are in the `add-playground`
+skill (`.claude/skills/add-playground/SKILL.md`, "What is running, and stopping one entry"). The host takes requests
+only when its `RUNNING_STOP_REQUESTS` names this same file; a mistyped path looks like no requests at all.
+
 ## The plant page
 
 `/plants` opens the plant page its author lays out, `agent-share/plants/site/index.html`, with no frame. When that
@@ -244,8 +299,9 @@ the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one 
 the table above, for a plant in today's `status.json`.
 The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
 
-The board writes in two places only: `board/` under `BOARD_EXPORTS`, and its append to the plants'
-`inbox.jsonl`. It never writes in the workbench, sends no message and makes no outbound call.
+The board writes in two places only: `board/` under `BOARD_EXPORTS`, for the moves, the notes and the stop requests,
+and its append to the plants' `inbox.jsonl`. It never writes in the workbench or the host's `data/`, sends no message
+and makes no outbound call.
 
 ## Particle Life
 
@@ -307,6 +363,8 @@ after it stops by itself, however often that happens.
 | `board.ts` | The workbench states, and an item file's state and title. Pure. |
 | `move.ts` | The `/move` decisions: the confirm page, the tokens, the checks on the request, the line. Pure but for the hash and the token's random bytes. |
 | `note.ts` | The `/note` decisions: the note page, what a note keeps, the line. Pure. |
+| `running.ts` | The `/running` decisions: what the list shows, which entry may be stopped, the pages' words. Pure. |
+| `host-files.ts` | Reads the host's list through `workbench.ts`, and appends stop requests in `board/` through `src/anchored-dir.ts`. |
 | `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id, and either site's files, through `src/anchored-dir.ts`: no symlink is followed below the workbench or the plants' anchor. |
 | `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
@@ -326,9 +384,10 @@ after it stops by itself, however often that happens.
 ```
 BOARD_HOST=<tailnet name>:<Serve's HTTPS port>
 BOARD_WORKBENCH=/home/<user>/workbench
-BOARD_LOGIN=<the owner's Tailscale login, the only one a move, a note or a tap is taken from>
+BOARD_LOGIN=<the owner's Tailscale login, the only one a move, a note, a stop or a tap is taken from>
 BOARD_PLANTS_ANCHOR=/home/<user>
 BOARD_EXPORTS=/home/<user>/exports
+BOARD_RUNNING_LIST=/home/<user>/nanoclaw/data/running.json
 BOARD_PARTICLE_LIFE_HOST=<tailnet name>:<Particle Life's own Serve HTTPS port>
 BOARD_PARTICLE_LIFE_EXPORTS=/home/<user>/particle-life
 BOARD_PARTICLE_LIFE_REPO=<the Particle Life repository, read by export-particle-life.sh only>
@@ -336,7 +395,9 @@ BOARD_PARTICLE_LIFE_REPO=<the Particle Life repository, read by export-particle-
 
 `BOARD_PLANTS_ANCHOR` is a folder no seat can write that holds `agent-share/`; the plant page opens
 `agent-share/plants/` below it. `BOARD_EXPORTS` is an existing folder no seat can write; the server creates
-`board/` in it on the first move or note (and `board/confirmed/` on the first move), and refuses both if the folder is missing. `BOARD_PARTICLE_LIFE_EXPORTS` is an existing folder that is mounted in no
+`board/` in it on the first move, note or stop (and `board/confirmed/` on the first move), and refuses all three if the
+folder is missing. `BOARD_RUNNING_LIST` is the list the host writes; its folder may be a link, the file may not.
+`BOARD_PARTICLE_LIFE_EXPORTS` is an existing folder that is mounted in no
 agent's container. The server does not start without every setting but the last.
 
 `BOARD_HOST` is the one Host header the board answers; every other gets 421. Browsers drop the port

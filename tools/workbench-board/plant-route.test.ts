@@ -80,6 +80,7 @@ async function request(
     exports: anchor,
     login: LOGIN,
     plantsAnchor: anchor,
+    runningList: '/none',
     log: (line) => logged.push(line),
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

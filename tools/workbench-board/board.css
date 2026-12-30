@@ -13,7 +13,7 @@ body {
   border: 0;
 }
 
-/* The confirm page and the note page, their answers and refusals. */
+/* The confirm pages, the note page and the list of what is running, their answers and refusals. */
 .move {
   max-width: 32rem;
   margin: 0 auto;
@@ -37,6 +37,24 @@ body {
 
 .move .id {
   color: #6b6b66;
+  overflow-wrap: anywhere;
+}
+
+/* One entry of the list, and the same facts on its confirm page. */
+.move h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.move h2 ~ .id,
+.move .card p {
+  margin: 0 0 4px;
+}
+
+.move .stop {
+  display: inline-block;
+  padding: 8px 16px 8px 0;
 }
 
 .move .tick {

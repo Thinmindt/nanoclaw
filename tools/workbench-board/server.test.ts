@@ -85,6 +85,7 @@ describe('workbench board server', () => {
       BOARD_LOGIN: LOGIN,
       BOARD_PLANTS_ANCHOR: '/home/user',
       BOARD_EXPORTS: '/home/user/exports',
+      BOARD_RUNNING_LIST: '/home/user/data/running.json',
       BOARD_PARTICLE_LIFE_HOST: PARTICLE_LIFE_HOST,
       BOARD_PARTICLE_LIFE_EXPORTS: '/home/user/particle-life',
     };
@@ -94,6 +95,7 @@ describe('workbench board server', () => {
       login: LOGIN,
       plantsAnchor: '/home/user',
       exports: '/home/user/exports',
+      runningList: '/home/user/data/running.json',
       particleLife: { host: PARTICLE_LIFE_HOST, exports: '/home/user/particle-life' },
     });
     for (const name of Object.keys(env)) {
@@ -103,7 +105,13 @@ describe('workbench board server', () => {
 
   it('refuses any other Host on every route, the bare name without the port included', async () => {
     const paths = ['/', '/site/index.html', '/plants', '/plants/site/index.html', '/plants/log'];
-    for (const rawPath of [...paths, '/move?item=alpha-1&to=Done', '/note?on=alpha-1']) {
+    for (const rawPath of [
+      ...paths,
+      '/move?item=alpha-1&to=Done',
+      '/note?on=alpha-1',
+      '/running',
+      '/running/stop?id=x',
+    ]) {
       for (const host of ['board.example.ts.net', '127.0.0.1:8792', 'evil.example:8444']) {
         expect((await board.send('GET', rawPath, { host })).status, `${host} ${rawPath}`).toBe(421);
       }
@@ -120,9 +128,9 @@ describe('workbench board server', () => {
     expect(css.headers['content-type']).toBe('text/css; charset=utf-8');
   });
 
-  it('takes a POST on /move, /note and /plants/tap only', async () => {
+  it('takes a POST on /move, /note, /running/stop and /plants/tap only', async () => {
     const json = { ...TAP, 'content-type': 'application/json', 'content-length': '2' };
-    const expected = { '/': 404, '/site/index.html': 405, '/board.css': 404, '/nothing': 404 };
+    const expected = { '/': 404, '/site/index.html': 405, '/board.css': 404, '/running': 404, '/nothing': 404 };
     for (const [rawPath, status] of Object.entries(expected)) {
       expect((await board.send('POST', rawPath, json, '{}')).status, rawPath).toBe(status);
     }
@@ -243,14 +251,19 @@ describe('workbench board server', () => {
     expect(line.clientError).toBe('HPE_INVALID_METHOD');
   });
 
-  it('writes nothing in the workbench, only board/ in the exports and the plant inbox, over every route', async () => {
+  it("writes nothing in the workbench or the host's folder, only board/ in the exports and the plant inbox, over every route", async () => {
     write(path.join(workbench, 'projects', 'beta', 'items', 'beta-2.md'), item('ToDo', 'Another'));
     const anchor = path.join(root, 'anchor');
     const plants = path.join(anchor, 'agent-share', 'plants');
     write(path.join(plants, 'status.json'), JSON.stringify({ plants: { pothos: { name: 'Pothos' } }, chores: {} }));
     write(path.join(plants, 'inbox.jsonl'), '');
+    const data = path.join(root, 'data');
+    const runningList = path.join(data, 'running.json');
+    const run = { id: 'run-1', kind: 'playground run', seat: 'Seat', state: 'working', device: 'CPU' };
+    const times = { written_at: '2026-12-20T17:00:00Z', requests_read_at: '2026-12-20T17:00:00Z' };
+    write(runningList, JSON.stringify({ ...times, running: [{ ...run, started_at: times.written_at }] }));
     await board.close();
-    board = await startBoard({ workbench, exports, plantsAnchor: anchor });
+    board = await startBoard({ workbench, exports, plantsAnchor: anchor, runningList });
     const snapshot = (dir: string) =>
       fs
         .readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -260,7 +273,7 @@ describe('workbench board server', () => {
           return `${file} ${stat.mode} ${stat.size} ${stat.mtimeMs}`;
         })
         .sort();
-    const before = snapshot(workbench);
+    const before = [snapshot(workbench), snapshot(data)];
     for (const rawPath of [
       '/',
       '/site/index.html',
@@ -268,12 +281,16 @@ describe('workbench board server', () => {
       '/plants',
       '/plants/log',
       '/move?item=beta-2&to=Done',
+      '/running',
     ]) {
       await board.send('GET', rawPath);
     }
     expect((await move(board, 'alpha-1', 'In review')).status).toBe(200);
     const token = tokenOf((await board.send('GET', '/note?on=alpha-1')).body);
     expect((await board.send('POST', '/note', TAP, `token=${token}&text=hello`)).status).toBe(200);
+    const stop = tokenOf((await board.send('GET', '/running/stop?id=run-1')).body);
+    board.clock.now += 1000;
+    expect((await board.send('POST', '/running/stop', TAP, ticked(stop))).status).toBe(200);
     const plantTap = await board.send(
       'POST',
       '/plants/tap',
@@ -281,7 +298,7 @@ describe('workbench board server', () => {
       '{"plant":"pothos","type":"water"}',
     );
     expect(plantTap.status).toBe(200);
-    expect(snapshot(workbench)).toEqual(before);
+    expect([snapshot(workbench), snapshot(data)]).toEqual(before);
     expect(fs.readdirSync(exports)).toEqual(['board']);
     expect(fs.readdirSync(plants).sort()).toEqual(['inbox.jsonl', 'status.json']);
     expect(fs.readFileSync(path.join(plants, 'inbox.jsonl'), 'utf8').split('\n').filter(Boolean)).toHaveLength(1);

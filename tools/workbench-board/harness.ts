@@ -82,6 +82,7 @@ export async function startBoard(
     host: HOST,
     login: LOGIN,
     plantsAnchor: config.workbench,
+    runningList: path.join(config.workbench, 'running.json'),
     log: (line) => log.push(line),
     now: () => clock.now,
     ...config,
