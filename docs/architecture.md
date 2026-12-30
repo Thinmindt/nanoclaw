@@ -891,7 +891,7 @@ All IO goes through the session DB. No stdin, no stdout markers, no IPC files.
 ### Poll Loop
 
 1. Query `inbound.db` (read-only) for `messages_in WHERE status = 'pending' AND kind != 'system' AND (process_after IS NULL OR process_after <= now())`, skipping any id already in `processing_ack`
-2. If rows found: upsert `processing_ack` rows with `status = 'processing'` in `outbound.db` (the container can't write `messages_in`)
+2. If rows found: upsert `processing_ack` rows with `status = 'processing'` in `outbound.db` (the container can't write `messages_in`). Rows stored without a wake (`trigger = 0`) are claimed only once the batch still holds a row that wakes the agent; until then they stay pending
 3. Batch messages into a single prompt (strip routing fields, format by kind)
 4. Push into the provider's input stream
 5. Process agent output → write `messages_out` rows

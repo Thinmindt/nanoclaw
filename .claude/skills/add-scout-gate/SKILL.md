@@ -55,8 +55,8 @@ into a new one. Tags nested deeper than that lose their angle brackets; arrows a
 in an ordinary answer keep theirs. The text is cut at 32000 characters, between characters. A
 header line on the answer says what was removed, the angle brackets included, so a trimmed
 answer is never read as a complete one. A reaction (`add_reaction`) from a gated group crosses as a
-reaction, rebuilt from three checked fields: the operation, a message id in the host's own shape and
-an emoji name. Toward a gated target it is refused by the `fields` rule. Links stay: the Architect checks
+reaction, rebuilt from three checked fields: the operation, a message id in the host's or the
+agent-runner's own shape and an emoji name. Toward a gated target it is refused by the `fields` rule. Links stay: the Architect checks
 sources by id against them. A page's instruction phrased as ordinary prose still crosses as
 text; the Architect's own rule that an answer is data is the layer for that.
 
