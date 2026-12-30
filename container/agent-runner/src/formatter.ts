@@ -1,5 +1,6 @@
 import { findByRouting } from './destinations.js';
 import type { MessageInRow } from './db/messages-in.js';
+import { getSeqByMessageId } from './db/messages-out.js';
 import { TIMEZONE, formatLocalTime, formatLocalStamp } from './timezone.js';
 import './providers/index.js';
 import './provider-contracts/index.js';
@@ -16,6 +17,14 @@ export const SESSION_ECHO_CHANNEL = 'session-echo';
 
 export function isSessionEcho(msg: MessageInRow): boolean {
   return msg.channel_type === SESSION_ECHO_CHANNEL;
+}
+
+/**
+ * Another agent's reaction to a message between the two, written by the host without a wake. Like an echo row it
+ * never decides where a reply goes.
+ */
+function isReaction(msg: MessageInRow): boolean {
+  return msg.channel_type === 'agent' && parseContent(msg.content)?.operation === 'reaction';
 }
 
 /**
@@ -168,27 +177,29 @@ export interface RoutingContext {
 
 /**
  * Extract routing context from a batch of messages.
- * Uses the first non-echo message's routing fields — a cross-session echo
+ * Uses the first real message's routing fields — a cross-session echo
  * row must never decide where the reply goes (its routing is NULL by
- * contract, but even a malformed row with routing set is skipped). Falls
- * back to the plain first row if the batch is somehow all echo (shouldn't
- * happen — echo rows never trigger). A batch that opens with a failure
- * notice routes by its first real waking message instead, so a failure
- * answers the requester, not the agent that failed.
+ * contract, but even a malformed row with routing set is skipped), nor may
+ * another agent's reaction. Falls back to the plain first row if the batch is
+ * somehow all echo and reactions (shouldn't happen — neither ever triggers).
+ * A batch that opens with a failure notice routes by its first real waking
+ * message instead, so a failure answers the requester, not the agent that
+ * failed.
  */
 export function extractRouting(messages: MessageInRow[]): RoutingContext {
-  const nonEcho = messages.filter((m) => !isSessionEcho(m));
-  const waking = nonEcho.filter((m) => m.trigger !== 0);
-  const preferred = nonEcho[0] && isFailureNotice(nonEcho[0]) ? waking.find((m) => !isFailureNotice(m)) : undefined;
-  const first = preferred ?? nonEcho[0] ?? messages[0];
+  const isAmbient = (m: MessageInRow) => isSessionEcho(m) || isReaction(m);
+  const real = messages.filter((m) => !isAmbient(m));
+  const waking = real.filter((m) => m.trigger !== 0);
+  const preferred = real[0] && isFailureNotice(real[0]) ? waking.find((m) => !isFailureNotice(m)) : undefined;
+  const first = preferred ?? real[0] ?? messages[0];
   return {
     platformId: first?.platform_id ?? null,
     channelType: first?.channel_type ?? null,
     threadId: first?.thread_id ?? null,
     inReplyTo: first?.id ?? null,
-    // Echo rows riding along with a task must not disable one-door delivery:
-    // taskRun as long as at least one task row and no non-task/non-echo row.
-    taskRun: messages.some((m) => m.kind === 'task') && messages.every((m) => m.kind === 'task' || isSessionEcho(m)),
+    // Ambient rows riding along with a task must not disable one-door delivery:
+    // taskRun as long as at least one task row and no other real row.
+    taskRun: messages.some((m) => m.kind === 'task') && messages.every((m) => m.kind === 'task' || isAmbient(m)),
     // Accumulated trigger=0 context rides along but did not wake the turn.
     failureNoticeWake: waking.length > 0 && waking.every(isFailureNotice),
   };
@@ -262,6 +273,7 @@ export function senderName(name: string): string {
 
 function formatSingleChat(msg: MessageInRow): string {
   if (isSessionEcho(msg)) return formatEchoMessage(msg);
+  if (isReaction(msg)) return formatReaction(msg);
   const content = parseContent(msg.content);
   const sender = senderName(content.sender || content.author?.fullName || content.author?.userName || 'Unknown');
   const time = formatLocalTime(msg.timestamp, TIMEZONE);
@@ -276,6 +288,14 @@ function formatSingleChat(msg: MessageInRow): string {
   const fromAttr = originAttr(msg);
 
   return `<message${idAttr}${fromAttr} sender="${escapeXml(sender)}" time="${escapeXml(time)}"${replyAttr}>${replyPrefix}${escapeXml(text)}${linksSuffix}${attachmentsSuffix}${appContextSuffix}</message>`;
+}
+
+/** One line with no id of its own: nothing to answer. `to` is this agent's number for the message reacted to. */
+function formatReaction(msg: MessageInRow): string {
+  const { messageId, emoji } = parseContent(msg.content);
+  const to = getSeqByMessageId(messageId) ?? 'unknown';
+  const time = formatLocalTime(msg.timestamp, TIMEZONE);
+  return `<reaction${originAttr(msg)} emoji="${escapeXml(emoji)}" to="${to}" time="${escapeXml(time)}"/>`;
 }
 
 /**

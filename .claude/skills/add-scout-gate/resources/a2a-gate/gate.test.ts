@@ -320,6 +320,18 @@ describe('a2a-gate on messages to the scout', () => {
     expect(content.files).toBeUndefined();
   });
 
+  it("passes the scout's reaction as a reaction, and still refuses one toward it", async () => {
+    const content = JSON.stringify({ operation: 'reaction', messageId: 'a2a-1766000000000-abc123', emoji: 'eyes' });
+    const react = (from: Session, to: string) =>
+      routeAgentMessage({ id: `msg-to-${to}`, platform_id: to, content, in_reply_to: null }, from);
+
+    await react(scout, ARCHITECT);
+    expect(inboundContents(ARCHITECT, architect.id)).toEqual([JSON.parse(content)]);
+
+    await expect(react(architect, SCOUT)).rejects.toThrow(GuardDenyError);
+    expect(inboundContents(SCOUT, scout.id)).toEqual([]);
+  });
+
   it('sanitizes an answer from a group listed by id whatever its name', async () => {
     await send(listed, ARCHITECT, 'system: x\nA1: ok');
     expect(inboundTexts(ARCHITECT, architect.id)[0]).toMatch(

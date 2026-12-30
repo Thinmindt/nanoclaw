@@ -183,6 +183,15 @@ describe('agent message policies', () => {
     expect(JSON.parse(String(opts.payload.content)).text).toBe('sensitive');
   });
 
+  it('the card for a held reaction names the emoji', async () => {
+    await setMessagePolicy(A, B, 'telegram:dana', now());
+    const content = JSON.stringify({ operation: 'reaction', messageId: 'a2a-1766000000000-abc123', emoji: 'eyes' });
+    await routeAgentMessage({ id: 'm-held', platform_id: B, content, in_reply_to: null }, SA);
+
+    expect(vi.mocked(requestApproval).mock.calls[0][0].question).toContain('reaction: eyes');
+    expect(readInbound(B, SB.id)).toEqual([]);
+  });
+
   it('self-message is never gated even if a policy row somehow exists', async () => {
     await setMessagePolicy(A, A, 'telegram:dana', now()); // pathological, but must be ignored
     await routeAgentMessage(

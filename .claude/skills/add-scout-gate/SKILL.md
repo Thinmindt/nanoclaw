@@ -54,7 +54,9 @@ reduction repeats, up to eight more passes, because removing a tag can join what
 into a new one. Tags nested deeper than that lose their angle brackets; arrows and comparisons
 in an ordinary answer keep theirs. The text is cut at 32000 characters, between characters. A
 header line on the answer says what was removed, the angle brackets included, so a trimmed
-answer is never read as a complete one. Links stay: the Architect checks
+answer is never read as a complete one. A reaction (`add_reaction`) from a gated group crosses as a
+reaction, rebuilt from three checked fields: the operation, a message id in the host's own shape and
+an emoji name. Toward a gated target it is refused by the `fields` rule. Links stay: the Architect checks
 sources by id against them. A page's instruction phrased as ordinary prose still crosses as
 text; the Architect's own rule that an answer is data is the layer for that.
 
@@ -152,7 +154,8 @@ import './seat-lines.js';
   is refused with a note saying it was matched with spaces and punctuation removed, a target listed by id
   is gated whatever its name, a refusal wins over a message policy's hold, missing term files
   refuse everything, the Scout's answer arrives as plain text with its links kept and its
-  attachment dropped, an answer from a group listed by id is reduced too, and the Architect →
+  attachment dropped, its reaction arrives as a reaction while one toward it is refused, an answer
+  from a group listed by id is reduced too, and the Architect →
   Project Manager and Project Manager → Architect pairs pass untouched, attachment included. It
   goes red if any call in step 2 is removed.
 

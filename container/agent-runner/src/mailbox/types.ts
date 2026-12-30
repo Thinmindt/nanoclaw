@@ -58,6 +58,8 @@ export interface MailboxOperations {
   findCliResponse(requestId: string): InboundMessage | undefined;
   writeMessageOut(message: OutboundMessageDraft): Promise<number>;
   getMessageIdBySeq(sequence: number): string | null;
+  /** The number of the message the host knows by `id`: one this session received, or one it sent. */
+  getSeqByMessageId(id: string): number | null;
   getRoutingBySeq(sequence: number): SessionRouting | null;
   getLatestInboundRoute(channelType: string, platformId: string): { threadId: string | null; inReplyTo: string } | null;
   getUndeliveredMessages(): OutboundMessage[];
