@@ -276,10 +276,14 @@ The server refuses any other tap, any past the day's 50th, the same tap on the s
 second `done` for one id within 24 hours. The last two are taken if the first was undone.
 
 The message is shown in the element with the id `tap-status`, or, on a page without one, in a line at the bottom of
-the screen. For a tap it gives the button's text and a plant: once recorded, by its name in `status.json`, before
-that, or when it was not, by the first `h3` of the `article` around the button; either way by its id when there is no
-such name. An undo's, and the one for a tap already shown on its card, give a fixed word for the tap, such as "Dry" or
-"Jars refreshed", and the name in `status.json`. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
+the screen. It names the tap and the plant:
+
+- "Recorded" gives the button's text and the plant's name in `status.json`.
+- "Sending", "Not recorded" and "No answer" give the button's text and the first `h3` of the `article` around it.
+- An undo's messages and "Already recorded" give a fixed word for the tap, such as "Dry" or "Jars refreshed", and the
+  plant's name in `status.json`.
+
+Without that name or `h3`, it is the plant's id. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
 stays until the next tap, and so does an undo's.
 
 #### Cards, Undo and the recent taps
@@ -419,7 +423,7 @@ after it stops by itself, however often that happens.
 | `host-files.ts` | Reads the host's list through `workbench.ts`, and appends stop requests in `board/` through `src/anchored-dir.ts`. |
 | `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id, and either site's files, through `src/anchored-dir.ts`: no symlink is followed below the workbench or the plants' anchor. |
-| `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
+| `plants.ts` | The plant decisions: the cards of `/plants/log`, whether a tap or an undo becomes a line, and the list of recent taps. Pure. |
 | `page-links.ts` | Whether a page of `/plants/site/` may be sent: no link out of the tailnet, no automatic refresh. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
 | `plant-taps.js` | Both plant pages' script: posts a button's tap or an undo, shows whether it was recorded, marks cards and lists the recent taps. |
