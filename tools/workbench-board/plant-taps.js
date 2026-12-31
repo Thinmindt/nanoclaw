@@ -54,7 +54,7 @@ const foldedTime = foldedThrough === '' ? -Infinity : Date.parse(foldedThrough);
 /** Whether the page still lacks this tap, so that its card should show it. */
 const isWaiting = (tap) => tap.fresh || Date.parse(tap.ts) > foldedTime;
 
-/** A tap in words, by its reading or its type. */
+/** A tap in words, by its reading or its type; a done names its job by the id, all the server knows of it. */
 const LABELS = {
   water: 'Watered',
   bone_dry: 'Bone dry',
@@ -67,7 +67,8 @@ const LABELS = {
   photos: 'Photos sent',
   done: 'Done',
 };
-const inWords = (tap) => `${LABELS[tap.obs ?? tap.type]}, ${tap.name}`;
+const label = (tap) => LABELS[tap.obs ?? tap.type] + (tap.item ? ` (${tap.item})` : '');
+const inWords = (tap) => `${label(tap)}, ${tap.name}`;
 
 /** The day and time in a stamp, as the server's clock had them. */
 function dayAndTime(ts) {
@@ -109,7 +110,7 @@ function markCard(card, buttons, tap) {
 
 function recentLine(tap) {
   const line = document.createElement('li');
-  line.append(`${tap.name}: ${LABELS[tap.obs ?? tap.type]}, ${dayAndTime(tap.ts)} `);
+  line.append(`${tap.name}: ${label(tap)}, ${dayAndTime(tap.ts)} `);
   line.append(tap.undone ? '(undone)' : undoButton(tap));
   return line;
 }

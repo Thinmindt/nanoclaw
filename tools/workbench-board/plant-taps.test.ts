@@ -232,18 +232,21 @@ describe('what a card shows', () => {
   });
 
   it('Undo last in the .taps row, or after the last tap button without one, naming the plant and the tap', async () => {
-    const cards = [soilCard('pothos'), h('li', {}, button('Fertilized', 'fern', 'feed'), h('p', {}, 'a note'))];
+    const cards = [
+      soilCard('pothos'),
+      h('li', {}, ...doneCard('fern', 'fern-repot-2027').children, h('p', {}, 'a note')),
+    ];
     cards[0].querySelector('.taps')!.append(h('span', {}, 'every week'));
     await open(page('', ...cards));
     at('09:00:00');
     await press(cards[0], 'Watered');
-    await press(cards[1], 'Fertilized');
+    await press(cards[1], 'Done');
     const undo = cards.map((card) => card.querySelector('[data-undo]')!);
     expect(cards[0].querySelector('.taps')!.children.at(-1)).toBe(undo[0]);
     expect(cards[1].children[1]).toBe(undo[1]);
     expect(undo.map((one) => one.getAttribute('aria-label'))).toEqual([
       'Undo: Watered, Pothos',
-      'Undo: Fertilized, Boston fern',
+      'Undo: Done (fern-repot-2027), Boston fern',
     ]);
     expect(undo[0]).toMatchObject({ type: 'button', textContent: 'Undo' });
   });
@@ -376,7 +379,7 @@ describe('the list of recent taps', () => {
     expect(listed().map((line) => line.textContent)).toEqual([
       'Pothos: Watered, Thu, Dec 31, 09:04 (undone)',
       'jars: Jars refreshed, Thu, Dec 31, 09:03 Undo',
-      'Boston fern: Done, Thu, Dec 31, 09:02 Undo',
+      'Boston fern: Done (fern-repot-2027), Thu, Dec 31, 09:02 Undo',
       'Boston fern: Fertilized, Thu, Dec 31, 09:01 Undo',
       'Pothos: Still wet, Thu, Dec 31, 09:00 Undo',
       'Pothos: Moist, Thu, Dec 31, 09:00 Undo',

@@ -281,7 +281,7 @@ the screen. It names the tap and the plant:
 - "Recorded" gives the button's text and the plant's name in `status.json`.
 - "Sending", "Not recorded" and "No answer" give the button's text and the first `h3` of the `article` around it.
 - An undo's messages and "Already recorded" give a fixed word for the tap, such as "Dry" or "Jars refreshed", and the
-  plant's name in `status.json`.
+  plant's name in `status.json`. A `done` adds its job's id: "Done (fern-repot-2027)". The list of recent taps does the same.
 
 Without that name or `h3`, it is the plant's id. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
 stays until the next tap, and so does an undo's.
@@ -323,7 +323,7 @@ tap not folded within 24 hours leaves the list, and its card is open on a reload
 A recorded tap or undo is one line in `agent-share/plants/inbox.jsonl`, in one of the shapes below: a `done` has `item`
 in place of `obs`, and an `undo` has `of`, the `ts` of the tap it takes back. The file is only ever added to. Each page
 line's `ts` is later than the one before it, whatever the plant: the server stamps its own time, or one second after
-the last page line if that is later. If that line is over a minute ahead of the server's clock, it refuses the tap.
+the last page line if that is later. If that line is over a minute ahead of the server's clock, it refuses the tap or undo.
 The author's fold has to take a line before a button that sends it goes on a page:
 
 ```

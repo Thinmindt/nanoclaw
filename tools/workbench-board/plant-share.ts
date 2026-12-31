@@ -17,7 +17,7 @@ import { decideTap, listTaps, parseStatus, type PlantStatus } from './plants.js'
 const STATUS_CAP = 4 * 1024 * 1024;
 
 /**
- * The inbox only grows (the fold never trims it), so its end is read: far more than
+ * The inbox only grows (the fold never trims it), so its end is read: more than
  * the taps and undos of the last 24 hours (a few hundred lines at most, of under 200 bytes), and its last byte.
  */
 const INBOX_TAIL = 64 * 1024;
