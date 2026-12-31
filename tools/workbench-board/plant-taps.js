@@ -191,4 +191,4 @@ async function loadTaps() {
   draw();
 }
 
-if (showsTaps) loadTaps();
+if (showsTaps) void loadTaps();
