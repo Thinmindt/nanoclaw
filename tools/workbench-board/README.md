@@ -21,8 +21,9 @@ only and is reached through Tailscale Serve on Windows, tailnet only. The same p
 | `GET /plants` | Sends the browser to `/plants/site/index.html`, or to `/plants/log` when that file cannot be served. |
 | `GET /plants/site/<path>` | The bytes of `agent-share/plants/site/<path>`, the plant page its author lays out. |
 | `GET /plants/log` | The board's own plant page: a card per plant, and buttons. |
-| `POST /plants/tap` | Records a tap from either plant page. |
-| `GET /plant-taps.js` | The script both plant pages load: it posts the taps. |
+| `POST /plants/tap` | Records a tap from either plant page, or an undo. |
+| `GET /plants/taps` | The page taps of the last 24 hours, as JSON. |
+| `GET /plant-taps.js` | The script both plant pages load: it posts the taps, and on the author's page marks cards, lists the recent taps and offers Undo. |
 | `GET /board.css` | The stylesheet of the shell, the confirm and note pages, `/running` and `/plants/log`. |
 
 Any other path is 404. `/site/<path>` and `/plants/site/<path>` serve files and answer 405 to anything but GET.
@@ -212,11 +213,11 @@ The files are served by the rules of the PM's site (GET only, names, types, size
 folder, and nothing else in `agent-share` has an address. Every response carries
 
 ```
-default-src 'none'; script-src https://<BOARD_HOST>/plant-taps.js; style-src 'self'; img-src 'self'; connect-src https://<BOARD_HOST>/plants/tap; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
+default-src 'none'; script-src https://<BOARD_HOST>/plant-taps.js; style-src 'self'; img-src 'self'; connect-src https://<BOARD_HOST>/plants/tap https://<BOARD_HOST>/plants/taps; form-action 'none'; base-uri 'none'; frame-ancestors 'none'
 ```
 
 and `Referrer-Policy: no-referrer`. So a page there runs the board's own script and no other, posts no form, and
-its script reaches the tap only. A link on it can still open any page of the board, the confirm page included,
+its script reaches two addresses only: the tap, and the list of recent taps. A link on it can still open any page of the board, the confirm page included,
 which records nothing until the owner ticks its box and taps its button.
 
 No policy stops a link or an automatic refresh, and either could carry text to another site in its address. So
@@ -250,6 +251,7 @@ One fault and the whole page is refused, so write plain HTML:
 | `/plants/site/<file>` | A file of the folder |
 | `/plants/log` | The board's own page, for when the author's is broken |
 | `/plant-taps.js` | The script that makes the buttons work |
+| `/plants/taps` | The page taps of the last 24 hours, as JSON, for that script |
 
 A page with buttons loads the script once, in its head, and writes each button as plain HTML, anywhere on the page:
 
@@ -265,13 +267,63 @@ A page with buttons loads the script once, in its head, and writes each button a
 | `feed` | a plant in `status.json`, never `house` or `jars` | leave it out |
 | `refresh` | `jars` | leave it out |
 | `photos` | `house` | leave it out |
+| `done` | a plant in `status.json` | leave it out, and give the job's id in `data-item` |
 
-Any other tap is refused and says so, as is any past the day's 50th. The message names the button's text and the first `h3` of the `article`
-around it, or the plant's id when there is none. It is shown in the element with the id `tap-status`, or, on a page
-without one, in a line at the bottom of the screen. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
-stays until the next tap. The page itself does not change until its author writes it again.
+A `done` marks a planned one-off job, such as repotting. Its id is 1 to 64 lowercase letters, digits and hyphens, stays
+with the job for life and is never used again. The server doesn't know the jobs: the fold refuses an id it has no job for.
 
-A recorded tap is one line in `agent-share/plants/inbox.jsonl`, always with these five fields.
+The server refuses any other tap, any past the day's 50th, the same tap on the same plant within 10 seconds, and a
+second `done` for one id within 24 hours. The last two are taken if the first was undone.
+
+The message is shown in the element with the id `tap-status`, or, on a page without one, in a line at the bottom of
+the screen. It names the tap and the plant:
+
+- "Recorded" gives the button's text and the plant's name in `status.json`.
+- "Sending", "Not recorded" and "No answer" give the button's text and the first `h3` of the `article` around it.
+- An undo's messages and "Already recorded" give a fixed word for the tap, such as "Dry" or "Jars refreshed", and the
+  plant's name in `status.json`. A `done` adds its job's id: "Done (fern-repot-2027)". The list of recent taps does the same.
+
+Without that name or `h3`, it is the plant's id. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
+stays until the next tap, and so does an undo's.
+
+#### Cards, Undo and the recent taps
+
+Between a tap and the author's next fold, the script shows the tap on the page. A card is the `li` around a button:
+
+```html
+<body data-folded-through="2026-12-28T09:30:17-08:00">
+<section id="recent-taps"></section>
+<ul><li>Repot<div class="taps"><button type="button" data-plant="fern" data-type="done" data-item="fern-repot-2027">Done</button></div></li></ul>
+```
+
+- Put one job on a card. It shows only the newest tap that fits one of its buttons by plant, type and `data-item`.
+- `data-folded-through` is the `ts` of the last page line the fold has read, undo lines included, or empty when it has read
+  none. On a reload, only later taps mark a card. Without the attribute, or with a value that is no time, none do.
+- The script fills `<section id="recent-taps">` with a list of the last 24 hours' taps, newest first, folded or not, each
+  with Undo unless it is undone. Leave it out and there is no list.
+
+The script sets these names and no colors; the page's stylesheet gives them a look:
+
+| Name | Where | What it says |
+|------|-------|--------------|
+| `data-tapped="<type>"` | the `li` | the type of the tap the card shows |
+| `aria-pressed="true"` | the tapped button | this one was chosen; for a `check`, the one with the same `data-obs` |
+| `data-undo="<ts of the tap>"` | a new button, last in the card's `.taps` row, or after its last tap button without one | Undo |
+
+A press on the chosen button sends nothing, and the message says when the tap was recorded. An undo opens the card at
+once, or shows the tap before it. If the tap was already folded, the card comes back once the author's next fold has
+read the undo. A fold may also run after the page loaded, so a card undone at once can show as done on a reload, until
+the next fold.
+
+A tap can be undone for 24 hours, once, also when the day's 50 taps are used up. An undo can't be undone: tap again. A
+tap not folded within 24 hours leaves the list, and its card is open on a reload.
+
+#### The lines
+
+A recorded tap or undo is one line in `agent-share/plants/inbox.jsonl`, in one of the shapes below: a `done` has `item`
+in place of `obs`, and an `undo` has `of`, the `ts` of the tap it takes back. The file is only ever added to. Each page
+line's `ts` is later than the one before it, whatever the plant: the server stamps its own time, or one second after
+the last page line if that is later. If that line is over a minute ahead of the server's clock, it refuses the tap or undo.
 The author's fold has to take a line before a button that sends it goes on a page:
 
 ```
@@ -281,24 +333,27 @@ The author's fold has to take a line before a button that sends it goes on a pag
 {"ts":"2026-12-28T09:30:25-08:00","plant":"pothos","type":"feed","obs":null,"src":"page"}
 {"ts":"2026-12-28T09:30:33-08:00","plant":"jars","type":"refresh","obs":null,"src":"page"}
 {"ts":"2026-12-28T09:30:41-08:00","plant":"house","type":"photos","obs":null,"src":"page"}
+{"ts":"2026-12-28T09:30:49-08:00","plant":"fern","type":"done","item":"fern-repot-2027","src":"page"}
+{"ts":"2026-12-28T09:30:57-08:00","plant":"pothos","type":"undo","of":"2026-12-28T09:30:01-08:00","src":"page"}
 ```
 
 ### The board's own page and the taps
 
 `/plants/log` has a card per plant in `agent-share/plants/status.json` (name, last watered, due date,
 confidence) with Watered, Still wet and Dry buttons, plus Photos sent and Jars refreshed for the house. Each
-tap from either page appends one line to `agent-share/plants/inbox.jsonl`, stamped with the server's local
+tap from either page, and each undo, appends one line to `agent-share/plants/inbox.jsonl`, stamped with the server's local
 time, for the plant model's side to fold in. All the files in `plants/` belong to that side: the server reads
-`status.json`, `inbox.jsonl` (to count the day's taps) and `site/`, appends to an `inbox.jsonl` that already
+`status.json`, `inbox.jsonl` (for the recent taps and the day's count) and `site/`, appends to an `inbox.jsonl` that already
 exists (it never creates it), and touches nothing else in `agent-share`, opening `plants/` by descriptor below
-an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only grows, so a tap reads just
-its last 64 KiB. Without a `status.json` it can read, the server refuses every tap and `/plants/log` is an error.
+an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only grows, so the server
+reads just its last 64 KiB. Without a `status.json` it can read, the server refuses every tap, and `/plants/log` and `/plants/taps` are errors.
 
 A tap must carry the exact Origin `https://<BOARD_HOST>`, `Content-Type: application/json`, a
 Content-Length of at most 256 bytes, and the owner's `Tailscale-User-Login` (the PC's own browser through
 the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes in
-the table above, for a plant in today's `status.json`.
-The server counts the day's page taps in the inbox's last 64 KiB and stops at 50.
+the table above, for a plant in today's `status.json`; an undo is `plant`, `type` and `of`.
+The server counts the day's page taps, undo lines left out, and stops at 50. `/plants/taps` is a plain GET: it gives
+each tap's `ts`, plant, name, type, reading or job id, and the `ts` of its undo, and nothing else from the inbox.
 
 The board writes in two places only: `board/` under `BOARD_EXPORTS`, for the moves, the notes and the stop requests,
 and its append to the plants' `inbox.jsonl`. It never writes in the workbench or the host's `data/`, sends no message
@@ -368,10 +423,10 @@ after it stops by itself, however often that happens.
 | `host-files.ts` | Reads the host's list through `workbench.ts`, and appends stop requests in `board/` through `src/anchored-dir.ts`. |
 | `move-record.ts` | Writes a move's copy and line, or a note's line, in `board/` under the exports folder, through `src/anchored-dir.ts`. |
 | `workbench.ts` | Reads one item file by id, and either site's files, through `src/anchored-dir.ts`: no symlink is followed below the workbench or the plants' anchor. |
-| `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
+| `plants.ts` | The plant decisions: the cards of `/plants/log`, whether a tap or an undo becomes a line, and the list of recent taps. Pure. |
 | `page-links.ts` | Whether a page of `/plants/site/` may be sent: no link out of the tailnet, no automatic refresh. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
-| `plant-taps.js` | Both plant pages' script: posts a button's tap and shows whether it was recorded. |
+| `plant-taps.js` | Both plant pages' script: posts a button's tap or an undo, shows whether it was recorded, marks cards and lists the recent taps. |
 | `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |
 | `particle-life.ts` | Particle Life's listener: which names and types it serves, its headers, and the export it starts on. |
 | `export-particle-life.sh` | Exports a Particle Life commit and points `current` at it. |

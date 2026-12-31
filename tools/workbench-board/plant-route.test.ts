@@ -112,6 +112,24 @@ describe('plant route', () => {
     expect(inbox()).toBe(`${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`);
   });
 
+  it('undoes a tap through the same guard, and lists it at /plants/taps with nothing else from the inbox', async () => {
+    const { ts, name } = JSON.parse((await tap()).body);
+    expect(name).toBe('Pothos');
+    const undo = JSON.stringify({ plant: 'pothos', type: 'undo', of: ts });
+    expect((await tap({ ...WRITE, origin: 'https://evil.example' }, undo)).status).toBe(403);
+    const undone = JSON.parse((await tap(WRITE, undo)).body).ts;
+    fs.appendFileSync(path.join(plants, 'inbox.jsonl'), '{"ts":"2026-12-19T09:00:00-08:00","src":"model"}\n');
+    const before = inbox();
+
+    const listed = await request('GET', '/plants/taps', { host: HOST });
+    expect(listed.status).toBe(200);
+    expect(listed.headers['content-type']).toBe('application/json');
+    expect(JSON.parse(listed.body)).toEqual([{ ts, plant: 'pothos', name: 'Pothos', type: 'water', undone }]);
+    expect(inbox()).toBe(before);
+    planted['inbox.jsonl as a link']();
+    expect((await request('GET', '/plants/taps', { host: HOST })).status).toBe(500);
+  });
+
   it('refuses a bad Origin with 403', async () => {
     for (const origin of ['https://evil.example', `https://${PARTICLE_LIFE_HOST}`]) {
       expect(await tap({ ...WRITE, origin })).toMatchObject({ status: 403, body: '{"error":"wrong origin"}' });
@@ -238,7 +256,7 @@ describe('plant route', () => {
     expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(500);
   });
 
-  it('closes every descriptor it opens, for the page, a tap, a refusal, an oversized file and a missing inbox', async () => {
+  it('closes every descriptor it opens, for the page, the recent taps, a tap, a refusal, an oversized file and a missing inbox', async () => {
     const open = new Set<number>();
     const openSync = fs.openSync;
     const closeSync = fs.closeSync;
@@ -252,6 +270,7 @@ describe('plant route', () => {
       closeSync(fd);
     });
     expect((await request('GET', '/plants/log', { host: HOST })).status).toBe(200);
+    expect((await request('GET', '/plants/taps', { host: HOST })).status).toBe(200);
     expect((await tap()).status).toBe(200);
     expect((await tap(WRITE, '{"plant":"fern","type":"water"}')).status).toBe(400);
     fs.writeFileSync(path.join(plants, 'status.json'), STATUS + ' '.repeat(4 * 1024 * 1024));
