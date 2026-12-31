@@ -53,6 +53,10 @@ first real run.
      and `add-discord` copies its files from that remote's `channels` (`.claude/skills/add-discord/SKILL.md:23-29`).
      The skill adds the `upstream` remote itself when it is missing (`.claude/skills/update-nanoclaw/SKILL.md:47-58`);
    - network access, for those fetches;
+   - a `.private-terms`, copied from the live checkout, since git ignores it and a clone has none. `validate`
+     installs dependencies in the staging worktree (`scripts/update/transaction.ts:547`), and from then on the
+     pre-commit hook checks a commit made there, such as a fix by hand, against the clone's list. With no list it
+     refuses the commit;
    - a `.env` with `NANOCLAW_GATEWAY_PROVIDER` set as on live. When gateway code changed, `validate` selects a
      gateway (`scripts/update/transaction.ts:511-523`) from that key in the clone's `.env`
      (`setup/gateways/selection.ts:35-36`, `:50-51`). Without it, it throws unless exactly one gateway is
