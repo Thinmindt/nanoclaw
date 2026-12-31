@@ -19,6 +19,9 @@
  * a host restart resets it. A send past the limit is refused and the sender
  * gets one note per edge per window saying when it resets.
  *
+ * A reaction (./reaction.ts) goes to the session that wrote the message it is
+ * on, wakes nobody, and never becomes the return path for a later message.
+ *
  * A send held for approval whose card can't show the whole message is refused
  * the same way, with a note each time, and counts toward that limit.
  *
@@ -39,6 +42,7 @@ import { resolveSession, sessionDir, withExistingMailboxSession, writeSessionMes
 import type { PendingApproval, Session } from '../../types.js';
 import { notifyAgent, requestApproval } from '../approvals/index.js';
 import { A2A_MESSAGE_GATE_ACTION, a2aSend } from './guard.js';
+import { parseReaction } from './reaction.js';
 
 export { isSafeAttachmentName };
 export { A2A_MESSAGE_GATE_ACTION } from './guard.js';
@@ -210,11 +214,12 @@ async function resolveTargetSession(
   return (await resolveSession(targetAgentGroupId, null, null, 'agent-shared')).session;
 }
 
+/** Returns the id of the copy in the target's inbox, or nothing when the message was held or refused. */
 export async function routeAgentMessage(
   msg: RoutableAgentMessage,
   session: Session,
   opts: { grant?: PendingApproval } = {},
-): Promise<void> {
+): Promise<string | undefined> {
   const sourceAgentGroupId = session.agent_group_id;
   const targetAgentGroupId = msg.platform_id;
   if (!targetAgentGroupId) {
@@ -303,8 +308,9 @@ export async function routeAgentMessage(
     return;
   }
 
-  await performAgentRoute(msg, session, targetAgentGroupId);
+  const inboxId = await performAgentRoute(msg, session, targetAgentGroupId);
   if (window) window.sends++;
+  return inboxId;
 }
 
 /**
@@ -363,7 +369,10 @@ export function buildGateQuestion(
   targetName: string,
   contentStr: string,
 ): { question: string } | { refusal: string } {
-  const { text, files } = parseMessageContent(contentStr);
+  const reaction = parseReaction(contentStr);
+  const { text, files } = reaction
+    ? { text: `reaction: ${reaction.emoji}`, files: [] }
+    : parseMessageContent(contentStr);
   const source = quoteForCard(sourceName);
   const target = quoteForCard(targetName);
   const head = `Agent ${source} wants to send a message to ${target}:\n\n`;
@@ -395,7 +404,8 @@ export function buildGateQuestion(
 
 /**
  * Cross-session route: pick the target session, forward files, write to its
- * inbound DB, wake it. Module-private — the only door is routeAgentMessage's
+ * inbound DB, wake it unless the message is a reaction. Returns the id of the
+ * copy that landed. Module-private — the only door is routeAgentMessage's
  * guard decision (the approve continuation re-enters with a grant rather
  * than calling this directly).
  */
@@ -403,10 +413,13 @@ async function performAgentRoute(
   msg: RoutableAgentMessage,
   session: Session,
   targetAgentGroupId: string,
-): Promise<void> {
+): Promise<string> {
   // add-scout-gate skill: an answer from a gated agent arrives as bounded plain text.
   const { sanitizeA2aContent } = await import('../a2a-gate/index.js');
   msg = { ...msg, content: await sanitizeA2aContent(session.agent_group_id, msg.content) };
+  const reaction = parseReaction(msg.content);
+  // Stored as its checked fields. It answers the message it is on, so it goes to the session that wrote that one.
+  if (reaction) msg = { ...msg, content: JSON.stringify(reaction), in_reply_to: reaction.messageId };
 
   // A chat delete can remove the target session while the write is landing, which
   // leaves the message in an inbox nothing reads; route it once more if so.
@@ -429,7 +442,9 @@ async function performAgentRoute(
       channelType: 'agent',
       threadId: null,
       content: forwardedContent,
-      sourceSessionId: session.id,
+      trigger: !reaction,
+      // Null keeps a reaction from drawing the target's next message to this session.
+      sourceSessionId: reaction ? null : session.id,
     });
     log.info('Agent message routed', {
       from: session.agent_group_id,
@@ -440,8 +455,8 @@ async function performAgentRoute(
     });
     const fresh = await getSession(targetSession.id);
     if (fresh) {
-      await requestWake(fresh, 'inbound-message');
-      return;
+      if (!reaction) await requestWake(fresh, 'inbound-message');
+      return a2aMsgId;
     }
     log.warn('Agent message target session was deleted while routing', {
       to: targetAgentGroupId,

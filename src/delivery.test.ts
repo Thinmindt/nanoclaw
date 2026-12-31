@@ -517,6 +517,45 @@ describe('deliverSessionMessages — a row given up on tells its sender', () => 
     ]);
   });
 
+  it('a message to another agent is recorded under its inbox id; a malformed reaction is refused at once', async () => {
+    await seedAgentAndChannel();
+    await createAgentGroup({ id: 'ag-2', name: 'Peer', folder: 'peer', agent_provider: null, created_at: now() });
+    await createDestination({
+      agent_group_id: 'ag-1',
+      local_name: 'peer',
+      target_type: 'agent',
+      target_id: 'ag-2',
+      created_at: now(),
+    });
+    const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');
+    const peer = (await resolveSession('ag-2', null, null, 'agent-shared')).session;
+    const out = new Database(outboundDbPath('ag-1', session.id));
+    const insert = out.prepare(
+      `INSERT INTO messages_out (id, timestamp, kind, platform_id, channel_type, content)
+       VALUES (?, datetime('now'), 'chat', 'ag-2', 'agent', ?)`,
+    );
+    insert.run('out-text', JSON.stringify({ text: 'hello' }));
+    insert.run('out-react', JSON.stringify({ operation: 'reaction', messageId: 'a2a-1766000000000-abc', emoji: '✅' }));
+    out.close();
+    setDeliveryAdapter({ deliver: async () => 'plat-msg' });
+    vi.spyOn(log, 'error').mockImplementation(() => {});
+
+    await deliverSessionMessages(session);
+
+    const inbox = openInboundDb('ag-2', peer.id);
+    const received = inbox.prepare('SELECT id FROM messages_in').all() as Array<{ id: string }>;
+    inbox.close();
+    expect(received).toHaveLength(1);
+    const own = openInboundDb('ag-1', session.id);
+    const recorded = own.prepare('SELECT platform_message_id FROM delivered WHERE message_out_id = ?').get('out-text');
+    own.close();
+    expect(recorded).toEqual({ platform_message_id: received[0].id });
+    expect(deliveryStatus(session.id, 'out-react')).toBe('failed');
+    expect(notices(session.id).map(({ content }) => content.text)).toEqual([
+      expect.stringMatching(/^Not delivered: your reaction to agent\/ag-2 was given up \(attempts: 1, .*emoji name/),
+    ]);
+  });
+
   it('a host action given up is named by its action', async () => {
     await seedAgentAndChannel();
     const { session } = await resolveSession('ag-1', 'mg-1', null, 'shared');

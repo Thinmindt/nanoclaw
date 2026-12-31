@@ -65,7 +65,7 @@ Content shapes: see [api-details.md §Session DB Schema Details](api-details.md#
 
 ### 2.2 `delivered`
 
-Host writes here after handing a `messages_out` row to the channel adapter. Container reads `platform_message_id` to target edits and reactions.
+Host writes here after handing a `messages_out` row to the channel adapter. Container reads `platform_message_id` to target edits and reactions. For a message to another agent it is the id of the copy in that agent's inbox, and null when the message waited for approval; the container also matches it to number a reaction from that agent.
 
 ```sql
 CREATE TABLE delivered (

@@ -168,7 +168,7 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
     }
 
     const ids = messages.map((m) => m.id);
-    markProcessing(ids);
+    markProcessing(messages.filter((m) => m.trigger === 1).map((m) => m.id));
     // Nothing runs before a query; a killed container may have left a count.
     setRunningWork(0);
 
@@ -242,10 +242,14 @@ export async function runPollLoop(config: PollLoopConfig): Promise<void> {
     }
     // MODULE-HOOK:scheduling-pre-task:end
 
-    if (keep.length === 0) {
-      log(`All ${normalMessages.length} non-command message(s) gated by script, skipping query`);
+    // The accumulate gate again, on what the commands and scripts left. Context rows are claimed only past it,
+    // so they stay pending for the next real turn.
+    if (!keep.some((m) => m.trigger === 1)) {
+      log(`Nothing left to answer in ${normalMessages.length} non-command message(s), skipping query`);
       continue;
     }
+    const context = keep.filter((m) => m.trigger !== 1);
+    if (context.length > 0) markProcessing(context.map((m) => m.id));
 
     // Format messages: passthrough commands get raw text (only if the
     // provider natively handles slash commands), others get XML.
@@ -607,7 +611,7 @@ export async function processQuery(
         }
         // MODULE-HOOK:scheduling-pre-task-followup:end
 
-        if (keep.length === 0) return;
+        if (!keep.some((m) => m.trigger === 1)) return;
         // Re-check done — the outer query may have finished while the script
         // was awaited. Pushing into a closed stream is wasted work; the
         // messages are still pending for the outer loop's next batch.

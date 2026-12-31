@@ -37,7 +37,8 @@
  * `sanitizeA2aContent` is the other direction: an answer from a gated group
  * is reduced to bounded plain text (see ./inbound.ts) before it is written
  * to the target's inbox, so the Architect's rule that an answer is data has
- * a host-side floor under it. Installed by the add-scout-gate skill.
+ * a host-side floor under it. A reaction from a gated group crosses as its
+ * three checked fields. Installed by the add-scout-gate skill.
  */
 import fs from 'fs';
 import path from 'path';
@@ -47,6 +48,7 @@ import { getAgentGroup } from '../../db/agent-groups.js';
 import { getSession } from '../../db/sessions.js';
 import type { GuardInput } from '../../guard/index.js';
 import { log } from '../../log.js';
+import { parseReaction } from '../agent-to-agent/reaction.js';
 import { notifyAgent } from '../approvals/index.js';
 import { describeSanitized, sanitizeAnswer } from './inbound.js';
 import { IGNORABLE, INVISIBLE, parseTermList, scrubForScout, type ScrubHit } from './scrub.js';
@@ -226,13 +228,16 @@ export async function vetoUnapprovedLine(input: GuardInput): Promise<string | nu
 
 /**
  * The inbound half. Returns the content to write to the target's inbox:
- * unchanged when the sender is not gated; otherwise `{ text }` only, with the
+ * unchanged when the sender is not gated; a reaction as a new object of its
+ * three checked fields; otherwise `{ text }` only, with the
  * answer reduced to bounded plain text and a header line saying what was
  * removed. Attachments do not survive, so none are forwarded.
  */
 export async function sanitizeA2aContent(fromGroupId: string, content: string): Promise<string> {
   const { gated, name } = await gatedGroup(fromGroupId);
   if (!gated) return content;
+  const reaction = parseReaction(content);
+  if (reaction) return JSON.stringify(reaction);
   const { text, files } = parseContent(content);
   const result = sanitizeAnswer(text, files.length);
   if (result.truncated || Object.values(result.removed).some((n) => n > 0)) {

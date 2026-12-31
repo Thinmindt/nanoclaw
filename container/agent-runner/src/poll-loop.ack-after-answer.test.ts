@@ -64,7 +64,7 @@ async function waitFor(predicate: () => boolean): Promise<void> {
  * the first failed exchange, or once `until` holds when the stream ends quietly.
  */
 async function runLoop(
-  events: (pushes: string[]) => AsyncGenerator<ProviderEvent>,
+  events: (pushes: string[], opening: string) => AsyncGenerator<ProviderEvent>,
   until?: () => boolean,
   steersRunningTurn = false,
 ): Promise<void> {
@@ -76,8 +76,8 @@ async function runLoop(
     onExchangeComplete: (exchange) => {
       if (exchange.status === 'error') controller.abort();
     },
-    query: () => ({
-      events: events(pushes),
+    query: ({ prompt }) => ({
+      events: events(pushes, prompt),
       push: (prompt) => pushes.push(prompt),
       steersRunningTurn,
       end: () => {},
@@ -132,6 +132,24 @@ it('acks each turn at its own result and leaves turns the provider abandoned bef
     'processing',
     undefined,
   ]);
+});
+
+it('gives a context row to the turn it opens with, and not again to a follow-up', async () => {
+  getInboundDb().exec(
+    `INSERT INTO messages_in (id, kind, timestamp, status, trigger, content)
+     VALUES ('context', 'chat', '2026-12-21T17:14:00.000Z', 'pending', 0, '{"text":"overheard"}')`,
+  );
+  let prompts: string[] = [];
+  await runLoop(
+    async function* (pushes, opening) {
+      insertMessage('request-b');
+      await waitFor(() => pushes.length === 1);
+      prompts = [opening, ...pushes];
+      yield { type: 'result', text: '' };
+    },
+    () => prompts.length > 0,
+  );
+  expect(prompts.map((prompt) => prompt.includes('overheard'))).toEqual([true, false]);
 });
 
 it('leaves a rate-limited turn that sent nothing claimed, and logs it', async () => {

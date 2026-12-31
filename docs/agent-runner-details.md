@@ -730,6 +730,19 @@ Add an emoji reaction to a message.
 
 Implementation: write a `messages_out` row with `operation: 'reaction'`.
 
+On a message between two agents, the host (`src/modules/agent-to-agent/agent-route.ts`) writes the reaction to the inbox of
+the session that wrote the message, as `{ operation, messageId, emoji }` and with `trigger` 0, so the other agent is not
+woken. At its next turn the formatter renders one line, with no id of its own:
+
+```xml
+<reaction from="architect" emoji="white_check_mark" to="412" time="Dec 21, 2026, 9:14 AM"/>
+```
+
+`to` is the receiving agent's own number for the message. It is `unknown` when the message waited for approval, since
+its sender's `delivered` row then holds no id, and can be when an agent reacts to a message it sent itself. The line
+never decides where a reply goes. A reaction whose `emoji` is not a name (`a-z`, `0-9`, `_`, `+`, `-`, at most 64
+characters) is refused at once, and the agent that sent it is told.
+
 #### Agent-to-agent sends (no dedicated tool)
 
 There is no `send_to_agent` tool. Agents and channels share one destination namespace, so

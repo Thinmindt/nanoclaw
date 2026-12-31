@@ -18,6 +18,7 @@ import {
   sqliteGetMessageIdBySeq,
   sqliteGetPendingMessages,
   sqliteGetRoutingBySeq,
+  sqliteGetSeqByMessageId,
   sqliteGetSessionRouting,
   sqliteGetState,
   sqliteGetUndeliveredMessages,
@@ -153,6 +154,10 @@ export class SqliteAgentMailbox implements AgentMailbox {
 
   getMessageIdBySeq(sequence: number): string | null {
     return sqliteGetMessageIdBySeq(sequence);
+  }
+
+  getSeqByMessageId(id: string): number | null {
+    return sqliteGetSeqByMessageId(id);
   }
 
   getRoutingBySeq(sequence: number) {

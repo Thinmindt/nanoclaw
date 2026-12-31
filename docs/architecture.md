@@ -891,7 +891,7 @@ All IO goes through the session DB. No stdin, no stdout markers, no IPC files.
 ### Poll Loop
 
 1. Query `inbound.db` (read-only) for `messages_in WHERE status = 'pending' AND kind != 'system' AND (process_after IS NULL OR process_after <= now())`, skipping any id already in `processing_ack`
-2. If rows found: upsert `processing_ack` rows with `status = 'processing'` in `outbound.db` (the container can't write `messages_in`)
+2. If rows found: upsert `processing_ack` rows with `status = 'processing'` in `outbound.db` (the container can't write `messages_in`). Rows stored without a wake (`trigger = 0`) are claimed only once the batch still holds a row that wakes the agent; until then they stay pending
 3. Batch messages into a single prompt (strip routing fields, format by kind)
 4. Push into the provider's input stream
 5. Process agent output → write `messages_out` rows
@@ -978,9 +978,9 @@ Pre-scripts: if a task message has a `script` field, run it first. If `wakeAgent
 
 ### Agent-to-Agent Messaging
 
-**Outbound:** Agent calls `send_message(to="<agent-name>")` where the named destination is of type `agent` → agent-runner writes messages_out with `channel_type: 'agent'`, `platform_id` = target agent group ID. Host validates permissions and writes to the target session's `inbound.db` (recording `source_session_id` so the reply routes back to this exact session).
+**Outbound:** Agent calls `send_message(to="<agent-name>")` where the named destination is of type `agent` → agent-runner writes messages_out with `channel_type: 'agent'`, `platform_id` = target agent group ID. Host validates permissions and writes to the target session's `inbound.db` (recording `source_session_id` so the reply routes back to this exact session). A reaction to another agent's message takes the same path but wakes nobody and carries no `source_session_id` ([agent-runner-details.md](agent-runner-details.md#add_reaction)).
 
-**Inbound:** Messages from other agents arrive as normal `chat` messages_in rows. The content includes `sender` and `senderId` (e.g., `"senderId": "agent:pr-admin"`). No special formatting — the agent sees it as a chat message.
+**Inbound:** Messages from other agents arrive as normal `chat` messages_in rows. The content includes `sender` and `senderId` (e.g., `"senderId": "agent:pr-admin"`). No special formatting, except for a reaction — the agent sees it as a chat message.
 
 ### Agent-Runner Properties
 

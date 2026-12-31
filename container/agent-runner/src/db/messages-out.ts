@@ -109,6 +109,11 @@ export function getMessageIdBySeq(seq: number): string | null {
   return getAgentMailbox().operations.getMessageIdBySeq(seq);
 }
 
+/** The reverse of getMessageIdBySeq, for a message received or one sent and delivered; null for neither. */
+export function getSeqByMessageId(id: string): number | null {
+  return getAgentMailbox().operations.getSeqByMessageId(id);
+}
+
 export function getRoutingBySeq(
   seq: number,
 ): { channel_type: string | null; platform_id: string | null; thread_id: string | null } | null {

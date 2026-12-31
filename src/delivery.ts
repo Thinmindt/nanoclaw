@@ -541,7 +541,7 @@ function describeOutbound(msg: OutboundMessage): string {
 }
 
 /** A row no retry can send: it is given up at once. */
-class Undeliverable extends Error {}
+export class Undeliverable extends Error {}
 
 /**
  * The id `ask_user_question` gives its card and the card's row. A tap is looked up by this id among the approvals too,
@@ -742,7 +742,8 @@ async function deliverMessage(
       throw new Error(`agent-to-agent module not installed — cannot route message ${msg.id}`);
     }
     const { routeAgentMessage } = await import('./modules/agent-to-agent/agent-route.js');
-    await routeAgentMessage(
+    // The id of the copy in the other agent's inbox, so either side's runner can match a reaction to the message.
+    return routeAgentMessage(
       {
         id: msg.id,
         platform_id: msg.platformId,
@@ -751,7 +752,6 @@ async function deliverMessage(
       },
       session,
     );
-    return;
   }
 
   // Permission check: the source agent must be allowed to deliver to this

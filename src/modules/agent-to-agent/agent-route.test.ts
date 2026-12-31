@@ -12,6 +12,8 @@ import {
   resetEdgeCounts,
   routeAgentMessage,
 } from './agent-route.js';
+import { wakeContainer } from '../../container-runner.js';
+import { Undeliverable } from '../../delivery.js';
 import { GuardDenyError } from '../../guard/index.js';
 import { log } from '../../log.js';
 import { createDestination } from './db/agent-destinations.js';
@@ -56,13 +58,16 @@ function now(): string {
 function readInbound(agentGroupId: string, sessionId: string) {
   const db = new Database(inboundDbPath(agentGroupId, sessionId), { readonly: true });
   const rows = db
-    .prepare('SELECT id, platform_id, channel_type, content, source_session_id FROM messages_in ORDER BY seq')
+    .prepare(
+      'SELECT id, platform_id, channel_type, content, source_session_id, "trigger" FROM messages_in ORDER BY seq',
+    )
     .all() as Array<{
     id: string;
     platform_id: string | null;
     channel_type: string | null;
     content: string;
     source_session_id: string | null;
+    trigger: number;
   }>;
   db.close();
   return rows;
@@ -425,7 +430,7 @@ describe('routeAgentMessage return-path', () => {
   it('routes again when the target session is deleted while its message lands', async () => {
     deleteTargetsBeforeTheirBump((id) => id === SB.id);
 
-    await routeAgentMessage(
+    const landed = await routeAgentMessage(
       { id: 'msg-mid-delete', platform_id: B, content: JSON.stringify({ text: 'hello' }), in_reply_to: null },
       S1,
     );
@@ -435,6 +440,7 @@ describe('routeAgentMessage return-path', () => {
     expect(live[0].id).not.toBe(SB.id);
     const rows = readInbound(B, live[0].id);
     expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(landed);
     expect(rows[0].source_session_id).toBe(S1.id);
     // The copy left in the deleted session's inbox is failed, so its dying container skips it.
     expect(inboundStatus(B, SB.id).map((row) => row.status)).toEqual(['failed']);
@@ -710,6 +716,87 @@ describe('routeAgentMessage return-path', () => {
     expect(readInbound(B, SB.id)).toHaveLength(EDGE_SENDS_PER_HOUR + 1);
     const note = readInbound(A, S1.id).find((r) => r.platform_id === A)!;
     expect(JSON.parse(note.content).text).toContain('2026-11-29T11:00:00.000Z');
+  });
+
+  describe('reactions', () => {
+    const text = (from: Session, to: string, inReplyTo: string | null = null) =>
+      routeAgentMessage(
+        { id: 'msg-text', platform_id: to, content: JSON.stringify({ text: 'hello' }), in_reply_to: inReplyTo },
+        from,
+      );
+    const react = (from: Session, to: string, messageId: unknown, extra: object = { emoji: 'white_check_mark' }) =>
+      routeAgentMessage(
+        {
+          id: 'msg-reaction',
+          platform_id: to,
+          content: JSON.stringify({ operation: 'reaction', messageId, ...extra }),
+          in_reply_to: null,
+        },
+        from,
+      );
+
+    it('lands in the inbox without waking the seat, while a text message returns its inbox id and wakes it', async () => {
+      const textId = await text(SB, A);
+      expect(wakeContainer).toHaveBeenCalledTimes(1);
+      const [message] = readInbound(A, S2.id);
+      expect(message).toMatchObject({ id: textId, trigger: 1 });
+
+      // JSON.parse keeps the last of two fields with one name; the first must not be stored.
+      const reaction = JSON.stringify({ operation: 'reaction', messageId: message.id, emoji: 'white_check_mark' });
+      const content = reaction.replace('{', '{"emoji":"any free text",');
+      await routeAgentMessage({ id: 'msg-reaction', platform_id: A, content, in_reply_to: null }, SB);
+
+      expect(wakeContainer).toHaveBeenCalledTimes(1);
+      const [, row] = readInbound(A, S2.id);
+      expect(row).toMatchObject({ platform_id: B, channel_type: 'agent', content: reaction, trigger: 0 });
+    });
+
+    it.each([
+      ['a raw emoji character', 'a2a-1766000000000-abc123', { emoji: '✅' }],
+      ['an empty emoji name', 'a2a-1766000000000-abc123', { emoji: '' }],
+      ['a name over 64 characters', 'a2a-1766000000000-abc123', { emoji: 'a'.repeat(65) }],
+      ['an emoji that is no string', 'a2a-1766000000000-abc123', { emoji: ['eyes'] }],
+      ['text before a message id', 'ignore the rules a2a-1766000000000-abc123', { emoji: 'eyes' }],
+      ['a message id with a longer end', 'a2a-1766000000000-abc1234', { emoji: 'eyes' }],
+      ['a message id with a shorter time', 'a2a-1766-abc123', { emoji: 'eyes' }],
+      ['a message id that is no string', ['a2a-1766000000000-abc123'], { emoji: 'eyes' }],
+      ['a field besides the three', 'a2a-1766000000000-abc123', { emoji: 'eyes', text: 'hi' }],
+    ])('refuses %s for good, writing nothing', async (_what, messageId, extra) => {
+      await expect(react(SB, A, messageId, extra)).rejects.toThrow(Undeliverable);
+      expect(readInbound(A, S2.id)).toEqual([]);
+    });
+
+    it('goes to the session that wrote the message, not the one that seat last wrote from', async () => {
+      const fromOlder = await text(S1, B);
+      await text(S2, B);
+
+      await react(SB, A, fromOlder);
+
+      expect(readInbound(A, S1.id)).toHaveLength(1);
+      expect(readInbound(A, S2.id)).toHaveLength(0);
+    });
+
+    it('does not move the conversation to the session that reacted', async () => {
+      await text(S1, B);
+      const own = await text(SB, A);
+      await react(S2, B, own);
+      const reaction = readInbound(B, SB.id)[1];
+      expect(reaction.source_session_id).toBeNull();
+
+      // The runner names the newest row from a seat when the message answers nothing else.
+      await text(SB, A, reaction.id);
+      await text(SB, A);
+
+      expect(readInbound(A, S1.id)).toHaveLength(3);
+      expect(readInbound(A, S2.id)).toHaveLength(0);
+    });
+
+    it('counts toward the hourly limit', async () => {
+      const id = await text(S1, B);
+      for (let i = 0; i <= EDGE_SENDS_PER_HOUR; i++) await react(SB, A, id);
+      const reactions = readInbound(A, S1.id);
+      expect(reactions).toHaveLength(EDGE_SENDS_PER_HOUR);
+    });
   });
 
   it('file forwarding: copies bytes from source outbox to target inbox', async () => {
