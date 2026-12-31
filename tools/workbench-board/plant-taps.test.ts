@@ -129,6 +129,20 @@ describe('which listed taps mark a card', () => {
     expect(look(card)).toEqual(marked('check', ['Dry'], '10:00:00'));
   });
 
+  it('none when the list fails after a tap made here, whose message and mark stay (row 1)', async () => {
+    let fail = (_reason: Error): void => undefined;
+    vi.stubGlobal('fetch', () => new Promise((_resolve, reject) => (fail = reject)));
+    const card = soilCard('pothos');
+    await open(page('', card));
+    vi.stubGlobal('fetch', server);
+    at('10:00:00');
+    await press(card, 'Dry');
+    fail(new TypeError('network'));
+    await settled();
+    expect(message()).toBe("Recorded: Dry, Pothos, 10:00 · Recent taps couldn't be loaded");
+    expect(look(card)).toEqual(marked('check', ['Dry'], '10:00:00'));
+  });
+
   it.each([
     ['none when the page has no data-folded-through (row 2)', undefined, false],
     ['none when it is not a time (row 2)', 'soon', false],
@@ -200,6 +214,7 @@ describe('what a card shows', () => {
       soilCard('fern'),
       doneCard('fern', 'fern-repot-2027'),
       doneCard('fern', 'fern-prune-2027'),
+      h('li', {}, button('Fertilized', 'pothos', 'feed')),
     ];
     await open(page('', ...cards));
     at('09:00:00');
@@ -211,11 +226,13 @@ describe('what a card shows', () => {
       OPEN,
       marked('done', ['Done'], '09:00:01'),
       OPEN,
+      OPEN,
     ]);
   });
 
   it('Undo last in the .taps row, or after the last tap button without one, naming the plant and the tap', async () => {
     const cards = [soilCard('pothos'), h('li', {}, button('Fertilized', 'fern', 'feed'), h('p', {}, 'a note'))];
+    cards[0].querySelector('.taps')!.append(h('span', {}, 'every week'));
     await open(page('', ...cards));
     at('09:00:00');
     await press(cards[0], 'Watered');
@@ -365,6 +382,13 @@ describe('the list of recent taps', () => {
     ]);
     await press(listed()[1], 'Undo');
     expect(listed()[1].textContent).toBe('jars: Jars refreshed, Thu, Dec 31, 09:03 (undone)');
+  });
+
+  it('can be left off a page, whose cards are marked all the same', async () => {
+    await tapped('09:00:00', 'pothos', 'water');
+    const card = soilCard('pothos');
+    await open(h('body', { 'data-folded-through': '' }, card, h('p', { id: 'tap-status' })));
+    expect(look(card)).toEqual(marked('water', ['Watered'], '09:00:00'));
   });
 
   it('leaves its place empty when there is no tap', async () => {

@@ -178,6 +178,13 @@ describe('plant page', () => {
     );
   });
 
+  it('passes over a page line whose ts is no time, or no text', () => {
+    for (const at of ['soon', undefined, 5]) {
+      const stray = `${JSON.stringify({ ts: at, plant: 'pothos', type: 'water', src: 'page' })}\n`;
+      expect(decide({ plant: 'pothos', type: 'water' }, stray), String(at)).toMatchObject({ reply: { ts } });
+    }
+  });
+
   it("stops at the daily cap on today's page lines, and other writers' lines and other days don't count", () => {
     const line = (entry: object) => `${JSON.stringify(entry)}\n`;
     const page = (day: string) => line({ ts: `${day}T09:00:00-08:00`, plant: 'pothos', type: 'water', src: 'page' });
@@ -320,11 +327,13 @@ describe('done, undo and the recent taps', () => {
 
     it('of the same tap is refused for 10 seconds, and other taps are not', () => {
       const inbox = inboxOf([ts, DRY]);
-      expect(decide(DRY, inbox, day('16:20:15'))).toEqual(ALREADY);
+      // The first may have come at 16:20:05.9.
+      expect(decide(DRY, inbox, day('16:20:15.800'))).toEqual(ALREADY);
       expect(decide(DRY, inbox, day('16:20:16'))).toHaveProperty('line');
       for (const other of [WATER, { ...DRY, obs: 'wet' }, { ...DRY, plant: 'fern' }]) {
         expect(decide(other, inbox), JSON.stringify(other)).toHaveProperty('line');
       }
+      expect(decide({ ...WATER, type: 'feed' }, inboxOf([ts, WATER]))).toHaveProperty('line');
     });
 
     it('of a done is refused for 24 hours, and a done for another job is not', () => {

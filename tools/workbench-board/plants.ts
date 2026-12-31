@@ -163,9 +163,8 @@ export function decideTap(body: string, status: PlantStatus, inbox: string, now:
   if (last && last.time - now.getTime() > AHEAD_MS) {
     return { status: 409, error: `the last tap is stamped ${last.ts}, ahead of the server's clock` };
   }
-  // Stamps are whole seconds, and each is later than the last, so `ts` names one tap and the fold can say how far it read.
-  const second = Math.floor(now.getTime() / 1000) * 1000;
-  const ts = localIsoTime(new Date(Math.max(second, last ? last.time + 1000 : 0)), offset);
+  // Each stamp is later than the last, so `ts` names one tap and the fold can say how far it read.
+  const ts = localIsoTime(new Date(Math.max(now.getTime(), last ? last.time + 1000 : 0)), offset);
 
   const taps = recentTaps(lines, now);
   if (fields.type === 'undo') {
@@ -173,6 +172,8 @@ export function decideTap(body: string, status: PlantStatus, inbox: string, now:
     if (!undoing) return { status: 409, error: 'no such tap in the last 24 hours' };
     if (undoing.undone) return { status: 409, error: 'it was already undone' };
   } else {
+    // In whole seconds, as the stamps are.
+    const second = Math.floor(now.getTime() / 1000) * 1000;
     const repeated = taps.find(
       (other) =>
         !other.undone &&
