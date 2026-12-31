@@ -18,7 +18,7 @@ const STATUS_CAP = 4 * 1024 * 1024;
 
 /**
  * The inbox only grows (the fold never trims it), so its end is read: far more than
- * the taps and undos of the last 24 hours (at most 200 lines of under 200 bytes), and its last byte.
+ * the taps and undos of the last 24 hours (a few hundred lines at most, of under 200 bytes), and its last byte.
  */
 const INBOX_TAIL = 64 * 1024;
 

@@ -21,8 +21,9 @@ only and is reached through Tailscale Serve on Windows, tailnet only. The same p
 | `GET /plants` | Sends the browser to `/plants/site/index.html`, or to `/plants/log` when that file cannot be served. |
 | `GET /plants/site/<path>` | The bytes of `agent-share/plants/site/<path>`, the plant page its author lays out. |
 | `GET /plants/log` | The board's own plant page: a card per plant, and buttons. |
-| `POST /plants/tap` | Records a tap from either plant page. |
-| `GET /plant-taps.js` | The script both plant pages load: it posts the taps. |
+| `POST /plants/tap` | Records a tap from either plant page, or an undo. |
+| `GET /plants/taps` | The page taps of the last 24 hours, as JSON. |
+| `GET /plant-taps.js` | The script both plant pages load: it posts the taps, and on the author's page marks cards, lists the recent taps and offers Undo. |
 | `GET /board.css` | The stylesheet of the shell, the confirm and note pages, `/running` and `/plants/log`. |
 
 Any other path is 404. `/site/<path>` and `/plants/site/<path>` serve files and answer 405 to anything but GET.
@@ -272,9 +273,13 @@ A `done` marks a planned one-off job, such as repotting. Its id is 1 to 64 lower
 with the job for life and is never used again. The server doesn't know the jobs: the fold refuses an id it has no job for.
 
 The server refuses any other tap, any past the day's 50th, the same tap on the same plant within 10 seconds, and a
-second `done` for one id within 24 hours. The last two are taken if the first was undone. The message names the button's text and the first `h3` of the `article`
-around it, or the plant's id when there is none. It is shown in the element with the id `tap-status`, or, on a page
-without one, in a line at the bottom of the screen. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
+second `done` for one id within 24 hours. The last two are taken if the first was undone.
+
+The message is shown in the element with the id `tap-status`, or, on a page without one, in a line at the bottom of
+the screen. For a tap it gives the button's text and a plant: once recorded, by its name in `status.json`, before
+that, or when it was not, by the first `h3` of the `article` around the button; either way by its id when there is no
+such name. An undo's, and the one for a tap already shown on its card, give a fixed word for the tap, such as "Dry" or
+"Jars refreshed", and the name in `status.json`. "Recorded" clears after 5 seconds; a refused or unanswered tap's message
 stays until the next tap, and so does an undo's.
 
 #### Cards, Undo and the recent taps
@@ -332,17 +337,17 @@ The author's fold has to take a line before a button that sends it goes on a pag
 
 `/plants/log` has a card per plant in `agent-share/plants/status.json` (name, last watered, due date,
 confidence) with Watered, Still wet and Dry buttons, plus Photos sent and Jars refreshed for the house. Each
-tap or undo from either page appends one line to `agent-share/plants/inbox.jsonl`, stamped with the server's local
+tap from either page, and each undo, appends one line to `agent-share/plants/inbox.jsonl`, stamped with the server's local
 time, for the plant model's side to fold in. All the files in `plants/` belong to that side: the server reads
 `status.json`, `inbox.jsonl` (for the recent taps and the day's count) and `site/`, appends to an `inbox.jsonl` that already
 exists (it never creates it), and touches nothing else in `agent-share`, opening `plants/` by descriptor below
 an anchor no seat can write. A `status.json` over 4 MiB is refused; the inbox only grows, so the server
-reads just its last 64 KiB. Without a `status.json` it can read, the server refuses every tap and `/plants/log` is an error.
+reads just its last 64 KiB. Without a `status.json` it can read, the server refuses every tap, and `/plants/log` and `/plants/taps` are errors.
 
 A tap must carry the exact Origin `https://<BOARD_HOST>`, `Content-Type: application/json`, a
 Content-Length of at most 256 bytes, and the owner's `Tailscale-User-Login` (the PC's own browser through
 the tailnet name counts: Serve sent the PC's login on 2026-12-19). A tap is one of the shapes in
-the table above, for a plant in today's `status.json`.
+the table above, for a plant in today's `status.json`; an undo is `plant`, `type` and `of`.
 The server counts the day's page taps, undo lines left out, and stops at 50. `/plants/taps` is a plain GET: it gives
 each tap's `ts`, plant, name, type, reading or job id, and the `ts` of its undo, and nothing else from the inbox.
 
@@ -417,7 +422,7 @@ after it stops by itself, however often that happens.
 | `plants.ts` | The plant decisions: the cards of `/plants/log`, and whether a tap becomes a line. Pure. |
 | `page-links.ts` | Whether a page of `/plants/site/` may be sent: no link out of the tailnet, no automatic refresh. Pure. |
 | `plant-share.ts` | Reads `status.json` and `inbox.jsonl` and appends taps, in `agent-share/plants/` only, through `src/anchored-dir.ts`. |
-| `plant-taps.js` | Both plant pages' script: posts a button's tap and shows whether it was recorded. |
+| `plant-taps.js` | Both plant pages' script: posts a button's tap or an undo, shows whether it was recorded, marks cards and lists the recent taps. |
 | `server.ts` | HTTP: the exact-Host check, the routes and their headers, the plant tap's write guard, one log line per request. |
 | `particle-life.ts` | Particle Life's listener: which names and types it serves, its headers, and the export it starts on. |
 | `export-particle-life.sh` | Exports a Particle Life commit and points `current` at it. |

@@ -105,6 +105,7 @@ const marked = (type: string, pressed: string[], time: string) => ({ tapped: typ
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout'] });
   inbox = '';
+  at('09:00:00');
   requests = [];
   vi.stubGlobal('fetch', server);
 });
@@ -311,10 +312,9 @@ describe('what happens when', () => {
   });
 
   it('a tap the page still lacks is undone: the card opens at once, and the message warns of a reload (row 5)', async () => {
+    await tapped('09:00:00', 'pothos', 'water');
     const card = soilCard('pothos');
     await open(page(stamp('08:00:00'), card));
-    at('09:00:00');
-    await press(card, 'Watered');
     await press(card, 'Undo');
     expect(requests.at(-1)).toBe(`{"plant":"pothos","type":"undo","of":"${stamp('09:00:00')}"}`);
     expect(look(card)).toEqual(OPEN);
@@ -334,7 +334,7 @@ describe('what happens when', () => {
     expect(message()).toBe(`Undone: Watered, Pothos. ${next}`);
   });
 
-  it('the list arrives after a tap and an undo made here: both stay (row 10)', async () => {
+  it('the list arrives after a tap and an undo made here: both stay, in order of time (row 10)', async () => {
     await tapped('08:00:00', 'fern', 'water');
     let arrive = (): void => undefined;
     const cards = [soilCard('pothos'), soilCard('fern')];
@@ -354,6 +354,11 @@ describe('what happens when', () => {
     arrive();
     await settled();
     expect(cards.map(look)).toEqual([marked('check', ['Dry'], '09:00:00'), marked('water', ['Watered'], '08:00:00')]);
+    expect(listed().map((line) => line.textContent.split(',')[0])).toEqual([
+      'Pothos: Watered',
+      'Pothos: Dry',
+      'Boston fern: Watered',
+    ]);
   });
 });
 
