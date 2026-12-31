@@ -28,7 +28,8 @@ const SITES = [
     loose: '<script>x()</script>',
     csp:
       "default-src 'none'; script-src https://board.example.ts.net:8444/plant-taps.js; style-src 'self'; " +
-      "img-src 'self'; connect-src https://board.example.ts.net:8444/plants/tap; form-action 'none'; " +
+      "img-src 'self'; connect-src https://board.example.ts.net:8444/plants/tap " +
+      "https://board.example.ts.net:8444/plants/taps; form-action 'none'; " +
       "base-uri 'none'; frame-ancestors 'none'",
   },
 ];

@@ -2,7 +2,7 @@ import fs from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
 
-import { DAILY_TAP_CAP, decideTap, localIsoTime, parseStatus, renderPlants } from './plants.js';
+import { DAILY_TAP_CAP, decideTap, listTaps, localIsoTime, parseStatus, renderPlants } from './plants.js';
 import { writeRefusal } from './server.js';
 
 const status = parseStatus(
@@ -19,6 +19,10 @@ const status = parseStatus(
 
 const ts = '2026-12-19T16:20:05-08:00';
 const today = ts.slice(0, 10);
+
+/** One tap's decision, at the time of a stamp in this zone. */
+const decide = (tap: unknown, inbox = '', at = ts, plants = status) =>
+  decideTap(typeof tap === 'string' ? tap : JSON.stringify(tap), plants, inbox, new Date(at), -480);
 
 describe('plant page', () => {
   it('shows a card per plant with its name, last watered, due date and confidence, and the three buttons', () => {
@@ -85,10 +89,10 @@ describe('plant page', () => {
       ],
     ];
     for (const [body, written] of taps) {
-      const decision = decideTap(JSON.stringify(body), status, '', ts);
+      const decision = decide(body);
       expect(decision, JSON.stringify(body)).toEqual({
         line: `${JSON.stringify({ ts, ...written, src: 'page' })}\n`,
-        ts,
+        reply: { ts, name: { pothos: 'Pothos', fern: 'Boston fern' }[written.plant] ?? written.plant },
       });
     }
   });
@@ -113,12 +117,12 @@ describe('plant page', () => {
       null,
     ];
     for (const body of refused) {
-      expect(decideTap(JSON.stringify(body), status, '', ts), JSON.stringify(body)).toEqual({
+      expect(decide(body), JSON.stringify(body)).toEqual({
         status: 400,
         error: 'not a tap this page offers',
       });
     }
-    expect(decideTap('{"plant":', status, '', ts)).toEqual({ status: 400, error: 'the body is not JSON' });
+    expect(decide('{"plant":')).toEqual({ status: 400, error: 'the body is not JSON' });
   });
 
   it('follows the tap table: each type for its own kind of plant, and feed never for a chore', () => {
@@ -138,35 +142,36 @@ describe('plant page', () => {
     ];
     for (const [type, obs, takenFor] of table) {
       for (const plant of ['pothos', 'house', 'jars', 'jade']) {
-        const decision = decideTap(JSON.stringify({ plant, type, obs }), status, '', ts);
+        const decision = decide({ plant, type, obs });
         expect('line' in decision, `${type} ${obs} ${plant}`).toBe(takenFor.includes(plant));
       }
     }
     const choresAsPlants = parseStatus(JSON.stringify({ plants: { house: {}, jars: {} } }));
     for (const plant of ['house', 'jars']) {
-      expect(decideTap(JSON.stringify({ plant, type: 'feed' }), choresAsPlants, '', ts)).toMatchObject({ status: 400 });
-      expect(decideTap(JSON.stringify({ plant, type: 'water' }), choresAsPlants, '', ts)).toHaveProperty('line');
+      expect(decide({ plant, type: 'feed' }, '', ts, choresAsPlants)).toMatchObject({ status: 400 });
+      expect(decide({ plant, type: 'water' }, '', ts, choresAsPlants)).toHaveProperty('line');
     }
   });
 
   it("writes the README's example lines, one per tap", () => {
     const readme = fs.readFileSync(new URL('./README.md', import.meta.url), 'utf8');
     const lines = readme.split('\n').filter((line) => line.startsWith('{"ts":'));
-    const shapes = lines.map((line) => {
+    const types = lines.map((line, i) => {
       const { ts: at, src: _src, ...tap } = JSON.parse(line);
-      expect(decideTap(JSON.stringify(tap), status, '', at)).toEqual({ line: `${line}\n`, ts: at });
-      return `${tap.type} ${tap.obs}`;
+      const inbox = lines.slice(0, i).map((before) => `${before}\n`);
+      expect(decide(tap, inbox.join(''), at), line).toHaveProperty('line', `${line}\n`);
+      return tap.type;
     });
-    expect(shapes).toEqual(['water null', 'check wet', 'check dry', 'feed null', 'refresh null', 'photos null']);
+    expect(types).toEqual(['water', 'check', 'check', 'feed', 'refresh', 'photos', 'done', 'undo']);
   });
 
   it('takes the house buttons whatever status.json says about chores, as the fold does', () => {
     const noChores = parseStatus(JSON.stringify({ plants: {} }));
-    expect(decideTap('{"plant":"house","type":"photos"}', noChores, '', ts)).toHaveProperty('line');
+    expect(decide({ plant: 'house', type: 'photos' }, '', ts, noChores)).toHaveProperty('line');
   });
 
   it("starts its line on a new line when the inbox's last line has none", () => {
-    const decision = decideTap('{"plant":"pothos","type":"water"}', status, '{"ts":"x","src":"model"}', ts);
+    const decision = decide({ plant: 'pothos', type: 'water' }, '{"ts":"x","src":"model"}');
     expect(decision).toHaveProperty(
       'line',
       `\n${JSON.stringify({ ts, plant: 'pothos', type: 'water', obs: null, src: 'page' })}\n`,
@@ -176,13 +181,13 @@ describe('plant page', () => {
   it("stops at the daily cap on today's page lines, and other writers' lines and other days don't count", () => {
     const line = (entry: object) => `${JSON.stringify(entry)}\n`;
     const page = (day: string) => line({ ts: `${day}T09:00:00-08:00`, plant: 'pothos', type: 'water', src: 'page' });
-    const tap = '{"plant":"pothos","type":"water"}';
+    const tap = { plant: 'pothos', type: 'water' };
     const others =
       line({ ts: `${today}T09:00:00-08:00`, plant: 'pothos', type: 'water', src: 'model' }).repeat(20) +
       page('2026-12-18').repeat(DAILY_TAP_CAP) +
       'not json\n';
-    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP - 1), ts)).toHaveProperty('line');
-    expect(decideTap(tap, status, others + page(today).repeat(DAILY_TAP_CAP), ts)).toEqual({
+    expect(decide(tap, others + page(today).repeat(DAILY_TAP_CAP - 1))).toHaveProperty('line');
+    expect(decide(tap, others + page(today).repeat(DAILY_TAP_CAP))).toEqual({
       status: 429,
       error: `today already holds ${DAILY_TAP_CAP} page taps`,
     });
@@ -199,6 +204,180 @@ describe('plant page', () => {
       expect(localIsoTime(now, offset)).toBe(stamp);
       expect(new Date(stamp).getTime()).toBe(now.getTime());
     }
+  });
+});
+
+describe('done, undo and the recent taps', () => {
+  const WATER = { plant: 'pothos', type: 'water' };
+  const DONE = { plant: 'fern', type: 'done', item: 'fern-repot-2027' };
+  const day = (time: string, date = '2026-12-19') => `${date}T${time}-08:00`;
+  const line = (entry: object) => `${JSON.stringify(entry)}\n`;
+  const undo = (of: string, plant = 'pothos') => ({ plant, type: 'undo', of });
+
+  /** The inbox after each tap at its time; every one has to be taken. */
+  function inboxOf(...taps: [at: string, tap: object][]): string {
+    return taps.reduce((inbox, [at, tap]) => {
+      const decision = decide(tap, inbox, at);
+      if ('error' in decision) throw new Error(`${JSON.stringify(tap)}: ${decision.error}`);
+      return inbox + decision.line;
+    }, '');
+  }
+
+  it('writes a done with its item and an undo with its tap, and answers with the plant as status.json names it', () => {
+    expect(decide(DONE)).toEqual({
+      line: line({ ts, plant: 'fern', type: 'done', item: 'fern-repot-2027', src: 'page' }),
+      reply: { ts, name: 'Boston fern' },
+    });
+    expect(decide(undo(day('16:00:00')), inboxOf([day('16:00:00'), WATER]))).toEqual({
+      line: line({ ts, plant: 'pothos', type: 'undo', of: day('16:00:00'), src: 'page' }),
+      reply: { ts, name: 'Pothos' },
+    });
+  });
+
+  it('refuses a done for an unknown plant or a chore, or with an id that is not 1 to 64 of a-z, 0-9 and -', () => {
+    expect(decide({ ...DONE, item: 'a'.repeat(64) })).toHaveProperty('line');
+    const refused = [
+      { ...DONE, plant: 'jade' },
+      { ...DONE, plant: 'house' },
+      { plant: 'fern', type: 'done' },
+      ...['', 'a'.repeat(65), 'Fern', 'fern_repot', 'fern repot', 'fern\n', 7, null].map((item) => ({ ...DONE, item })),
+      { ...DONE, obs: null },
+      { ...WATER, item: 'fern-repot-2027' },
+      { ...undo(day('16:00:00')), obs: null },
+    ];
+    for (const tap of refused) expect(decide(tap), JSON.stringify(tap)).toMatchObject({ status: 400 });
+  });
+
+  describe('undo', () => {
+    const NONE = { status: 409, error: 'no such tap in the last 24 hours' };
+    const at = day('16:00:00');
+
+    it('is refused for an undo', () => {
+      const inbox = inboxOf([at, WATER], [day('16:01:00'), undo(at)]);
+      expect(decide(undo(day('16:01:00')), inbox)).toEqual(NONE);
+    });
+
+    it("is refused for another writer's line", () => {
+      const model = { ts: at, plant: 'pothos', type: 'water', obs: null, src: 'model' };
+      expect(decide(undo(at), line(model))).toEqual(NONE);
+      expect(decide(undo(at), line({ ...model, src: 'page' }))).toHaveProperty('line');
+    });
+
+    it('is refused for a ts no tap has', () => {
+      expect(decide(undo(day('16:00:01')), inboxOf([at, WATER]))).toEqual(NONE);
+    });
+
+    it('is refused for a tap on another plant', () => {
+      expect(decide(undo(at, 'fern'), inboxOf([at, WATER]))).toEqual(NONE);
+    });
+
+    it('is refused for a tap already undone', () => {
+      const inbox = inboxOf([at, WATER], [day('16:01:00'), undo(at)]);
+      expect(decide(undo(at), inbox)).toEqual({ status: 409, error: 'it was already undone' });
+    });
+
+    it('is refused for a tap over 24 hours old', () => {
+      const inbox = inboxOf([at, WATER]);
+      expect(decide(undo(at), inbox, day('16:00:00', '2026-12-20'))).toHaveProperty('line');
+      expect(decide(undo(at), inbox, day('16:00:01', '2026-12-20'))).toEqual(NONE);
+    });
+  });
+
+  describe('the stamp', () => {
+    const stampOf = (tap: object, inbox: string, at: string) => {
+      const decision = decide(tap, inbox, at);
+      return 'reply' in decision ? decision.reply.ts : decision;
+    };
+
+    it('is a second later than the last page line, whatever its plant, when the clock is not', () => {
+      const first = inboxOf([ts, WATER]);
+      expect(stampOf(DONE, first, ts)).toBe(day('16:20:06'));
+      expect(stampOf(undo(ts), first, ts)).toBe(day('16:20:06'));
+      const both = inboxOf([ts, WATER], [ts, DONE]);
+      expect(stampOf({ plant: 'fern', type: 'feed' }, both, ts)).toBe(day('16:20:07'));
+      expect(stampOf({ plant: 'fern', type: 'feed' }, both, day('16:21:00'))).toBe(day('16:21:00'));
+    });
+
+    it('is compared as a time, not as text', () => {
+      // 16:20:05 in this zone, written in one where it is already the next day.
+      const inbox = line({ ts: '2026-12-20T00:20:05+00:00', plant: 'fern', type: 'feed', obs: null, src: 'page' });
+      expect(stampOf(WATER, inbox, day('16:21:00'))).toBe(day('16:21:00'));
+    });
+
+    it("refuses a tap when the last one is over a minute ahead of the server's clock, and says so", () => {
+      const inbox = inboxOf([ts, WATER]);
+      expect(stampOf(DONE, inbox, day('16:19:05'))).toBe(day('16:20:06'));
+      expect(decide(DONE, inbox, day('16:19:04'))).toEqual({
+        status: 409,
+        error: `the last tap is stamped ${ts}, ahead of the server's clock`,
+      });
+    });
+  });
+
+  describe('a repeat', () => {
+    const DRY = { plant: 'pothos', type: 'check', obs: 'dry' };
+    const ALREADY = { status: 409, error: 'it was already recorded, 2026-12-19 16:20' };
+
+    it('of the same tap is refused for 10 seconds, and other taps are not', () => {
+      const inbox = inboxOf([ts, DRY]);
+      expect(decide(DRY, inbox, day('16:20:15'))).toEqual(ALREADY);
+      expect(decide(DRY, inbox, day('16:20:16'))).toHaveProperty('line');
+      for (const other of [WATER, { ...DRY, obs: 'wet' }, { ...DRY, plant: 'fern' }]) {
+        expect(decide(other, inbox), JSON.stringify(other)).toHaveProperty('line');
+      }
+    });
+
+    it('of a done is refused for 24 hours, and a done for another job is not', () => {
+      const inbox = inboxOf([ts, DONE]);
+      expect(decide(DONE, inbox, day('16:20:05', '2026-12-20'))).toEqual(ALREADY);
+      expect(decide(DONE, inbox, day('16:20:06', '2026-12-20'))).toHaveProperty('line');
+      expect(decide({ ...DONE, item: 'fern-prune-2027' }, inbox)).toHaveProperty('line');
+    });
+
+    it('is taken once the first was undone', () => {
+      expect(decide(DONE, inboxOf([ts, DONE], [ts, undo(ts, 'fern')]))).toHaveProperty('line');
+      expect(decide(DRY, inboxOf([ts, DRY], [ts, undo(ts)]))).toHaveProperty('line');
+    });
+  });
+
+  it('leaves undo lines out of the daily cap, and takes an undo when the cap is reached', () => {
+    const taps = (n: number) =>
+      Array.from({ length: n }, (_, i): [string, object] => [
+        day(`0${1 + Math.floor(i / 60)}:${String(i % 60).padStart(2, '0')}:00`),
+        WATER,
+      ]);
+    const under = inboxOf(...taps(DAILY_TAP_CAP - 1), [day('02:00:00'), undo(day('01:00:00'))]);
+    const full = under + inboxOf([day('02:01:00'), WATER]);
+    expect(decide(DONE, under)).toHaveProperty('line');
+    expect(decide(DONE, full)).toMatchObject({ status: 429 });
+    expect(decide(undo(day('02:01:00')), full)).toHaveProperty('line');
+  });
+
+  it('lists the page taps of the last 24 hours with the name and the undo of each, and nothing else', () => {
+    const inbox =
+      inboxOf([day('16:20:04'), WATER]) +
+      line({ ts: day('16:20:05'), plant: 'fern', type: 'water', obs: null, src: 'model', note: 'private' }) +
+      'not json\n' +
+      line({ ts: 'soon', plant: 'fern', type: 'water', src: 'page' }) +
+      inboxOf(
+        [day('16:20:05'), { plant: 'fern', type: 'check', obs: 'moist' }],
+        [day('17:00:00'), DONE],
+        [day('18:00:00'), { plant: 'jars', type: 'refresh' }],
+        [day('19:00:00'), undo(day('17:00:00'), 'fern')],
+      );
+    const listed = JSON.parse(JSON.stringify(listTaps(inbox, status, new Date(day('16:20:05', '2026-12-20')))));
+    expect(listed).toEqual([
+      { ts: day('16:20:05'), plant: 'fern', name: 'Boston fern', type: 'check', obs: 'moist' },
+      {
+        ts: day('17:00:00'),
+        plant: 'fern',
+        name: 'Boston fern',
+        type: 'done',
+        item: 'fern-repot-2027',
+        undone: day('19:00:00'),
+      },
+      { ts: day('18:00:00'), plant: 'jars', name: 'jars', type: 'refresh' },
+    ]);
   });
 });
 

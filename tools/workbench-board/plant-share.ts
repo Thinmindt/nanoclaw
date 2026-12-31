@@ -11,14 +11,14 @@ import fs from 'fs';
 
 import { AnchoredDir } from '../../src/anchored-dir.js';
 
-import { decideTap, localIsoTime, parseStatus, type PlantStatus } from './plants.js';
+import { decideTap, listTaps, parseStatus, type PlantStatus } from './plants.js';
 
 /** status.json is a seat's to write; a larger one is refused rather than read into memory. */
 const STATUS_CAP = 4 * 1024 * 1024;
 
 /**
- * The inbox only grows (the fold never trims it), so a tap reads its end: far
- * more than a day's page taps (50 lines of a few hundred bytes), and its last byte.
+ * The inbox only grows (the fold never trims it), so its end is read: far more than
+ * the taps and undos of the last 24 hours (at most 200 lines of under 200 bytes), and its last byte.
  */
 const INBOX_TAIL = 64 * 1024;
 
@@ -49,11 +49,30 @@ function readStatus(plants: AnchoredDir): PlantStatus {
   }
 }
 
+/** The inbox's last `INBOX_TAIL` bytes. */
+function readInbox(fd: number): string {
+  const { size } = fs.fstatSync(fd);
+  return readAt(fd, Math.max(0, size - INBOX_TAIL), Math.min(size, INBOX_TAIL));
+}
+
 export function readPlantStatus(anchor: string): PlantStatus {
   return withPlants(anchor, readStatus);
 }
 
-/** One tap: appends its line to `inbox.jsonl`, or answers why not. */
+/** The page taps of the last 24 hours. */
+export function readRecentTaps(anchor: string, now: Date): object[] {
+  return withPlants(anchor, (plants) => {
+    const status = readStatus(plants);
+    const fd = plants.openReadFd('inbox.jsonl');
+    try {
+      return listTaps(readInbox(fd), status, now);
+    } finally {
+      fs.closeSync(fd);
+    }
+  });
+}
+
+/** One tap or undo: appends its line to `inbox.jsonl`, or answers why not. */
 export function recordTap(anchor: string, body: string, now: Date): { status: number; reply: object } {
   return withPlants(anchor, (plants) => {
     const status = readStatus(plants);
@@ -65,16 +84,13 @@ export function recordTap(anchor: string, body: string, now: Date): { status: nu
       return { status: 409, reply: { error: 'plants/inbox.jsonl does not exist, and this server never creates it' } };
     }
     try {
-      const ts = localIsoTime(now, -now.getTimezoneOffset());
-      const { size } = fs.fstatSync(fd);
-      const tail = readAt(fd, Math.max(0, size - INBOX_TAIL), Math.min(size, INBOX_TAIL));
-      const decision = decideTap(body, status, tail, ts);
+      const decision = decideTap(body, status, readInbox(fd), now, -now.getTimezoneOffset());
       if ('error' in decision) return { status: decision.status, reply: { error: decision.error } };
       // A failed write is not taken back. Truncating to the size read above could cut a line another writer
       // appended in between. A tap line is one small write to a local file, so only a full disk or a signal
       // can cut it short; the page then says "not recorded", and the fold skips a fragment that does not parse.
       fs.writeFileSync(fd, decision.line);
-      return { status: 200, reply: { ts: decision.ts } };
+      return { status: 200, reply: decision.reply };
     } finally {
       fs.closeSync(fd);
     }

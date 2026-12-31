@@ -5,7 +5,7 @@
  * site, served the same way; `/running` lists what the host has running. Four
  * routes write: `/move`, `/note` and `/running/stop`, which record a card move, a
  * note or a request to stop one running thing, sent by the owner from a page the
- * board renders, and the plant page's tap, which passes the shared write guard.
+ * board renders, and the plant page's tap or undo, which passes the shared write guard.
  */
 import fs from 'node:fs';
 import http from 'node:http';
@@ -48,7 +48,7 @@ import {
 } from './note.js';
 import { pageFault } from './page-links.js';
 import type { ParticleLifeConfig } from './particle-life.js';
-import { readPlantStatus, recordTap } from './plant-share.js';
+import { readPlantStatus, readRecentTaps, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
 import {
   STOP_TOKEN_WORDS,
@@ -138,14 +138,15 @@ const SITE_HEADERS = {
 
 /**
  * The plant site's files, set here for the same reason. They may load one script, by its full address, and that script
- * may reach the tap only: `connect-src 'self'` would let it reach `/move` too.
+ * may reach the tap and the recent taps only: `connect-src 'self'` would let it reach `/move` too.
  */
 function plantSiteHeaders(host: string): Record<string, string> {
   return {
     ...ALWAYS,
     'Content-Security-Policy':
       `default-src 'none'; script-src https://${host}/plant-taps.js; style-src 'self'; img-src 'self'; ` +
-      `connect-src https://${host}/plants/tap; form-action 'none'; base-uri 'none'; frame-ancestors 'none'`,
+      `connect-src https://${host}/plants/tap https://${host}/plants/taps; form-action 'none'; ` +
+      `base-uri 'none'; frame-ancestors 'none'`,
     'Referrer-Policy': 'no-referrer',
   };
 }
@@ -238,6 +239,13 @@ const ROUTES = new Map<string, Route>([
     (config) => ({ type: 'text/html; charset=utf-8', body: renderPlants(readPlantStatus(config.plantsAnchor)) }),
   ],
   [
+    '/plants/taps',
+    (config, now) => ({
+      type: 'application/json',
+      body: JSON.stringify(readRecentTaps(config.plantsAnchor, new Date(now()))),
+    }),
+  ],
+  [
     '/running',
     (config, now) => {
       const { list, error } = readHostList(config.runningList);
@@ -253,11 +261,11 @@ const ROUTE_HEADERS = new Map<string, Record<string, string>>([
   ['/running', FORM_HEADERS],
 ]);
 
-type WriteRoute = (config: BoardConfig, body: string) => { status: number; reply: object };
+type WriteRoute = (config: BoardConfig, body: string, now: () => number) => { status: number; reply: object };
 
 /** The plant tap: reached only past writeRefusal. The form routes have their own checks. */
 const WRITE_ROUTES = new Map<string, WriteRoute>([
-  ['/plants/tap', (config, body) => recordTap(config.plantsAnchor, body, new Date())],
+  ['/plants/tap', (config, body, now) => recordTap(config.plantsAnchor, body, new Date(now()))],
 ]);
 
 /** The line the server logs once it listens; deploy.sh reads the commit from its end. */
@@ -593,7 +601,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
       req.on('data', (chunk: Buffer) => chunks.push(chunk));
       req.on('end', () => {
         try {
-          const { status, reply } = write(config, Buffer.concat(chunks).toString('utf8'));
+          const { status, reply } = write(config, Buffer.concat(chunks).toString('utf8'), now);
           respond(status, 'application/json', JSON.stringify(reply));
         } catch (err) {
           error = err instanceof Error ? err.message : String(err);
