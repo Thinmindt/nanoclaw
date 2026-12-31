@@ -189,8 +189,8 @@ No agent can list or stop: the host refuses both commands to any caller inside a
 file, nor its own command socket, into one.
 
 The host can also take requests to stop an entry from a file, for the workbench board, once `RUNNING_STOP_REQUESTS`
-in `.env` names it (step 5). Without the setting the host reads nothing. The board has no page that writes
-requests yet: until it does, a request is a line added by hand, and a real stop. Each is one line, as in
+in `.env` names it (step 5). Without the setting the host reads nothing. The board's `/running` page lists what is
+running and writes a request when the owner confirms a stop there. Each is one line, as in
 `resources/stop-request.example.jsonl`: when it was confirmed, the entry's id, kind and seat, and the login that
 confirmed it. The host reads the file every 5 seconds and treats a request like `ncl running stop <id> --by
 "board (<login>)"`: only a working entry on its own list, 5 minutes from when it takes the request.

@@ -2,13 +2,15 @@
  * The board's HTTP layer: one listener on 127.0.0.1, reached only through
  * Tailscale Serve. `/` is a shell that frames the PM's own static site, which
  * `/site/...` serves as bytes; `/plants` opens the plant page's author's own
- * site, served the same way. Three routes write: `/move` and `/note`, which
- * record a card move or a note the owner sent from a page the host renders, and
- * the plant page's tap, which passes the shared write guard.
+ * site, served the same way; `/running` lists what the host has running. Four
+ * routes write: `/move`, `/note` and `/running/stop`, which record a card move, a
+ * note or a request to stop one running thing, sent by the owner from a page the
+ * board renders, and the plant page's tap, which passes the shared write guard.
  */
 import fs from 'node:fs';
 import http from 'node:http';
 
+import { appendStopRequest, readHostList } from './host-files.js';
 import {
   MOVE_BODY_CAP,
   MOVE_TOKEN_WORDS,
@@ -48,6 +50,19 @@ import { pageFault } from './page-links.js';
 import type { ParticleLifeConfig } from './particle-life.js';
 import { readPlantStatus, recordTap } from './plant-share.js';
 import { localIsoTime, renderPlants } from './plants.js';
+import {
+  STOP_TOKEN_WORDS,
+  type StopPlan,
+  asked,
+  findStoppable,
+  notAsked,
+  renderAsked,
+  renderRunning,
+  renderStopConfirm,
+  renderStopProblem,
+  renderStopRefused,
+  stopRefusal,
+} from './running.js';
 import { findItem, readSiteFile } from './workbench.js';
 
 export interface BoardConfig {
@@ -59,8 +74,10 @@ export interface BoardConfig {
   login: string;
   /** A folder no seat can write, holding `agent-share/plants/`. */
   plantsAnchor: string;
-  /** A folder no seat can write, where `board/` records the moves and the notes. */
+  /** A folder no seat can write, where `board/` records the moves, the notes and the stop requests. */
   exports: string;
+  /** The file the host lists what is running in: its `data/running.json`. */
+  runningList: string;
   log?: (line: string) => void;
   /** The clock, in milliseconds; tests set it. */
   now?: () => number;
@@ -82,6 +99,7 @@ export function readSettings(env: NodeJS.ProcessEnv): BoardConfig & { particleLi
     login: setting('BOARD_LOGIN'),
     plantsAnchor: setting('BOARD_PLANTS_ANCHOR'),
     exports: setting('BOARD_EXPORTS'),
+    runningList: setting('BOARD_RUNNING_LIST'),
     particleLife: {
       host: setting('BOARD_PARTICLE_LIFE_HOST'),
       exports: setting('BOARD_PARTICLE_LIFE_EXPORTS'),
@@ -133,8 +151,8 @@ function plantSiteHeaders(host: string): Record<string, string> {
 }
 
 /**
- * The confirm page, the note page and their POSTs: top-level only, no script. `same-origin`
- * referrers keep the form POST's Origin the board's own instead of `null`.
+ * The confirm pages, the note page and their POSTs, and the list of what is running: top-level only, no script.
+ * `same-origin` referrers keep a form POST's Origin the board's own instead of `null`.
  */
 const FORM_HEADERS = {
   ...ALWAYS,
@@ -208,7 +226,8 @@ export function writeRefusal(
 const css = fs.readFileSync(new URL('./board.css', import.meta.url));
 const plantsScript = fs.readFileSync(new URL('./plant-taps.js', import.meta.url));
 
-type Route = (config: BoardConfig) => { type: string; body: string | Buffer };
+/** `error` is for the log line: what the page could not show. */
+type Route = (config: BoardConfig, now: () => number) => { type: string; body: string | Buffer; error?: string };
 
 /** This listener's read routes, matched on the raw request path. Anything else is 404. */
 const ROUTES = new Map<string, Route>([
@@ -218,12 +237,25 @@ const ROUTES = new Map<string, Route>([
     '/plants/log',
     (config) => ({ type: 'text/html; charset=utf-8', body: renderPlants(readPlantStatus(config.plantsAnchor)) }),
   ],
+  [
+    '/running',
+    (config, now) => {
+      const { list, error } = readHostList(config.runningList);
+      return { type: HTML, body: renderRunning(list, now()), error };
+    },
+  ],
   ['/plant-taps.js', () => ({ type: 'text/javascript; charset=utf-8', body: plantsScript })],
+]);
+
+/** The headers of a route in ROUTES, where they are not SECURITY_HEADERS. */
+const ROUTE_HEADERS = new Map<string, Record<string, string>>([
+  ['/', SHELL_HEADERS],
+  ['/running', FORM_HEADERS],
 ]);
 
 type WriteRoute = (config: BoardConfig, body: string) => { status: number; reply: object };
 
-/** The plant tap: reached only past writeRefusal. `/move` and `/note` have their own checks. */
+/** The plant tap: reached only past writeRefusal. The form routes have their own checks. */
 const WRITE_ROUTES = new Map<string, WriteRoute>([
   ['/plants/tap', (config, body) => recordTap(config.plantsAnchor, body, new Date())],
 ]);
@@ -250,8 +282,8 @@ interface Answer {
 
 /** A route whose GET renders a form with a token, and whose POST records what the owner sent. */
 interface FormRoute {
-  /** The page for what the address asks, or what is wrong with it. */
-  show: (query: URLSearchParams) => { page: string } | { problem: string };
+  /** The page for what the address asks, or what is wrong with it; `error` is for the log, when it says more. */
+  show: (query: URLSearchParams) => { page: string } | { problem: string; error?: string };
   /** The most a POST's body may hold, in bytes. */
   bodyCap: number;
   /** `body` is what arrived, cut at the cap when `over`. */
@@ -368,6 +400,46 @@ export function createBoardServer(config: BoardConfig): http.Server {
     }
   }
 
+  const stopTokens = new Tokens<StopPlan>(TOKEN_LIFE_MS, STOP_TOKEN_WORDS);
+
+  /** A POST to `/running/stop`. The request is checked before the token, as for a note. */
+  function postStop(headers: http.IncomingHttpHeaders, body: Buffer, over: boolean): Answer {
+    const refused = (refusal: Refusal): Answer => ({
+      status: refusal.status,
+      page: renderStopRefused(refusal),
+      error: refusal.reason,
+    });
+    if (over) return refused({ status: 413, reason: 'body too large', page: 'The tap carried too much.' });
+    const fault = requestRefusal(headers, config);
+    if (fault) return refused(fault);
+    const form = new URLSearchParams(body.toString('utf8'));
+    const taken = stopTokens.take(form.get('token') ?? '', now());
+    if ('refusal' in taken) return refused(taken.refusal);
+
+    const { plan, renderedAt } = taken;
+    const spent = (refusal: Refusal): Answer => {
+      plan.outcome = notAsked(refusal.page);
+      return refused(refusal);
+    };
+    const early = tooSoon(renderedAt, now());
+    if (early) return spent(early);
+    if (!form.has('tick')) return spent({ status: 400, reason: 'not ticked', page: 'The box was not ticked.' });
+    // Read before the clock, so a list written in between is not from the future.
+    const { list, error } = readHostList(config.runningList);
+    const at = now();
+    const refusal = stopRefusal(list, plan.entry, at);
+    if (refusal) return spent({ ...refusal, reason: error ?? refusal.reason });
+    const { id, kind, seat } = plan.entry;
+    try {
+      appendStopRequest(config.exports, { time: new Date(at).toISOString(), id, kind, seat, login: config.login });
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      return spent({ status: 500, reason, page: 'The board could not write the request.' });
+    }
+    plan.outcome = asked(at);
+    return { status: 200, page: renderAsked(plan.entry, at) };
+  }
+
   const forms = new Map<string, FormRoute>([
     [
       '/move',
@@ -397,6 +469,22 @@ export function createBoardServer(config: BoardConfig): http.Server {
         renderRefused: renderNoteRefused,
       },
     ],
+    [
+      '/running/stop',
+      {
+        show: (query) => {
+          const { list, error } = readHostList(config.runningList);
+          const found = findStoppable(list, query.get('id') ?? '', now());
+          return 'refusal' in found
+            ? { problem: found.refusal.page, error }
+            : { page: renderStopConfirm(found.entry, stopTokens.issue({ entry: found.entry }, now())) };
+        },
+        bodyCap: MOVE_BODY_CAP,
+        post: postStop,
+        renderProblem: renderStopProblem,
+        renderRefused: renderStopRefused,
+      },
+    ],
   ]);
 
   const plantSite: Site = {
@@ -416,7 +504,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
     const [formPath] = url.split('?', 1);
     const form = forms.get(formPath);
     const site = sites.find(({ prefix }) => url.startsWith(prefix));
-    const policy = form ? FORM_HEADERS : (site?.headers ?? (url === '/' ? SHELL_HEADERS : SECURITY_HEADERS));
+    const policy = form ? FORM_HEADERS : (site?.headers ?? ROUTE_HEADERS.get(url) ?? SECURITY_HEADERS);
     const respond = (status: number, type: string, body: string | Buffer): void => {
       res.writeHead(status, { ...policy, 'Content-Type': type });
       res.end(body);
@@ -471,7 +559,7 @@ export function createBoardServer(config: BoardConfig): http.Server {
           return respond(500, HTML, form.renderProblem('The board could not read the workbench.'));
         }
         if ('problem' in shown) {
-          error = shown.problem;
+          error = shown.error ?? shown.problem;
           return respond(400, HTML, form.renderProblem(shown.problem));
         }
         return respond(200, HTML, shown.page);
@@ -530,11 +618,12 @@ export function createBoardServer(config: BoardConfig): http.Server {
     if (!route) return respond(404, TEXT, 'not found\n');
     let page: ReturnType<Route>;
     try {
-      page = route(config);
+      page = route(config, now);
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
       return respond(500, TEXT, 'board unavailable\n');
     }
+    error = page.error;
     respond(200, page.type, page.body);
   });
 
