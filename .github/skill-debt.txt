@@ -1,0 +1,2 @@
+# Changes to upstream's files that no skill carries yet, each with its count of uncarried lines.
+# CI holds this list to shrinking. How to read and remake it: docs/fork-recipe.md, "The skill check".

@@ -210,6 +210,8 @@ Four types of skills (see [CONTRIBUTING.md](CONTRIBUTING.md)). Gateway install s
 
 Before creating a PR, adding a skill, or preparing any contribution, you MUST read [CONTRIBUTING.md](CONTRIBUTING.md). It covers accepted change types, the skill types and their guidelines, `SKILL.md` format rules, and the pre-submission checklist.
 
+In this fork a feature or a fix ships as a skill, never as a bare core edit ([docs/skills-model.md](docs/skills-model.md)); CI checks it ([docs/fork-recipe.md](docs/fork-recipe.md#the-skill-check)).
+
 ## PR Hygiene
 
 Before creating a PR, run these checks:

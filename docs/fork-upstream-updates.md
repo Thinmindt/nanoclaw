@@ -94,6 +94,9 @@ first real run.
   waits for the new host (`setup/lib/restart.sh:59`, `:94-96`). If `deploy-live` stops before it fast-forwards,
   the checkout is unchanged and the same script starts the old host; if a step fails after, follow the way back
   it prints first. Every other item is done before the merge or after the deploy, and its line says which.
+- **The skills' patches and the list of uncarried changes.** On the branch, bring the patches up to date, remake the
+  list and get the owner's yes to what moved ([the skill check](fork-recipe.md#the-skill-check)). In the form, the
+  update is "Not a skill: version bump".
 - **Merge commit only, never squash or rebase.** Stable measures the fork's upstream history by
   `git merge-base HEAD <upstream>/main` (`scripts/update/channel.ts:184`). A squash or rebase leaves no upstream
   commit in the fork's history, so the merge-base stays where it was and the next run takes the merged release

@@ -4,7 +4,8 @@ on:
   pull_request:
     branches: [main]
   # A post-merge run on main, so main itself carries a verdict and not only the
-  # pull requests that fed it. Nothing below reads the pull_request payload.
+  # pull requests that fed it. Only skill-carried reads the pull_request payload,
+  # for the number; on a push there is none, and it judges no description.
   push:
     branches: [main]
 
@@ -153,10 +154,44 @@ jobs:
             exit 1
           fi
 
+  # Red when this fork differs from upstream in a way no skill carries and
+  # .github/skill-debt.txt does not list. docs/fork-recipe.md, "The skill check",
+  # says what each red means.
+  skill-carried:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Fetch upstream's main
+        run: git fetch --no-tags https://github.com/nanocoai/nanoclaw.git +main:refs/remotes/upstream/main
+      # HEAD's first parent is main before this change. The description is read
+      # now and not from the event, so a re-run sees an edit.
+      - name: Every change is carried by a skill or on the list
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if [ -n "$PR" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .body > "$RUNNER_TEMP/body.md"
+            pnpm exec tsx scripts/skill-carried.ts --base HEAD^1 --form "$RUNNER_TEMP/body.md"
+          else
+            pnpm exec tsx scripts/skill-carried.ts --base HEAD^1
+          fi
+
   # Repository rules require exact `ci`; always run it so matrix failures remain blocking.
   ci:
     if: always()
-    needs: [checks, test, container-test, iron-front, skill-pins]
+    needs: [checks, test, container-test, iron-front, skill-pins, skill-carried]
     permissions: {}
     runs-on: ubuntu-26.04
     steps:
@@ -166,6 +201,7 @@ jobs:
           test "${{ needs.container-test.result }}" = success
           test "${{ needs.iron-front.result }}" = success
           test "${{ needs.skill-pins.result }}" = success
+          test "${{ needs.skill-carried.result }}" = success
 
   # The single check the main ruleset will require, in every repo under the same
   # name. It needs `ci` as well as `test` so the older required context and the
@@ -174,7 +210,7 @@ jobs:
   gate:
     name: gate
     if: always()
-    needs: [checks, test, container-test, iron-front, skill-pins, ci]
+    needs: [checks, test, container-test, iron-front, skill-pins, skill-carried, ci]
     permissions: {}
     runs-on: ubuntu-26.04
     timeout-minutes: 5
@@ -187,3 +223,4 @@ jobs:
           test "${{ needs.ci.result }}" = success
           test "${{ needs.iron-front.result }}" = success
           test "${{ needs.skill-pins.result }}" = success
+          test "${{ needs.skill-carried.result }}" = success

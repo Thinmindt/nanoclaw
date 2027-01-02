@@ -13,6 +13,7 @@
 # Not run here, and why (scripts/check-sh.test.ts reads these "skip:" lines):
 # skip: pnpm install --frozen-lockfile (never installs; it checks against the node_modules already in place)
 # skip: iron-front job (needs Go 1.26.1 and fetches stock Iron over the network)
+# skip: skill-carried job (needs upstream's main fetched: docs/fork-recipe.md, "The skill check")
 # skip: verify-agent-image workflow (needs ECR and GitHub OIDC)
 # skip: registry-skills workflow (reads the registry branches from local git refs)
 # skip: Node 22/24 matrix (one local Node, whichever is on PATH)
