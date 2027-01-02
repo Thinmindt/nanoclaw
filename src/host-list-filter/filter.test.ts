@@ -1,5 +1,6 @@
 /** The filter between a real client socket and a fake gateway that records what reaches it. */
 import { spawn, type ChildProcess } from 'node:child_process';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import http from 'node:http';
 import net, { type AddressInfo } from 'node:net';
@@ -116,12 +117,17 @@ const request = (line: string, ...headers: string[]) =>
   `${[`${line} HTTP/1.1`, 'Host: h', ...headers].join('\r\n')}\r\n\r\n`;
 
 let filters: http.Server[] = [];
-async function filter({ watching = false, gatewayPort = portOf(gateway), hosts = HOSTS } = {}) {
+async function filter({
+  watching = false,
+  gatewayHost = '127.0.0.1',
+  gatewayPort = portOf(gateway),
+  hosts = HOSTS,
+} = {}) {
   const server = createFilter({
     seat: 'ag-pm',
     hosts: new Set(hosts),
     watching,
-    gateway: { host: '127.0.0.1', port: gatewayPort },
+    gateway: { host: gatewayHost, port: gatewayPort },
   });
   filters.push(server);
   return listen(server);
@@ -187,7 +193,7 @@ describe('a refusal', () => {
 });
 
 it.each(['CONNECT localhost:PORT', 'GET http://localhost:PORT/'])(
-  'with the gateway down, %s gets 502, the log says why, and the host itself is never dialed',
+  'with the gateway down at both its addresses, %s gets 502, the log says why, and the host itself is never dialed',
   async (line) => {
     let dialed = 0;
     const host = net.createServer(() => (dialed += 1));
@@ -195,13 +201,22 @@ it.each(['CONNECT localhost:PORT', 'GET http://localhost:PORT/'])(
     const gatewayPort = await listen(unused);
     await new Promise((resolve) => unused.close(resolve));
     // Watching, so that a host on a port a test can open gets past the list.
-    const port = await filter({ watching: true, hosts: ['localhost'], gatewayPort });
+    const port = await filter({ watching: true, hosts: ['localhost'], gatewayHost: 'gateway.example', gatewayPort });
+    vi.spyOn(dns, 'lookup').mockImplementation(((
+      _host: string,
+      _options: object,
+      done: (...found: unknown[]) => void,
+    ) =>
+      done(null, [
+        { address: '127.0.0.1', family: 4 },
+        { address: '::1', family: 6 },
+      ])) as typeof dns.lookup);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     const client = connect(port, request(line.replace('PORT', String(await listen(host))), LOGIN));
     await eventually(() => expect(client.received).toMatch(/^HTTP\/1\.1 502 Bad Gateway\r\n/));
     expect(dialed).toBe(0);
-    expect(log).toHaveBeenLastCalledWith(expect.stringMatching(/^host-list-filter: seat ag-pm: .*ECONNREFUSED/));
+    expect(log).toHaveBeenLastCalledWith('host-list-filter: seat ag-pm: the gateway connection failed: ECONNREFUSED');
     host.close();
     vi.restoreAllMocks();
   },

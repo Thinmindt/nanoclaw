@@ -37,9 +37,9 @@ export function createFilter({ seat, hosts, watching, gateway }: FilterOptions):
       agent: false,
     });
 
-  /** Logs why the gateway gave no full answer, unless it is the client that left. */
-  const logFailure = (client: { destroyed: boolean }, err: Error): void => {
-    if (!client.destroyed) console.log(`host-list-filter: seat ${seat}: the gateway connection failed: ${err.message}`);
+  /** Logs why the gateway gave no full answer, unless it is the client that left. Not every error has a message. */
+  const logFailure = (client: { destroyed: boolean }, err: NodeJS.ErrnoException): void => {
+    if (!client.destroyed) console.log(`host-list-filter: seat ${seat}: the gateway connection failed: ${err.code}`);
   };
 
   const server = http.createServer((req, res) => {
