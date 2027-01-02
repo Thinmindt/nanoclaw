@@ -82,5 +82,9 @@ all.
 - **"did not start":** the rest of the line names the seat and the entry, or the file error. Fix the lists file.
 - **Every request gets 407:** the client sent no login, sent two, or sent one the gateway would ignore. It must be one
   `Proxy-Authorization: Basic <base64>` header, with a capital `B` and padded base64.
-- **502:** the log line names the cause. `ECONNREFUSED` or `ENOTFOUND`: the gateway is down, or the gateway host or port
-  given at the start is wrong. With no line, the gateway tried to switch protocols.
+- **502 with a log line:** the line ends in the error's code. `ECONNREFUSED` or `ENOTFOUND` means that the gateway is
+  down, or that the gateway host or port given at the start is wrong.
+- **502 with no log line:** it is the gateway's own answer, for a site it could not reach, say. An upgrade (see "Not
+  carried") gets one too.
+- **A connection error in place of a 403 or 502:** the client sent `Connection: close` and a very large body (30 MB
+  in a trial, not 1 MB). Node closes such a connection as soon as it has answered.
