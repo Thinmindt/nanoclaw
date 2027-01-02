@@ -9,6 +9,8 @@ Three checks, run from the NanoClaw project root with the new group's id. Each i
 The agent's own install skill (`/add-project-manager` and the like) sets the model, mounts, and
 destinations; this skill is what every agent needs regardless of template.
 
+## Steps
+
 ### 1. CLI scope is `group`, explicitly
 
 ```bash
@@ -47,7 +49,3 @@ dashboard API answers from the agents' network: a gateway that requires its admi
 every agent knock, and `/v1/health` answers without a key. Fix that at the network (a rule keyed on
 the egress network's bridge, which then covers every present and future agent container) before
 first contact. A rule keyed on one container's address covers only that container.
-
-## Removing
-
-This skill is instructions only; delete `.claude/skills/check-new-agent/` and nothing else changes.
