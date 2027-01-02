@@ -29,10 +29,11 @@ host asked for. The first row that fits wins:
 | Anything else | 403 | passed on, with one log line |
 
 - **Watching is not harmless:** only the last row changes. Every other refusal holds in both modes.
-- **The gateway's own answer** comes back with its status, headers and body, its 407 or 403 included.
-- **With the gateway down** the answer is 502.
+- **The gateway's own answer** comes back with its status, headers and body, its 407 or 403 included. On a full
+  address, Node adds `Connection` and `Keep-Alive` headers for its own side.
+- **With the gateway down** the answer is 502, and one log line says why.
 - **Known gap:** it sees names, not addresses, so a public name that points at a private address passes.
-- **Not carried:** trailers, and a protocol upgrade (WebSocket) on a full `http://` address. Inside a CONNECT
+- **Not carried:** trailers, and a protocol upgrade (WebSocket) on a full address, which gets 502. Inside a CONNECT
   tunnel both pass untouched.
 
 ## The lists file
@@ -72,11 +73,14 @@ The skill adds files and edits none, so there is no wiring to test. It uses Node
 node dist/host-list-filter/main.js <seat> <lists file> <gateway host> <gateway port> <port> [--watch]
 ```
 
-It listens on every interface and prints one line with its seat, mode and port.
+It listens on every interface and prints one line with its seat and port. It can't tell who is calling: any login the
+gateway would count gets this seat's hosts. So **its port must be reachable by its own seat alone**, the Scout's above
+all.
 
 ## Troubleshooting
 
 - **"did not start":** the rest of the line names the seat and the entry, or the file error. Fix the lists file.
 - **Every request gets 407:** the client sent no login, sent two, or sent one the gateway would ignore. It must be one
   `Proxy-Authorization: Basic <base64>` header, with a capital `B` and padded base64.
-- **502:** the gateway is down, or the gateway host or port given at the start is wrong.
+- **502:** the log line names the cause. `ECONNREFUSED` or `ENOTFOUND`: the gateway is down, or the gateway host or port
+  given at the start is wrong. With no line, the gateway tried to switch protocols.

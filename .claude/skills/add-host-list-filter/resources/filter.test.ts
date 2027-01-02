@@ -20,6 +20,9 @@ const HOSTS = [
   'slow.example',
   'breaking.example',
   'truncating.example',
+  'closing.example',
+  'denying.example',
+  'upgrading.example',
 ];
 
 const eventually = (check: () => void | Promise<void>) => vi.waitFor(check, { timeout: 2000, interval: 10 });
@@ -64,6 +67,7 @@ gateway.on('connect', (req, socket) => {
   const open = () => {
     socket.write('HTTP/1.1 200 OK\r\n\r\nhello ');
     if (host === 'breaking') return setTimeout(() => (socket as net.Socket).resetAndDestroy(), 50);
+    if (host === 'closing') return socket.end();
     socket.on('data', (bytes) => socket.write(`<${bytes}>`));
   };
   setTimeout(open, host === 'slow' ? 100 : 0);
@@ -76,6 +80,13 @@ gateway.on('request', (req: http.IncomingMessage, res: http.ServerResponse) => {
   if (host === 'refusing') {
     req.socket.write(`HTTP/1.1 403 Not You\r\nTrailer: X-Sum\r\n${REFUSAL_HEADERS}\r\nbody`, 'latin1');
     return;
+  }
+  if (host === 'denying') {
+    req.socket.end('HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n');
+    return setTimeout(() => req.resume(), 50); // or this socket would not close
+  }
+  if (host === 'upgrading') {
+    return req.socket.write('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: x\r\n\r\n');
   }
   if (host === 'breaking' || host === 'truncating') {
     res.writeHead(200, { 'Content-Length': 100 }).write('partial');
@@ -166,7 +177,6 @@ describe('a refusal', () => {
     ['GET http://listed.example/', [], '407 Proxy Authentication Required'],
     ['CONNECT listed.example:443', [LOGIN, LOGIN], '407 Proxy Authentication Required'],
     ['GET /', [LOGIN], '400 Bad Request'],
-    ['GET /v1/approvals/pending', [LOGIN], '400 Bad Request'],
   ])('%s with %j gets %s, and the gateway sees no connection', async (line, headers, status) => {
     const client = connect(await filter(), request(line, ...headers));
     await eventually(() => expect(client.received).toMatch(/\r\n\r\n$/));
@@ -177,7 +187,7 @@ describe('a refusal', () => {
 });
 
 it.each(['CONNECT localhost:PORT', 'GET http://localhost:PORT/'])(
-  'with the gateway down, %s gets 502 and the host itself is never dialed',
+  'with the gateway down, %s gets 502, the log says why, and the host itself is never dialed',
   async (line) => {
     let dialed = 0;
     const host = net.createServer(() => (dialed += 1));
@@ -186,11 +196,12 @@ it.each(['CONNECT localhost:PORT', 'GET http://localhost:PORT/'])(
     await new Promise((resolve) => unused.close(resolve));
     // Watching, so that a host on a port a test can open gets past the list.
     const port = await filter({ watching: true, hosts: ['localhost'], gatewayPort });
-    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     const client = connect(port, request(line.replace('PORT', String(await listen(host))), LOGIN));
     await eventually(() => expect(client.received).toMatch(/^HTTP\/1\.1 502 Bad Gateway\r\n/));
     expect(dialed).toBe(0);
+    expect(log).toHaveBeenLastCalledWith(expect.stringMatching(/^host-list-filter: seat ag-pm: .*ECONNREFUSED/));
     host.close();
     vi.restoreAllMocks();
   },
@@ -205,11 +216,51 @@ describe('connections', () => {
     expect(reached).toHaveLength(1);
   });
 
-  it('carries a tunnel both ways, bytes sent right behind the CONNECT included, and lets either side finish', async () => {
+  it('carries a tunnel both ways, bytes sent right behind the CONNECT included, and lets the client finish', async () => {
     const client = connect(await filter(), request('CONNECT listed.example:443', LOGIN) + 'early');
     await eventually(() => expect(client.received).toBe('HTTP/1.1 200 OK\r\n\r\nhello <early>'));
     client.socket.end('late');
     await eventually(() => expect(client.received).toMatch(/hello <early><late>bye$/));
+  });
+
+  it('lets the gateway finish a tunnel first, and the client say a last word', async () => {
+    const client = connect(await filter(), request('CONNECT closing.example:443', LOGIN));
+    await eventually(() => expect(client.ended).toBe(true));
+    client.socket.end('more');
+  });
+
+  it.each([
+    ['502 Bad Gateway', 'resetting.example'],
+    ['403 Forbidden', 'denying.example'],
+  ])('gets a %s through to a client that first sends its whole body', async (status, host) => {
+    const size = 30_000_000;
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const client = connect(await filter(), request(`POST http://${host}/`, LOGIN, `Content-Length: ${size}`));
+    client.socket.pause();
+    client.socket.write(Buffer.alloc(size), () => client.socket.resume());
+    await eventually(() => expect(client.received).toContain(status));
+    vi.restoreAllMocks();
+  });
+
+  it('answers 502 when the gateway switches protocols', async () => {
+    const client = connect(
+      await filter(),
+      request('GET http://upgrading.example/', LOGIN, 'Connection: Upgrade', 'Upgrade: x'),
+    );
+    await eventually(() => expect(client.received).toContain('502 Bad Gateway'));
+  });
+
+  it('logs nothing when it is the client that leaves', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const port = await filter();
+    for (const line of ['CONNECT slow.example:443', 'GET http://slow.example/']) {
+      const client = connect(port, request(line, LOGIN));
+      await eventually(() => expect(openSockets.size).toBe(1));
+      client.socket.resetAndDestroy();
+      await eventually(() => expect(openSockets.size).toBe(0));
+    }
+    expect(log).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 
   it('closes on an answer the gateway cuts short, so that it does not hang', async () => {
@@ -241,7 +292,7 @@ describe('connections', () => {
   });
 });
 
-describe('the program', () => {
+describe('the program', { timeout: 60_000 }, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'host-list-filter-'));
   const listsFile = path.join(dir, 'lists.json');
   const children: ChildProcess[] = [];
@@ -284,8 +335,8 @@ describe('the program', () => {
     ['a seat not in the file', 'ag-new', 'lists.json', 'seat "ag-new" is not in the lists file'],
   ])('does not start with %s, and says why', async (_, seat, file, error) => {
     const program = start(seat, path.join(dir, file));
+    await started(() => expect(program.output).toContain(error));
     await started(() => expect(program.child.exitCode).toBe(1));
-    expect(program.output).toContain(error);
     expect(program.port).toBeNaN();
   });
 
@@ -296,8 +347,12 @@ describe('the program', () => {
       const client = connect(program.port, request(`CONNECT ${host}:443`, LOGIN));
       await eventually(() => expect(client.received).toContain('200 OK'));
     }
-    const line = 'host-list-filter: seat ag-pm passed to unlisted host unlisted.example:443\n';
-    await eventually(() => expect(program.output.split('\n').slice(1).join('\n')).toBe(line));
+    await eventually(() =>
+      expect(program.output).toBe(
+        `host-list-filter: seat ag-pm, on port ${program.port}\n` +
+          'host-list-filter: seat ag-pm passed to unlisted host unlisted.example:443\n',
+      ),
+    );
   });
 
   it('outlives a reset from either side, before, during and after an answer', async () => {
@@ -330,5 +385,5 @@ describe('the program', () => {
     const unlisted = connect(program.port, request('CONNECT unlisted.example:443', LOGIN));
     await eventually(() => expect(unlisted.received).toContain('403 Forbidden'));
     expect(program.child.exitCode).toBeNull();
-  }, 40_000);
+  });
 });

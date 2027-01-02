@@ -26,6 +26,5 @@ try {
 const gateway = { host: gatewayHost, port: Number(gatewayPort) };
 const server = createFilter({ seat, hosts, watching: values.watch, gateway });
 server.listen(Number(port), () => {
-  const mode = values.watch ? 'watching' : 'enforcing';
-  console.log(`host-list-filter: seat ${seat}, ${mode}, on port ${(server.address() as AddressInfo).port}`);
+  console.log(`host-list-filter: seat ${seat}, on port ${(server.address() as AddressInfo).port}`);
 });
