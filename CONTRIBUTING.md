@@ -196,11 +196,11 @@ Test your contribution on a fresh clone before submitting. For skills, run the s
 
    Check one box, not several — with zero or multiple boxes checked, the workflow falls back to your PR title's [conventional-commit](https://www.conventionalcommits.org/) prefix (`fix:` → `kind/bug`, `feat:` → `kind/feature`, `docs:` → `kind/documentation`, `refactor:`/`chore:` → `kind/cleanup`). If that is ambiguous too, no kind is applied and a maintainer classifies the PR at triage; nothing is auto-closed.
 
-5. **Skill delivery is separate from kind.** If your PR ships a skill, check the skill box in the Skill delivery section — a skill can be a feature, a fix, or a docs change, and the checkbox adds `delivery/skill` without changing the kind.
+5. **Skill delivery is separate from kind.** If your PR ships a skill, check the skill box in the Skill delivery section and name the skill — a skill can be a feature, a fix, or a docs change, and the checkbox adds `delivery/skill` without changing the kind. Otherwise check "Not a skill" and give the reason: documentation, CI or version bump. CI's `skill-carried` job is red until one box is filled in ([the skill check](docs/fork-recipe.md#the-skill-check)).
 
 6. **AI assistance.** If AI tools or agents helped produce the change, check the disclosure box. The human-review attestation — "A human has reviewed this PR and stands behind every change" — is required either way: you must stand behind every line you submit.
 
-7. **Opening PRs from the CLI or API** (`gh pr create`, agents): GitHub does not apply the template there, so paste `.github/PULL_REQUEST_TEMPLATE.md` into the body — or at minimum use a conventional-commit title so the kind fallback can classify the PR.
+7. **Opening PRs from the CLI or API** (`gh pr create`, agents): GitHub does not apply the template there, so paste `.github/PULL_REQUEST_TEMPLATE.md` into the body — or at minimum its Skill delivery section, which CI reads, with a conventional-commit title so the kind fallback can classify the PR.
 
 Area labels (`area/*`) are applied automatically from the files your PR touches; you don't pick one.
 
@@ -217,13 +217,14 @@ This applies to humans and coding agents alike:
   a `<details>` appendix.
 - Plain English, short sentences, no filler. If a sentence adds no
   reviewable fact, delete it.
-- Concise stays king, but five attestation sections are always present —
-  Summary, Change kind, Validation, Security and trust boundaries, AI
-  assistance — because silence is ambiguous: "None." beats deletion, and
-  reviewers rely on the fixed five landing in the same place every PR.
-- Three situational sections may be deleted when they don't apply: Related
-  work, User and release impact (only when there is no user-visible change),
-  Skill delivery (only when this is not a skill).
+- Concise stays king, but six attestation sections are always present —
+  Summary, Change kind, Validation, Security and trust boundaries, Skill
+  delivery, AI assistance — because silence is ambiguous: "None." beats
+  deletion, and reviewers rely on the fixed six landing in the same place
+  every PR. Skill delivery takes a checked box, not "None.".
+- Two situational sections may be deleted when they don't apply: Related
+  work, and User and release impact (only when there is no user-visible
+  change).
 - Validation lists receipts, one bullet per piece of evidence:
   command -> result. Name the test that covers the changed behavior, or say
   in one line why none does (docs-only, config-only, unreachable in CI).

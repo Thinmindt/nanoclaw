@@ -5,8 +5,9 @@ NanoClaw and what carries each one: a skill, the pull requests that made it, or 
 check that runs on a checkout, without the live install.
 
 Written at fork `main` `407f8f8b` (2026-12-06), against upstream `7189cc58`, the upstream commit that
-`main` last merged (`git merge-base origin/main upstream/main`). Nothing keeps this file current after
-that commit: a fork change merged later is "after the recipe" until someone adds it here.
+`main` last merged (`git merge-base origin/main upstream/main`). CI is red when a
+fork-only skill has no row in its table ([the skill check](#the-skill-check)). Nothing else keeps this file
+current after that commit: a fork change merged later is "after the recipe" until someone adds it here.
 
 What this page is not:
 
@@ -36,6 +37,73 @@ Taken by upstream since the fork made them, so no longer fork-only: `patch-disco
 an existing row (#38), which upstream carries in `src/cli/resources/groups.ts` (their
 fork tests stay, under "`ncl groups delete`").
 
+## The skill check
+
+Every change this fork makes ships as a skill ([skills-model.md](skills-model.md)). CI's `skill-carried` job
+runs `scripts/skill-carried.ts`, which compares the branch with the upstream commit it last merged and is red
+for a change that no skill carries. A path is carried when a skill holds the change itself:
+
+- **A new file:** a skill's folder holds a file with the same name and the same bytes. For a new file inside
+  one of upstream's skill folders, that has to be a fork-only skill.
+- **An edited, deleted or mode-changed upstream file:** a skill holds the change as a patch,
+  `.claude/skills/<skill>/edits/<name>.patch`, made with `git diff`. The check takes the patches back out with
+  `git apply -R -C0`, from the last row of the next table up, and within a skill by file name, last first. What
+  still differs from upstream is not carried. The patch belongs in a fork-only skill: in one of upstream's it
+  would itself be a change no skill carries.
+
+The skill's steps copy that file or apply that patch, and its `REMOVE.md` takes it back out. Make each patch on
+the file as the skills above it in the table leave it: a patch that only deletes lines, made with a later skill's
+lines beside them, puts them back in the wrong place, which is red.
+
+A name in a `SKILL.md` or a row on this page proves nothing. These need no skill: `.github/**`, `docs/**`, the
+root `README.md`, `CONTRIBUTING.md` and `CLAUDE.md`, `pnpm-lock.yaml`, and a changed version in `package.json`
+or `container/cli-tools.json`.
+
+A skill folder that upstream does not have needs a `## Steps` heading in its `SKILL.md`, a `REMOVE.md`, and a
+row in the next table. This fork asks that of an instruction-only skill too, where
+[skill-guidelines.md](skill-guidelines.md) asks for no `REMOVE.md`.
+
+**The list.** `.github/skill-debt.txt` holds the changes that had no skill when the check was added, one path
+a line with its count of uncarried lines (JSON keys for the two package files, bytes for a binary file). It only
+shrinks:
+
+| Red | What to do |
+|-----|------------|
+| No skill carries a path | Put the change in a skill. To list it instead, the owner says yes first. |
+| A listed path has more uncarried lines | The same. |
+| A listed path has fewer, or none | Remake the list. |
+| A patch does not reverse | Make the patch again, and only then remake the list: until it reverses, its lines count as uncarried. |
+
+To run it, and to remake the list, on what is committed (`--write` also keeps the comments and yes lines of the
+list in the working tree):
+
+```bash
+git fetch upstream main
+pnpm exec tsx scripts/skill-carried.ts
+pnpm exec tsx scripts/skill-carried.ts --write
+```
+
+A new path or a higher count also needs a line in the list with the owner's yes and its date, which only the
+owner gives: `yes <date> <path> <count> <why>`. It counts in the pull request that adds it.
+
+**An upstream update** moves many counts at once. On a branch that brings in a newer upstream commit:
+
+1. Run the check. A patch that does not reverse is out of date. So may be any other patch whose file the update
+   changed: it can still reverse.
+2. Take each of those out when upstream now has its whole change, or when nothing of the change is left to carry.
+   Otherwise make it again.
+3. Remake the list and run the check. It prints every path that moved, and one line,
+   `yes <date> upstream <full commit>`, covers them all. Read what it prints before the pull request merges: a
+   feature slipped into an update would pass.
+
+**What it cannot see**, so the review has to:
+
+- a second feature in a listed file that adds no lines overall;
+- a carried line that moved to another place in its file, since a patch is taken out wherever its lines are;
+- a skill that holds the file or the patch, with steps that never apply it.
+
+The "Skill delivery" part of the pull request form, which the same job reads, says which skill to look at.
+
 ## Fork-only skills, in apply order
 
 The skill folders on `main` that upstream `7189cc58` does not have. An upstream skill a fork skill
@@ -56,7 +124,8 @@ depends on is marked (upstream).
 | 11 | `add-scout-gate` | none |
 | 12 | `add-architect` | `check-new-agent` |
 | 13 | `add-scout` | `add-scout-gate`, `add-architect`, `check-new-agent` |
-| 14 | `add-host-list-filter` | none (newer than `tip` below, so step 2 of the check prints it until `tip` moves) |
+| 14 | `add-host-list-filter` | none |
+| 15 | `add-usage-meter` | none |
 
 Known gap: `add-tool-denylist` step 3 anchors on `additionalDirectories` in
 `container/agent-runner/src/providers/claude.ts` (its `SKILL.md:103-104`), which #33 removed, so a fresh
@@ -174,7 +243,7 @@ set -f
 git diff --name-only "$base" "$tip" -- . $(rows | cut -f1 | tr ' ' '\n' | sed -n 's/^./:(exclude,glob)&/p')
 set +f
 # 2. Fork-only skill folders that differ from the apply-order table.
-diff <(comm -23 <(git ls-tree -d --name-only "$tip" .claude/skills/ | sort) \
+diff <(comm -23 <(git ls-tree -d --name-only HEAD .claude/skills/ | sort) \
                 <(git ls-tree -d --name-only "$base" .claude/skills/ | sort)) \
      <(rows | grep -v $'\t' | sed 's#/\*\*$##' | sort)
 # 3. Checks that fail on the working tree.

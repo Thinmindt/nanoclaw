@@ -8,9 +8,10 @@
      seconds — technical terms fine, decoration not. If a sentence adds no
      reviewable fact, delete it.
 
-     Keep Summary, Change kind, Validation, Security, and AI assistance in
-     every PR ("None." beats deletion); Related work, User and release
-     impact, and Skill delivery may go when they don't apply. -->
+     Keep Summary, Change kind, Validation, Security, Skill delivery, and AI
+     assistance in every PR ("None." beats deletion, but Skill delivery needs a
+     checked box); Related work, and User and release impact may go when they
+     don't apply. -->
 
 ## Summary
 
@@ -66,8 +67,15 @@ Optional: one user-facing line for the changelog. Skip it and a maintainer will 
 
 ## Skill delivery
 
-- [ ] Not a skill
-- [ ] Skill: apply/remove footprint and fresh-clone verification are described above
+<!-- In this fork a feature or a fix ships as a skill; small fixes share a patch skill
+     (docs/skills-model.md). Check one box.
+     Skill: name the skill folder that carries this change, and describe its apply/remove
+     footprint and fresh-clone verification above.
+     Not a skill: give the reason, one of documentation, CI or version bump (an upstream
+     update is one).
+     CI's skill-carried job reads this part. After an edit here, re-run that job. -->
+- [ ] Skill: `name`
+- [ ] Not a skill: `reason`
 
 ## AI assistance
 
