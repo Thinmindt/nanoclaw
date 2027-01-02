@@ -124,7 +124,8 @@ depends on is marked (upstream).
 | 11 | `add-scout-gate` | none |
 | 12 | `add-architect` | `check-new-agent` |
 | 13 | `add-scout` | `add-scout-gate`, `add-architect`, `check-new-agent` |
-| 14 | `add-usage-meter` | none |
+| 14 | `add-host-list-filter` | none |
+| 15 | `add-usage-meter` | none |
 
 Known gap: `add-tool-denylist` step 3 anchors on `additionalDirectories` in
 `container/agent-runner/src/providers/claude.ts` (its `SKILL.md:103-104`), which #33 removed, so a fresh
@@ -167,6 +168,7 @@ touches only tests: step 4 of the block lists those commits to read.
 | Architect template | `templates/engineering/architect/**`, `src/templates/fork-architect-*.test.ts` | `add-architect`; #6, #15, #37, #39, #51, #55, #58 | `test -e templates/engineering/architect/plugin.json` |
 | Scout template | `templates/engineering/scout/**`, `src/templates/fork-scout-template.test.ts` | `add-scout`; #6, #51 | `test -e templates/engineering/scout/plugin.json` |
 | Hourly config snapshot | `src/config-snapshot/**` | `add-config-snapshot`; #48, #49, #64 | `test -e src/config-snapshot/main.ts` |
+| Host-list filter, connected to nothing | `src/host-list-filter/**` | `add-host-list-filter`; this row's pull request | `test -e src/host-list-filter/main.ts` |
 | Hourly mirror refresh | `scripts/mirrors/**` | `add-mirror-refresh`; #12, #13 | `test -e scripts/mirrors/refresh-mirrors.sh` |
 | A seat cannot write its own inbound mailbox | `src/mailbox/sqlite/index.ts`, `src/mailbox-journal-sweep.test.ts`, `container/agent-runner/src/poll-loop.mailbox-journal.test.ts`, `src/session-manager.test.ts`, `src/startup-order.test.ts`, `src/cli/resources/tasks.test.ts`, `src/provider-contracts/registry.test.ts`, `src/mailbox/sqlite/move-inbound*.ts`, `src/mailbox/sqlite/paths.ts`, `src/session-manager.ts`, `src/container-runner.ts`, `src/index.ts`, `src/provider-contracts/registry.ts`, `container/agent-runner/src/mailbox/**`, `container/agent-runner/src/poll-loop.ts`, `container/entrypoint.sh`, `CLAUDE.md`, `docs/SECURITY.md`, `docs/agent-mailbox-seam-migration.md`, `docs/architecture.md`, `docs/agent-runner-details.md`, `docs/db.md`, `docs/db-session.md`, `docs/migration-dev.md` | #41, #59 | `grep -qF "containerPath: '/mailbox'" src/container-runner.ts` |
 | A message is acked only after its turn answered | `container/agent-runner/src/poll-loop.ack-after-answer.test.ts`, `container/agent-runner/src/poll-loop.thrown-followup.test.ts`, `container/agent-runner/src/integration.test.ts`, `container/agent-runner/src/db/messages-in.ts`, `container/agent-runner/src/mailbox/types.ts`, `container/agent-runner/src/poll-loop.ts`, `container/agent-runner/src/providers/types.ts`, `docs/architecture.md`, `docs/agent-runner-details.md`, `docs/db-session.md` | #52, #54 | `grep -qF "if (sentSince(turnStartSeq)) markCompleted(turnIds);" container/agent-runner/src/poll-loop.ts` |
