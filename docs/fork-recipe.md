@@ -56,15 +56,14 @@ depends on is marked (upstream).
 | 11 | `add-scout-gate` | none |
 | 12 | `add-architect` | `check-new-agent` |
 | 13 | `add-scout` | `add-scout-gate`, `add-architect`, `check-new-agent` |
-| 14 | `add-host-list-filter` | none |
+| 14 | `add-host-list-filter` | none (newer than `tip` below, so step 2 of the check prints it until `tip` moves) |
 
 Known gap: `add-tool-denylist` step 3 anchors on `additionalDirectories` in
 `container/agent-runner/src/providers/claude.ts` (its `SKILL.md:103-104`), which #33 removed, so a fresh
 apply misses that anchor.
 
 Check: step 2 of the block under "Checking a tree" prints nothing while this table names exactly the
-fork-only skill folders at `tip`. `add-host-list-filter` was added later: step 2 prints it until `tip`
-moves past it.
+fork-only skill folders.
 
 ## Upstream skills the fork changed
 
