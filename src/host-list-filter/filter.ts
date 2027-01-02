@@ -37,20 +37,29 @@ export function createFilter({ seat, hosts, watching, gateway }: FilterOptions):
       agent: false,
     });
 
+  /** Logs why the gateway gave no full answer, unless it is the client that left. */
+  const logFailure = (client: { destroyed: boolean }, err: Error): void => {
+    if (!client.destroyed) console.log(`host-list-filter: seat ${seat}: the gateway connection failed: ${err.message}`);
+  };
+
   const server = http.createServer((req, res) => {
     const refusal = refusalOf(req);
     if (refusal) return refuse(res, refusal);
 
     const outgoing = passOn(req);
     res.on('close', () => outgoing.destroy());
-    // The gateway can also break off after its answer has begun, while the request is still being sent.
-    outgoing.on('error', () => (res.headersSent ? res.destroy() : refuse(res, 502)));
+    outgoing.on('error', (err) => logFailure(res, err)); // 'close' follows
     outgoing.on('response', (answer) => {
       res.sendDate = false;
       res.writeHead(answer.statusCode!, answer.statusMessage, withoutTrailer(answer.rawHeaders));
       pipeline(answer, res, () => {});
     });
     req.pipe(outgoing);
+    // Set after pipe(), which pauses the request at this same event.
+    outgoing.on('close', () => {
+      if (!res.headersSent) refuse(res, 502); // on an error, and on a 101, which raises none
+      req.resume(); // a client may send its whole body before it reads the answer
+    });
   });
 
   server.on('connect', (req: http.IncomingMessage, client: Duplex, sentBehind: Buffer) => {
@@ -60,7 +69,10 @@ export function createFilter({ seat, hosts, watching, gateway }: FilterOptions):
 
     const outgoing = passOn(req);
     client.on('close', () => outgoing.destroy()); // does nothing once the tunnel is open
-    outgoing.on('error', () => refuseConnect(client, 502));
+    outgoing.on('error', (err) => {
+      logFailure(client, err);
+      refuseConnect(client, 502);
+    });
     outgoing.on('connect', (answer, tunnel, answeredBehind) => {
       tunnel.on('error', () => client.destroy());
       client.on('close', () => tunnel.destroy());
@@ -70,6 +82,7 @@ export function createFilter({ seat, hosts, watching, gateway }: FilterOptions):
       if (answer.statusCode === 200) {
         tunnel.write(sentBehind);
         client.pipe(tunnel);
+        tunnel.on('close', () => client.resume()); // pipe() pauses it, and unread bytes would keep it from closing
       } else {
         // No tunnel: the gateway would read the client's next bytes as a new request, and nothing here would judge it.
         client.resume();
